@@ -305,8 +305,13 @@ void WlRefresh() {
         SetCursor(LoadCursorW(nullptr,IDC_WAIT));
         wlTracks.clear();
         WlScanFolder(wlRoot,0);
+        // Original order: complete directory path, then alphabetic filename.
         std::stable_sort(wlTracks.begin(),wlTracks.end(),[](const LibraryTrack& a,const LibraryTrack& b){
-            const int group=_wcsicmp(a.folder.c_str(),b.folder.c_str());
+            const auto aSlash=a.path.find_last_of(L"\\/");
+            const auto bSlash=b.path.find_last_of(L"\\/");
+            const std::wstring aDir=aSlash==std::wstring::npos?L"":a.path.substr(0,aSlash);
+            const std::wstring bDir=bSlash==std::wstring::npos?L"":b.path.substr(0,bSlash);
+            const int group=_wcsicmp(aDir.c_str(),bDir.c_str());
             if(group!=0) return group<0;
             return _wcsicmp(a.name.c_str(),b.name.c_str())<0;
         });
