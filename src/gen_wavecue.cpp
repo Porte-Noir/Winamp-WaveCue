@@ -399,88 +399,57 @@ void WriteBpmChoice(const std::wstring& path, bool alternative) {
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         DeleteFileW(temp.c_str());
 }
-std::wstring KeyCachePath(const std::wstring& path) { return CachePath(path) + L".key"; }
-
-// Metadata-only BPM cache. Shares the same path hash and file stamp as
-// .wfc/.key, but never creates or duplicates waveform data.
-std::wstring IndexedBpmPath(const std::wstring& path) {
-    return CachePath(path) + L".bpm";
+// One independent metadata cache for Key and BPM; the waveform .wfc format
+// remains a separate visualization artifact. Old .key/.bpm data are ignored:
+// users can rebuild metadata through Index Folder.
+std::wstring MetadataPath(const std::wstring& path) {
+    return CachePath(path)+L".meta";
 }
-int ReadIndexedBpm(const Task& task) {
+bool ReadTrackMetadata(const Task& task,int& key,int& bpm) {
+    key=-2;
+    bpm=-2;
     FILE* f=nullptr;
-    if(_wfopen_s(&f,IndexedBpmPath(task.path).c_str(),L"rb")!=0 || !f) return -2;
-    int version=0,bpm=-2;
+    if(_wfopen_s(&f,MetadataPath(task.path).c_str(),L"rb")!=0 || !f)
+        return false;
+    int version=0,k=-2,b=-2;
     unsigned long long size=0,modified=0;
-    const int found=fscanf_s(f,"%d %llu %llu %d",&version,&size,&modified,&bpm);
+    const int got=fscanf_s(f,"%d %llu %llu %d %d",
+                            &version,&size,&modified,&k,&b);
     fclose(f);
-    if(found!=4 || version!=1 || size!=task.stamp.size ||
-       modified!=task.stamp.modified || bpm < -1 || bpm > 160 ||
-       (bpm>=0 && bpm<80)) return -2;
-    return bpm;
+    if(got!=5 || version!=1 || size!=task.stamp.size ||
+       modified!=task.stamp.modified ||
+       k < -2 || k >= 24 || b < -2 || b > 160 ||
+       (b>=0 && b<80)) return false;
+    key=k;
+    bpm=b;
+    return true;
 }
-void WriteIndexedBpm(const Task& task,int bpm) {
-    if(bpm < -1 || bpm>160 || (bpm>=0 && bpm<80)) return;
+int ReadKeyCache(const Task& task) {
+    int key=-2,bpm=-2;
+    ReadTrackMetadata(task,key,bpm);
+    return key;
+}
+void WriteTrackMetadata(const Task& task,int key,int bpm) {
+    if((key < -2 || key>=24) ||
+       (bpm < -2 || bpm>160 || (bpm>=0 && bpm<80))) return;
     FileStamp stamp{};
     if(!ReadFileStamp(task.path,stamp) || stamp.size!=task.stamp.size ||
        stamp.modified!=task.stamp.modified) return;
-    const auto dest=IndexedBpmPath(task.path);
-    const auto temp=dest+L".tmp";
+    int currentKey=-2,currentBpm=-2;
+    ReadTrackMetadata(task,currentKey,currentBpm);
+    if(key==-2) key=currentKey;
+    if(bpm==-2) bpm=currentBpm;
+    if(key==-2 && bpm==-2) return;
+    const auto target=MetadataPath(task.path),temporary=target+L".tmp";
     FILE* f=nullptr;
-    if(_wfopen_s(&f,temp.c_str(),L"wb")!=0 || !f) return;
-    const bool ok=fprintf(f,"1 %llu %llu %d\n",
-        (unsigned long long)stamp.size,
-        (unsigned long long)stamp.modified,bpm)>0;
-    if(fclose(f)!=0 || !ok ||
-       !MoveFileExW(temp.c_str(),dest.c_str(),
-           MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
-        DeleteFileW(temp.c_str());
-}
-bool ReadWaveHeader(const Task& task,CacheHeader& hdr) {
-    FILE* f=nullptr;
-    if(_wfopen_s(&f,CachePath(task.path).c_str(),L"rb")!=0 || !f) return false;
-    const bool ok=fread(&hdr,sizeof hdr,1,f)==1 &&
-        hdr.magic==CACHE_MAGIC && hdr.version==RMS_CACHE_VERSION &&
-        hdr.file_size==task.stamp.size && hdr.last_write==task.stamp.modified &&
-        hdr.interval_ms==50 && hdr.peak_count>0 &&
-        hdr.peak_count<=1000000 && hdr.duration_ms>0;
-    fclose(f);
-    return ok;
-}
-int ReadKeyCache(const Task& task);
-void ReadTrackMetadata(const Task& task,int& key,int& bpm) {
-    key=ReadKeyCache(task);
-    CacheHeader hdr{};
-    bpm=ReadWaveHeader(task,hdr)?hdr.bpm:-2;
-    if(bpm<-1 || bpm>160 || (bpm>=0 && bpm<80)) bpm=-2;
-    if(bpm==-2) bpm=ReadIndexedBpm(task);
-}
-
-int ReadKeyCache(const Task& task) {
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, KeyCachePath(task.path).c_str(), L"rb") != 0 || !f) return -2;
-    unsigned long long size = 0, stamp = 0;
-    int key = -2, version = 0;
-    const int got = fscanf_s(f, "%d %llu %llu %d", &version, &size, &stamp, &key);
-    fclose(f);
-    if (got != 4 || version != 4 || size != task.stamp.size ||
-        stamp != task.stamp.modified || key < -1 || key >= 24) return -2;
-    return key;
-}
-void WriteKeyCache(const Task& task, int key) {
-    FileStamp stamp{};
-    if (!ReadFileStamp(task.path, stamp) || stamp.size != task.stamp.size ||
-        stamp.modified != task.stamp.modified) return;
-    const auto dest = KeyCachePath(task.path);
-    const auto temp = dest + L".tmp";
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, temp.c_str(), L"wb") != 0 || !f) return;
-    fprintf(f, "4 %llu %llu %d\n",
-        static_cast<unsigned long long>(stamp.size),
-        static_cast<unsigned long long>(stamp.modified), key);
-    if (fclose(f) == 0) {
-        if (!MoveFileExW(temp.c_str(), dest.c_str(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) DeleteFileW(temp.c_str());
-    } else DeleteFileW(temp.c_str());
+    if(_wfopen_s(&f,temporary.c_str(),L"wb")!=0 || !f) return;
+    bool ok=fprintf(f,"1 %llu %llu %d %d\n",
+                    (unsigned long long)stamp.size,
+                    (unsigned long long)stamp.modified,key,bpm)>0;
+    if(fclose(f)!=0) ok=false;
+    if(!ok || !MoveFileExW(temporary.c_str(),target.c_str(),
+            MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+        DeleteFileW(temporary.c_str());
 }
 
 bool AnalysisComplete(const WaveData& wave, const Task& task) {
@@ -577,7 +546,10 @@ std::shared_ptr<WaveData> LoadCache(const Task& task) {
     }
     auto wave = std::make_shared<WaveData>();
     wave->duration_ms = hdr.duration_ms;
-    wave->bpm = hdr.bpm >= 80 && hdr.bpm <= 160 ? hdr.bpm : (hdr.bpm == -2 ? -2 : -1);
+    int metadataKey=-2,metadataBpm=-2;
+    ReadTrackMetadata(task,metadataKey,metadataBpm);
+    wave->bpm=metadataBpm;
+    wave->harmonicKey=metadataKey;
     wave->bpmDouble = ReadBpmChoice(task.path);
     wave->peaks.resize(hdr.peak_count);
     if (fread(wave->peaks.data(), sizeof(uint16_t), hdr.peak_count, f) != hdr.peak_count) {
@@ -591,7 +563,6 @@ std::shared_ptr<WaveData> LoadCache(const Task& task) {
     }
     fclose(f);
     SetRmsDisplayGain(*wave);
-    wave->harmonicKey = ReadKeyCache(task);
     wave->fromCache = true;
     return wave;
 }
@@ -613,7 +584,7 @@ void SaveCache(const Task& task, const WaveData& wave) {
     if (fclose(f) != 0) ok = false;
     if (!ok || !MoveFileExW(temp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         DeleteFileW(temp.c_str());
-    else if (wave.harmonicKey >= -1) WriteKeyCache(task, wave.harmonicKey);
+    else WriteTrackMetadata(task,wave.harmonicKey,wave.bpm);
 }
 
 // Streaming 50ms RMS calculated once on the decode thread, then cached.
@@ -1136,7 +1107,9 @@ void WorkerMain() {
             } else if(result->wave->bpm == -2) {
                 // Reuse a previously indexed tempo when the full waveform
                 // is requested later; never run BTrack a second time.
-                result->wave->bpm=ReadIndexedBpm(task);
+                int key=-2,bpm=-2;
+                ReadTrackMetadata(task,key,bpm);
+                result->wave->bpm=bpm;
             }
             // BTrack class ABI is consistent across the plugin and static library.
             // Run the experimental BPM estimator after decoding on the worker thread.
@@ -1148,11 +1121,9 @@ void WorkerMain() {
             result->wave->bpmDouble = ReadBpmChoice(task.path);
             if (TaskCurrent(task)) {
                 if(task.index) {
-                    if(result->wave->harmonicKey>=-1)
-                        WriteKeyCache(task,result->wave->harmonicKey);
-                    if(result->wave->bpm>=-1)
-                        WriteIndexedBpm(task,result->wave->bpm);
-                    // Intentionally never SaveCache: no waveform is created.
+                    WriteTrackMetadata(task,result->wave->harmonicKey,
+                                       result->wave->bpm);
+                    // No waveform is created during metadata-only indexing.
                 } else SaveCache(task, *result->wave);
             }
         }
