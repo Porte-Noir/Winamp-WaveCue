@@ -400,6 +400,60 @@ void WriteBpmChoice(const std::wstring& path, bool alternative) {
         DeleteFileW(temp.c_str());
 }
 std::wstring KeyCachePath(const std::wstring& path) { return CachePath(path) + L".key"; }
+
+// Metadata-only BPM cache. Shares the same path hash and file stamp as
+// .wfc/.key, but never creates or duplicates waveform data.
+std::wstring IndexedBpmPath(const std::wstring& path) {
+    return CachePath(path) + L".bpm";
+}
+int ReadIndexedBpm(const Task& task) {
+    FILE* f=nullptr;
+    if(_wfopen_s(&f,IndexedBpmPath(task.path).c_str(),L"rb")!=0 || !f) return -2;
+    int version=0,bpm=-2;
+    unsigned long long size=0,modified=0;
+    const int found=fscanf_s(f,"%d %llu %llu %d",&version,&size,&modified,&bpm);
+    fclose(f);
+    if(found!=4 || version!=1 || size!=task.stamp.size ||
+       modified!=task.stamp.modified || bpm < -1 || bpm > 160 ||
+       (bpm>=0 && bpm<80)) return -2;
+    return bpm;
+}
+void WriteIndexedBpm(const Task& task,int bpm) {
+    if(bpm < -1 || bpm>160 || (bpm>=0 && bpm<80)) return;
+    FileStamp stamp{};
+    if(!ReadFileStamp(task.path,stamp) || stamp.size!=task.stamp.size ||
+       stamp.modified!=task.stamp.modified) return;
+    const auto dest=IndexedBpmPath(task.path);
+    const auto temp=dest+L".tmp";
+    FILE* f=nullptr;
+    if(_wfopen_s(&f,temp.c_str(),L"wb")!=0 || !f) return;
+    const bool ok=fprintf(f,"1 %llu %llu %d\n",
+        (unsigned long long)stamp.size,
+        (unsigned long long)stamp.modified,bpm)>0;
+    if(fclose(f)!=0 || !ok ||
+       !MoveFileExW(temp.c_str(),dest.c_str(),
+           MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+        DeleteFileW(temp.c_str());
+}
+bool ReadWaveHeader(const Task& task,CacheHeader& hdr) {
+    FILE* f=nullptr;
+    if(_wfopen_s(&f,CachePath(task.path).c_str(),L"rb")!=0 || !f) return false;
+    const bool ok=fread(&hdr,sizeof hdr,1,f)==1 &&
+        hdr.magic==CACHE_MAGIC && hdr.version==RMS_CACHE_VERSION &&
+        hdr.file_size==task.stamp.size && hdr.last_write==task.stamp.modified &&
+        hdr.interval_ms==50 && hdr.peak_count>0 &&
+        hdr.peak_count<=1000000 && hdr.duration_ms>0;
+    fclose(f);
+    return ok;
+}
+void ReadTrackMetadata(const Task& task,int& key,int& bpm) {
+    key=ReadKeyCache(task);
+    CacheHeader hdr{};
+    bpm=ReadWaveHeader(task,hdr)?hdr.bpm:-2;
+    if(bpm<-1 || bpm>160 || (bpm>=0 && bpm<80)) bpm=-2;
+    if(bpm==-2) bpm=ReadIndexedBpm(task);
+}
+
 int ReadKeyCache(const Task& task) {
     FILE* f = nullptr;
     if (_wfopen_s(&f, KeyCachePath(task.path).c_str(), L"rb") != 0 || !f) return -2;
