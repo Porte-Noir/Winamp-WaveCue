@@ -17,6 +17,31 @@ std::vector<int> wlVisible; // -1 for folder headers; otherwise index in wlTrack
 std::vector<std::wstring> wlHeaders;
 std::vector<std::wstring> wlCollapsed;
 bool wlPopulating=false;
+int wlWheelRemainder=0;
+
+// Keep scrolling the results even when an edit field or button has focus.
+// Windows 7 often routes mouse-wheel messages to the focused child.
+void WlScrollResults(WPARAM wp) {
+    if(!wlList || !IsWindow(wlList)) return;
+    wlWheelRemainder+=GET_WHEEL_DELTA_WPARAM(wp);
+    const int ticks=wlWheelRemainder/WHEEL_DELTA;
+    wlWheelRemainder%=WHEEL_DELTA;
+    if(!ticks) return;
+    int rowHeight=18;
+    RECT item{};
+    if(ListView_GetItemCount(wlList)>0 && ListView_GetItemRect(wlList,0,&item,LVIR_BOUNDS))
+        rowHeight=std::max(12,item.bottom-item.top);
+    ListView_Scroll(wlList,0,-ticks*rowHeight*3);
+}
+LRESULT CALLBACK WlWheelChildProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
+                                  UINT_PTR,DWORD_PTR) {
+    if(msg==WM_MOUSEWHEEL) {WlScrollResults(wp);return 0;}
+    return DefSubclassProc(hwnd,msg,wp,lp);
+}
+void WlAttachWheel(HWND child) {
+    if(child) SetWindowSubclass(child,WlWheelChildProc,1,0);
+}
+
 
 std::wstring WlTrim(const std::wstring& s) {
     size_t a=s.find_first_not_of(L" \t\r\n");
@@ -129,13 +154,14 @@ void WlRebuild() {
     std::transform(key.begin(),key.end(),key.begin(),towupper);
     int target=_wtoi(bpmText);
     if(target<1 || target>500) target=0;
+    const bool searching=!key.empty() || target>0;
     SendMessageW(wlList,WM_SETREDRAW,FALSE,0);
     ListView_DeleteAllItems(wlList);
     wlVisible.clear();
     wlHeaders.clear();
     std::wstring lastFolder;
     int total=0;
-    for(size_t t=0;t<wlTracks.size();++t) {
+    for(size_t t=0;searching && t<wlTracks.size();++t) {
         const auto& track=wlTracks[t];
         if(!key.empty() && track.key!=key) continue;
         if(target>0 && (track.bpm<=0 || abs(track.bpm-target)>10)) continue;
@@ -164,7 +190,9 @@ void WlRebuild() {
     SendMessageW(wlList,WM_SETREDRAW,TRUE,0);
     InvalidateRect(wlList,nullptr,TRUE);
     if(wlInfo) {
-        std::wstring info=std::to_wstring(total)+L" cached tracks matching filters";
+        std::wstring info=searching ?
+            (std::to_wstring(total)+L" cached tracks matching filters") :
+            L"Enter Camelot or BPM to display results";
         SetWindowTextW(wlInfo,info.c_str());
     }
     wlPopulating=false;
@@ -177,6 +205,15 @@ void WlRefresh() {
     while(wlRoot.size()>3 && (wlRoot.back()==L'\\'||wlRoot.back()==L'/'))
         wlRoot.pop_back();
     if(wlRoot.empty()) return;
+    wchar_t keyText[24]{},bpmText[24]{};
+    if(wlKey) GetWindowTextW(wlKey,keyText,24);
+    if(wlBpm) GetWindowTextW(wlBpm,bpmText,24);
+    const int target=_wtoi(bpmText);
+    if(WlTrim(keyText).empty() && (target<1 || target>500)) {
+        if(wlInfo) SetWindowTextW(wlInfo,L"Enter Camelot or BPM, then press Refresh");
+        WlRebuild();
+        return;
+    }
     const DWORD attr=GetFileAttributesW(wlRoot.c_str());
     if(attr==INVALID_FILE_ATTRIBUTES || !(attr&FILE_ATTRIBUTE_DIRECTORY)) {
         MessageBoxW(wlWindow,L"Choose an existing music folder.",
@@ -208,7 +245,11 @@ void WlBrowse() {
     CoTaskMemFree(folder);
     if(ok && wlPath) {
         SetWindowTextW(wlPath,path);
-        WlRefresh();
+        wlRoot=path;
+        WlSaveRoot();
+        wlTracks.clear();
+        WlRebuild();
+        if(wlInfo) SetWindowTextW(wlInfo,L"Folder selected. Enter Camelot or BPM, then Refresh");
     }
 }
 int WlSelectedTrack() {
@@ -245,18 +286,30 @@ void WlAddToPlanner() {
 }
 LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     switch(msg) {
+    case WM_MOUSEWHEEL:
+        WlScrollResults(wp);
+        return 0;
     case WM_ERASEBKGND: {
         RECT area{};
         GetClientRect(hwnd,&area);
-        FillRect((HDC)wp,&area,(HBRUSH)GetStockObject(BLACK_BRUSH));
+        HBRUSH brush=CreateSolidBrush(RGB(37,37,53));
+        FillRect((HDC)wp,&area,brush);
+        DeleteObject(brush);
         return 1;
     }
-    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORSTATIC: {
+        HDC dc=(HDC)wp;
+        SetBkColor(dc,RGB(37,37,53));
+        SetTextColor(dc,RGB(174,222,158));
+        static HBRUSH purple=CreateSolidBrush(RGB(37,37,53));
+        return (LRESULT)purple;
+    }
     case WM_CTLCOLOREDIT: {
         HDC dc=(HDC)wp;
-        SetBkColor(dc,RGB(0,0,0));
+        SetBkColor(dc,RGB(25,25,37));
         SetTextColor(dc,RGB(174,222,158));
-        return (LRESULT)GetStockObject(BLACK_BRUSH);
+        static HBRUSH field=CreateSolidBrush(RGB(25,25,37));
+        return (LRESULT)field;
     }
     case WM_CREATE: {
         wlPath=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",wlRoot.c_str(),
@@ -308,6 +361,9 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             WS_CHILD|WS_VISIBLE,12,675,415,24,hwnd,(HMENU)(INT_PTR)WL_INFO,
             g_plugin.hDllInstance,nullptr);
         if(g_font) SendMessageW(wlInfo,WM_SETFONT,(WPARAM)g_font,TRUE);
+        // Route wheel events from focused controls to the result list.
+        for(HWND child=GetWindow(hwnd,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
+            if(child!=wlList) WlAttachWheel(child);
         return 0;
     }
     case WM_COMMAND: {
@@ -378,6 +434,7 @@ void ShowWaveLibrary() {
     if(wlWindow) {
         ShowWindow(wlWindow,SW_SHOW);
         UpdateWindow(wlWindow);
-        if(!wlRoot.empty()) WlRefresh();
+        // Deliberately wait for a search term and explicit Refresh.
+        // Browsing alone must never fill the ListView with every cached track.
     }
 }
