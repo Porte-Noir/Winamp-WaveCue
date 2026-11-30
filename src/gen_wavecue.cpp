@@ -2722,6 +2722,8 @@ static void PluginQuit() {
     if (g_worker.joinable()) g_worker.join();
     if (spWindow && IsWindow(spWindow))
         DestroyWindow(spWindow);
+    if (wlWindow && IsWindow(wlWindow))
+        DestroyWindow(wlWindow);
     if (g_propertiesHwnd && IsWindow(g_propertiesHwnd))
         DestroyWindow(g_propertiesHwnd);
     g_propertiesHwnd = nullptr;
