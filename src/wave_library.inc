@@ -2,7 +2,7 @@
 // Reads unified .meta caches; never analyzes audio.
 constexpr int WL_LIST=3400, WL_PATH=3401, WL_BROWSE=3402, WL_REFRESH=3403,
               WL_KEY=3404, WL_BPM=3405, WL_OPEN=3406, WL_ADD=3407,
-              WL_INFO=3408;
+              WL_INFO=3408, WL_FOLDERS=3409, WL_CLEAR=3410;
 constexpr UINT WM_WL_READY=WM_APP+84;
 struct LibraryTrack {
     std::wstring path, name, folder, key;
@@ -12,6 +12,10 @@ HWND wlWindow=nullptr, wlList=nullptr, wlPath=nullptr, wlKey=nullptr, wlBpm=null
      wlInfo=nullptr;
 HFONT wlBoldFont=nullptr;
 std::wstring wlRoot;
+std::vector<std::wstring> wlFolders, wlIndexFolders;
+bool wlFoldersLoaded=false;
+bool wlIndexFoldersLoaded=false;
+std::wstring wlCatalogFolderSignature;
 std::vector<LibraryTrack> wlTracks;
 // Search within the in-memory catalog; rescan on folder change or when
 // an Index Folder job has finished since the catalog was loaded.
@@ -124,27 +128,137 @@ void WlScanFolder(const std::wstring& folder,int depth) {
     } while(wlTracks.size()<30000 && FindNextFileW(found,&data));
     FindClose(found);
 }
-void WlSaveRoot() {
+// Windows-native UTF-16 folder lists, with the former single-folder file
+// retained as a migration source. Only catalogue selections are saved here.
+std::wstring WlNormalizedFolder(std::wstring folder) {
+    folder=WlTrim(folder);
+    while(folder.size()>3 && (folder.back()==L'\\'||folder.back()==L'/'))
+        folder.pop_back();
+    return folder;
+}
+bool WlAddFolder(std::vector<std::wstring>& folders,const std::wstring& raw) {
+    const std::wstring path=WlNormalizedFolder(raw);
+    const DWORD attrs=GetFileAttributesW(path.c_str());
+    if(path.empty() || attrs==INVALID_FILE_ATTRIBUTES ||
+       !(attrs&FILE_ATTRIBUTE_DIRECTORY)) return false;
+    for(const auto& old:folders)
+        if(_wcsicmp(old.c_str(),path.c_str())==0) return false;
+    folders.push_back(path);
+    return true;
+}
+void WlSaveFoldersTo(const wchar_t* file,const std::vector<std::wstring>& paths) {
     if(g_dataDir.empty()) return;
     FILE* f=nullptr;
-    if(_wfopen_s(&f,(g_dataDir+L"\\wave_library_root.txt").c_str(),L"wb")!=0 || !f) return;
-    // UTF-16LE with BOM, Windows native paths.
+    if(_wfopen_s(&f,(g_dataDir+L"\\"+file).c_str(),L"wb")!=0 || !f) return;
     const wchar_t bom=0xFEFF;
     fwrite(&bom,sizeof(bom),1,f);
-    fwrite(wlRoot.data(),sizeof(wchar_t),wlRoot.size(),f);
-    fclose(f);
-}
-void WlLoadRoot() {
-    if(!wlRoot.empty() || g_dataDir.empty()) return;
-    FILE* f=nullptr;
-    if(_wfopen_s(&f,(g_dataDir+L"\\wave_library_root.txt").c_str(),L"rb")!=0 || !f) return;
-    wchar_t bom=0;
-    if(fread(&bom,sizeof(bom),1,f)==1 && bom==0xFEFF) {
-        wchar_t text[2048]{};
-        const size_t length=fread(text,sizeof(wchar_t),2047,f);
-        wlRoot=WlTrim(std::wstring(text,length));
+    for(const auto& path:paths) {
+        fwrite(path.data(),sizeof(wchar_t),path.size(),f);
+        const wchar_t newline=L'\n';
+        fwrite(&newline,sizeof(wchar_t),1,f);
     }
     fclose(f);
+}
+bool WlLoadFoldersFrom(const wchar_t* file,std::vector<std::wstring>& folders) {
+    if(g_dataDir.empty()) return false;
+    FILE* f=nullptr;
+    if(_wfopen_s(&f,(g_dataDir+L"\\"+file).c_str(),L"rb")!=0 || !f) return false;
+    wchar_t bom=0;
+    if(fread(&bom,sizeof(bom),1,f)!=1 || bom!=0xFEFF) {
+        fclose(f);
+        return true;
+    }
+    std::wstring line;
+    wchar_t ch=0;
+    while(fread(&ch,sizeof(ch),1,f)==1) {
+        if(ch==L'\n') {
+            WlAddFolder(folders,line);
+            line.clear();
+        } else if(ch!=L'\r' && line.size()<32767) line.push_back(ch);
+    }
+    if(!line.empty()) WlAddFolder(folders,line);
+    fclose(f);
+    return true;
+}
+void WlSaveRoot() {
+    WlSaveFoldersTo(L"wave_catalogue_folders.txt",wlFolders);
+}
+void WlLoadRoot() {
+    if(wlFoldersLoaded) return;
+    wlFoldersLoaded=true;
+    if(!WlLoadFoldersFrom(L"wave_catalogue_folders.txt",wlFolders))
+        WlLoadFoldersFrom(L"wave_library_root.txt",wlFolders);
+    wlRoot=wlFolders.empty()?L"":wlFolders.front();
+}
+void WlLoadIndexFolders() {
+    if(wlIndexFoldersLoaded) return;
+    wlIndexFoldersLoaded=true;
+    WlLoadRoot();
+    if(!WlLoadFoldersFrom(L"wave_catalogue_index_folders.txt",wlIndexFolders))
+        wlIndexFolders=wlFolders;
+}
+std::wstring WlFolderSummary(const std::vector<std::wstring>& folders) {
+    if(folders.empty()) return L"No folders selected";
+    if(folders.size()==1) return folders.front();
+    return std::to_wstring(folders.size())+L" folders selected";
+}
+std::wstring WlFolderSignature(const std::vector<std::wstring>& folders) {
+    std::wstring joined;
+    for(const auto& folder:folders) {
+        joined+=folder;
+        joined+=L'\n';
+    }
+    return joined;
+}
+bool WlChooseFolder(HWND owner,std::vector<std::wstring>& folders) {
+    BROWSEINFOW bi{};
+    bi.hwndOwner=owner;
+    bi.lpszTitle=L"Add a music folder (including subfolders)";
+    bi.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;
+    LPITEMIDLIST selected=SHBrowseForFolderW(&bi);
+    if(!selected) return false;
+    wchar_t path[MAX_PATH]{};
+    const bool valid=SHGetPathFromIDListW(selected,path)!=FALSE;
+    CoTaskMemFree(selected);
+    return valid && WlAddFolder(folders,path);
+}
+// Popup shows the active paths and permits removing one without clearing all.
+bool WlFolderMenu(HWND owner,HWND anchor,std::vector<std::wstring>& folders) {
+    if(folders.empty() || !anchor) return false;
+    HMENU menu=CreatePopupMenu();
+    if(!menu) return false;
+    for(size_t i=0;i<folders.size() && i<200;++i) {
+        std::wstring name=L"Remove: "+folders[i];
+        AppendMenuW(menu,MF_STRING,static_cast<UINT_PTR>(i+1),name.c_str());
+    }
+    RECT rect{};
+    GetWindowRect(anchor,&rect);
+    const int selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_LEFTALIGN|
+        TPM_TOPALIGN|TPM_RIGHTBUTTON,rect.left,rect.bottom,0,owner,nullptr);
+    DestroyMenu(menu);
+    if(selected<1 || static_cast<size_t>(selected)>folders.size()) return false;
+    folders.erase(folders.begin()+selected-1);
+    return true;
+}
+void WlUpdateFolderField() {
+    if(wlPath && IsWindow(wlPath))
+        SetWindowTextW(wlPath,WlFolderSummary(wlFolders).c_str());
+}
+void WlRebuild();
+void WlFoldersChanged() {
+    wlRoot=wlFolders.empty()?L"":wlFolders.front();
+    WlSaveRoot();
+    WlUpdateFolderField();
+    wlTracks.clear();
+    wlCatalogReady=false;
+    wlCatalogRoot.clear();
+    wlCatalogFolderSignature.clear();
+    wlAppliedKey.clear();
+    wlAppliedBpm=0;
+    wlSearchSubmitted=false;
+    WlRebuild();
+    if(wlInfo) SetWindowTextW(wlInfo,
+        L"Folders changed. Enter Camelot or BPM, then Search");
 }
 // 0 = outside range, 1 = direct match, 2 = half/double-tempo match.
 // Always prefer the direct value when both representations are eligible.
@@ -264,13 +378,10 @@ void WlRebuild() {
     wlPopulating=false;
 }
 void WlRefresh() {
-    if(!wlPath || !IsWindow(wlPath)) return;
-    wchar_t buffer[2048]{};
-    GetWindowTextW(wlPath,buffer,2048);
-    wlRoot=WlTrim(buffer);
-    while(wlRoot.size()>3 && (wlRoot.back()==L'\\'||wlRoot.back()==L'/'))
-        wlRoot.pop_back();
-    if(wlRoot.empty()) return;
+    if(wlFolders.empty()) {
+        if(wlInfo) SetWindowTextW(wlInfo,L"Add one or more music folders with +");
+        return;
+    }
     wchar_t keyText[24]{},bpmText[24]{};
     if(wlKey) GetWindowTextW(wlKey,keyText,24);
     if(wlBpm) GetWindowTextW(wlBpm,bpmText,24);
@@ -285,27 +396,24 @@ void WlRefresh() {
         WlRebuild();
         return;
     }
-    const DWORD attr=GetFileAttributesW(wlRoot.c_str());
-    if(attr==INVALID_FILE_ATTRIBUTES || !(attr&FILE_ATTRIBUTE_DIRECTORY)) {
-        MessageBoxW(wlWindow,L"Choose an existing music folder.",
-                    L"Wave Catalogue",MB_OK|MB_ICONWARNING);
-        return;
-    }
-    WlSaveRoot();
     wlAppliedKey=key;
     wlAppliedBpm=target;
     wlSearchSubmitted=true;
     const uint64_t currentIndex=g_indexGeneration.load();
     const bool indexFinished=!g_indexRunning.load();
+    const std::wstring signature=WlFolderSignature(wlFolders);
     const bool needsScan=!wlCatalogReady ||
-        _wcsicmp(wlCatalogRoot.c_str(),wlRoot.c_str())!=0 ||
+        wlCatalogFolderSignature!=signature ||
         (indexFinished && wlCatalogIndexGeneration!=currentIndex);
     if(needsScan) {
         if(wlInfo) SetWindowTextW(wlInfo,L"Reading cached tracks...");
         SetCursor(LoadCursorW(nullptr,IDC_WAIT));
         wlTracks.clear();
-        WlScanFolder(wlRoot,0);
-        // Original order: complete directory path, then alphabetic filename.
+        for(const auto& folder:wlFolders) {
+            if(wlTracks.size()>=30000) break;
+            WlScanFolder(folder,0);
+        }
+        // Overlapping roots may find the same track twice.
         std::stable_sort(wlTracks.begin(),wlTracks.end(),[](const LibraryTrack& a,const LibraryTrack& b){
             const auto aSlash=a.path.find_last_of(L"\\/");
             const auto bSlash=b.path.find_last_of(L"\\/");
@@ -315,36 +423,16 @@ void WlRefresh() {
             if(group!=0) return group<0;
             return _wcsicmp(a.name.c_str(),b.name.c_str())<0;
         });
-        wlCatalogRoot=wlRoot;
+        wlTracks.erase(std::unique(wlTracks.begin(),wlTracks.end(),
+            [](const LibraryTrack& a,const LibraryTrack& b) {
+                return _wcsicmp(a.path.c_str(),b.path.c_str())==0;
+            }),wlTracks.end());
+        wlCatalogFolderSignature=signature;
         wlCatalogIndexGeneration=indexFinished?currentIndex:0;
         wlCatalogReady=true;
         SetCursor(LoadCursorW(nullptr,IDC_ARROW));
     }
     WlRebuild();
-}
-void WlBrowse() {
-    BROWSEINFOW bi{};
-    bi.hwndOwner=wlWindow;
-    bi.lpszTitle=L"Choose the music folder to browse";
-    bi.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;
-    LPITEMIDLIST folder=SHBrowseForFolderW(&bi);
-    if(!folder) return;
-    wchar_t path[MAX_PATH]{};
-    const bool ok=SHGetPathFromIDListW(folder,path)!=FALSE;
-    CoTaskMemFree(folder);
-    if(ok && wlPath) {
-        SetWindowTextW(wlPath,path);
-        wlRoot=path;
-        WlSaveRoot();
-        wlTracks.clear();
-        wlCatalogReady=false;
-        wlCatalogRoot.clear();
-        wlAppliedKey.clear();
-        wlAppliedBpm=0;
-        wlSearchSubmitted=false;
-        WlRebuild();
-        if(wlInfo) SetWindowTextW(wlInfo,L"Folder selected. Enter Camelot or BPM, then Search");
-    }
 }
 int WlSelectedTrack() {
     if(!wlList) return -1;
@@ -427,15 +515,17 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return (LRESULT)field;
     }
     case WM_CREATE: {
-        wlPath=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",wlRoot.c_str(),
-            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,12,13,257,26,hwnd,
+        wlPath=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",WlFolderSummary(wlFolders).c_str(),
+            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|ES_READONLY,12,13,221,26,hwnd,
             (HMENU)(INT_PTR)WL_PATH,g_plugin.hDllInstance,nullptr);
         auto makeButton=[&](int id,const wchar_t* label,int x,int y,int w){
             HWND h=CreateWindowExW(0,L"BUTTON",label,WS_CHILD|WS_VISIBLE|WS_TABSTOP,
                 x,y,w,27,hwnd,(HMENU)(INT_PTR)id,g_plugin.hDllInstance,nullptr);
             if(g_font) SendMessageW(h,WM_SETFONT,(WPARAM)g_font,TRUE);
         };
-        makeButton(WL_BROWSE,L"Browse",276,12,78);
+        makeButton(WL_BROWSE,L"+",238,12,31);
+        makeButton(WL_FOLDERS,L"▼",274,12,31);
+        makeButton(WL_CLEAR,L"Clear",310,12,44);
         makeButton(WL_REFRESH,L"Search",360,12,78);
         CreateWindowExW(0,L"STATIC",L"Camelot",WS_CHILD|WS_VISIBLE,
             12,52,73,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
@@ -483,8 +573,14 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     }
     case WM_COMMAND: {
         const int id=LOWORD(wp);
-        if(id==WL_BROWSE) WlBrowse();
-        else if(id==WL_REFRESH) WlRefresh();
+        if(id==WL_BROWSE) {
+            if(WlChooseFolder(hwnd,wlFolders)) WlFoldersChanged();
+        } else if(id==WL_FOLDERS) {
+            if(WlFolderMenu(hwnd,GetDlgItem(hwnd,WL_FOLDERS),wlFolders))
+                WlFoldersChanged();
+        } else if(id==WL_CLEAR) {
+            if(!wlFolders.empty()) {wlFolders.clear();WlFoldersChanged();}
+        } else if(id==WL_REFRESH) WlRefresh();
         // EN_CHANGE deliberately does nothing: only Search submits filters.
         else if(id==WL_OPEN) WlOpenFolder();
         else if(id==WL_ADD) WlAddToPlanner();
