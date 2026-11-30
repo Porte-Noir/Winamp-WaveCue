@@ -2198,6 +2198,115 @@ void UpdatePropertiesProgress() {
     SetWindowTextW(g_batchProgressLabel, line.c_str());
 }
 
+// Wave Library indexing controls are in Preferences, not in the narrow browser.
+// Work is scheduled on WaveCue's existing background decoder and cache.
+void WlIndexStatus() {
+    if(!g_indexProgressLabel || !IsWindow(g_indexProgressLabel)) return;
+    const int done=g_indexCompleted.load(),total=g_indexTotal.load();
+    std::wstring line;
+    if(g_indexRunning.load())
+        line=L"Indexing: "+std::to_wstring(done)+L" / "+std::to_wstring(total);
+    else if(total>0)
+        line=L"Index: "+std::to_wstring(done)+L" / "+std::to_wstring(total)+
+            (done<total?L" - cancelled":L" - complete");
+    else line=L"Ready. Only missing Key/BPM analyses are queued.";
+    SetWindowTextW(g_indexProgressLabel,line.c_str());
+}
+void WlIndexCancel() {
+    ++g_indexGeneration;
+    {
+        std::lock_guard<std::mutex> lock(g_taskMutex);
+        g_indexTasks.clear();
+    }
+    g_indexRunning=false;
+    WlIndexStatus();
+}
+void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pending,
+                    uint64_t generation) {
+    if(depth>35 || pending.size()>=10000 ||
+       generation!=g_indexGeneration.load()) return;
+    WIN32_FIND_DATAW data{};
+    HANDLE h=FindFirstFileW((folder+L"\\*").c_str(),&data);
+    if(h==INVALID_HANDLE_VALUE) return;
+    do {
+        if(generation!=g_indexGeneration.load()) break;
+        const std::wstring name=data.cFileName;
+        if(name==L"." || name==L"..") continue;
+        if(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+        const std::wstring path=folder+L"\\"+name;
+        if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            WlIndexCollect(path,depth+1,pending,generation);
+        } else if(WlAudioFile(name)) {
+            FileStamp stamp{};
+            if(!ReadFileStamp(path,stamp)) continue;
+            Task task{path,stamp};
+            task.generation=generation;
+            task.index=true;
+            task.doKey=true;
+            task.doBpm=true;
+            // One cache shared with waveform/Planner. Existing complete
+            // analyses are skipped, including tracks already in other folders.
+            auto cached=LoadCache(task);
+            if(cached && AnalysisComplete(*cached,task)) continue;
+            pending.push_back(std::move(task));
+        }
+    } while(pending.size()<10000 && FindNextFileW(h,&data));
+    FindClose(h);
+}
+void WlIndexBrowsePref() {
+    BROWSEINFOW bi{};
+    bi.hwndOwner=g_propertiesHwnd;
+    bi.lpszTitle=L"Select the folder to index (including subfolders)";
+    bi.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;
+    LPITEMIDLIST folder=SHBrowseForFolderW(&bi);
+    if(!folder) return;
+    wchar_t path[MAX_PATH]{};
+    const bool valid=SHGetPathFromIDListW(folder,path)!=FALSE;
+    CoTaskMemFree(folder);
+    if(valid) {
+        HWND edit=GetDlgItem(g_propertiesHwnd,ID_PREF_INDEX_PATH);
+        if(edit) SetWindowTextW(edit,path);
+    }
+}
+void WlIndexStart() {
+    if(g_indexRunning.load()) {
+        MessageBoxW(g_propertiesHwnd,L"An indexing job is already running.",
+                    L"Wave Library",MB_OK|MB_ICONINFORMATION);
+        return;
+    }
+    wchar_t folder[2048]{};
+    HWND edit=GetDlgItem(g_propertiesHwnd,ID_PREF_INDEX_PATH);
+    if(edit) GetWindowTextW(edit,folder,2048);
+    std::wstring root=WlTrim(folder);
+    while(root.size()>3 && (root.back()==L'\\'||root.back()==L'/'))
+        root.pop_back();
+    const DWORD attrs=GetFileAttributesW(root.c_str());
+    if(root.empty() || attrs==INVALID_FILE_ATTRIBUTES || !(attrs&FILE_ATTRIBUTE_DIRECTORY)) {
+        MessageBoxW(g_propertiesHwnd,L"Choose an existing music folder.",
+                    L"Wave Library",MB_OK|MB_ICONWARNING);
+        return;
+    }
+    const std::wstring message=L"Index analyzed Key and BPM in this folder and subfolders?\r\n\r\n"+
+        root+L"\r\n\r\nWaveCue will reuse existing caches. Audio decoding may take time.";
+    if(MessageBoxW(g_propertiesHwnd,message.c_str(),L"Index Folder",
+                   MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES) return;
+    wlRoot=root;
+    WlSaveRoot();
+    const uint64_t generation=++g_indexGeneration;
+    std::vector<Task> pending;
+    WlIndexCollect(root,0,pending,generation);
+    {
+        std::lock_guard<std::mutex> lock(g_taskMutex);
+        g_indexTasks.clear();
+        for(auto& task:pending) g_indexTasks.push_back(std::move(task));
+    }
+    g_indexCompleted=0;
+    g_indexTotal=static_cast<int>(pending.size());
+    g_indexRunning=!pending.empty();
+    WlIndexStatus();
+    if(!pending.empty()) g_taskWake.notify_one();
+}
+
 void ShowPropertiesPage(int page) {
     g_propertiesPage = page;
     if (!g_propertiesHwnd || !IsWindow(g_propertiesHwnd)) return;
@@ -2269,15 +2378,27 @@ void ShowPropertiesPage(int page) {
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Open Set Planner",
             219, 216, 205, 30, ID_PREF_PLANNER_OPEN);
     } else if (page == 4) {
+        WlLoadRoot();
         AddPrefControl(SS_LEFT, L"STATIC", L"Wave Library", 218, 20, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
-            L"Browse previously analyzed tracks in a chosen folder.\r\n"
-            L"Filter Camelot and BPM, open tracks in Explorer,\r\n"
-            L"or add songs manually to Set Planner.\r\n\r\n"
-            L"WaveCue's existing cache is reused; no new analysis.",
-            219, 73, 427, 120);
+            L"Browse cached tracks by Camelot and BPM.\r\n"
+            L"Index Folder schedules missing Key/BPM using WaveCue's\r\n"
+            L"shared background decoder and cache.",
+            219, 55, 427, 70);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Open Wave Library",
-            219, 216, 205, 30, ID_PREF_LIBRARY_OPEN);
+            219, 132, 205, 30, ID_PREF_LIBRARY_OPEN);
+        AddPrefControl(SS_LEFT, L"STATIC", L"Folder to index",219,184,420,24);
+        AddPrefControl(WS_TABSTOP | ES_AUTOHSCROLL, L"EDIT",
+            wlRoot.c_str(), 219, 214, 310, 27, ID_PREF_INDEX_PATH);
+        AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"Browse",
+            536,214,91,27,ID_PREF_INDEX_BROWSE);
+        AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"Index Folder",
+            219,255,199,29,ID_PREF_INDEX_START);
+        AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"Cancel",
+            429,255,100,29,ID_PREF_INDEX_CANCEL);
+        g_indexProgressLabel=AddPrefControl(SS_LEFT,L"STATIC",L"",
+            219,304,425,30);
+        WlIndexStatus();
     } else {
         AddPrefControl(SS_LEFT, L"STATIC", L"WaveCue - About",
             218, 20, 420, 24);
@@ -2309,6 +2430,9 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
         if (id == ID_PREF_PLANNER) { ShowPropertiesPage(2); return 0; }
         if (id == ID_PREF_LIBRARY) { ShowPropertiesPage(4); return 0; }
         if (id == ID_PREF_LIBRARY_OPEN) { ShowWaveLibrary(); return 0; }
+        if (id == ID_PREF_INDEX_BROWSE) { WlIndexBrowsePref(); return 0; }
+        if (id == ID_PREF_INDEX_START) { WlIndexStart(); return 0; }
+        if (id == ID_PREF_INDEX_CANCEL) { WlIndexCancel(); return 0; }
         if (id == ID_PREF_PLANNER_OPEN) { ShowSetPlanner(); return 0; }
         if (id == ID_PREF_BATCH) { StartBatch(); return 0; }
         if (id == ID_PREF_BATCH_CANCEL) { CancelBatch(); return 0; }
@@ -2533,6 +2657,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         break;
     case WM_WAVE_RESULT:
         AcceptWorkerResult();
+        WlIndexStatus();
         return 0;
     case WM_LBUTTONDOWN: {
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
