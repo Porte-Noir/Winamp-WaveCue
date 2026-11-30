@@ -114,6 +114,8 @@ HBRUSH g_lcdDotBrush = nullptr; // cached Winamp-style LCD background texture
 std::wstring g_dataDir;
 std::wstring g_cacheDir;
 std::wstring g_selectedPath;
+int g_selectedMetaKey=-2,g_selectedMetaBpm=-2;
+int g_playingMetaKey=-2,g_playingMetaBpm=-2;
 int g_selectedIndex = -1;
 int g_playingIndex = -1;
 std::wstring g_playingPath;
@@ -1202,6 +1204,7 @@ void ChangeSelected(int index, const std::wstring& path) {
     CancelAnalysis();
     g_selectedIndex = index;
     g_selectedPath = path;
+    g_selectedMetaKey=-2; g_selectedMetaBpm=-2;
     g_cues = LoadCues(path);
     g_wave.reset();
     g_mode = ModeNone;
@@ -1217,6 +1220,7 @@ void ChangeSelected(int index, const std::wstring& path) {
         if (ReadFileStamp(path, stamp)) {
             Task cacheTask{path, stamp, g_generation.load(), false};
             ApplyAnalysisChoices(cacheTask);
+            ReadTrackMetadata(cacheTask,g_selectedMetaKey,g_selectedMetaBpm);
             g_wave = LoadCache(cacheTask);
         }
         if (g_wave) {
@@ -1229,7 +1233,9 @@ void ChangeSelected(int index, const std::wstring& path) {
                 ? L"Waveform et tonalite lues depuis le cache."
                 : L"Waveform en cache. Cliquez sur Load pour calculer la tonalite.";
         } else {
-            g_status = L"Waveform vide. Cliquez sur Show/Load Waveform.";
+            g_status = (g_selectedMetaKey!=-2 || g_selectedMetaBpm!=-2)
+                ? L"Key/BPM en cache. Cliquez sur Load pour la waveform."
+                : L"Waveform vide. Cliquez sur Show/Load Waveform.";
         }
     }
     RefreshButtonLayout();
@@ -1254,6 +1260,7 @@ void RequestLoad() {
     }
     Task task{g_selectedPath, stamp, ++g_generation};
     ApplyAnalysisChoices(task);
+    ReadTrackMetadata(task,g_selectedMetaKey,g_selectedMetaBpm);
     if (auto cached = LoadCache(task)) {
         const bool ready = AnalysisComplete(*cached, task);
         g_wave = std::move(cached);
@@ -1273,6 +1280,13 @@ void RequestLoad() {
     g_progress = 0;
     g_isLoading = true;
     g_batchPreempt.store(true);
+    // Actually Playing is already decoding this exact file: reuse its
+    // completed waveform instead of queueing a second full decode.
+    if(g_playingLoading && _wcsicmp(g_playingPath.c_str(),g_selectedPath.c_str())==0) {
+        g_status=L"Waveform en cours de chargement (Actually Playing)...";
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
     if (!g_wave) g_status = L"Analyse audio et detection harmonique en cours...";
     {
         std::lock_guard<std::mutex> lk(g_taskMutex);
@@ -1293,6 +1307,18 @@ void AcceptWorkerResult() {
         _wcsicmp(playingDone->task.path.c_str(), g_playingPath.c_str()) == 0) {
         g_playingLoading = false;
         g_playingWave = std::move(playingDone->wave);
+        if (g_playingWave &&
+            _wcsicmp(g_playingPath.c_str(),g_selectedPath.c_str())==0 &&
+            g_isLoading) {
+            g_wave=g_playingWave;
+            g_isLoading=false;
+            g_selectedMetaKey=g_wave->harmonicKey;
+            g_selectedMetaBpm=g_wave->bpm;
+            g_status=L"Waveform prete (partagee avec Actually Playing).";
+            SyncSelectedWaveToPlaying();
+            RefreshButtonLayout();
+            InvalidateRect(g_hwnd,&g_plot,FALSE);
+        }
         if (g_playingWave) {
             g_lastAnalysisMetrics = AnalysisMetrics(*g_playingWave, playingDone->task);
             UpdateAnalysisMetricsLabel();
@@ -1312,6 +1338,15 @@ void AcceptWorkerResult() {
         UpdateAnalysisMetricsLabel();
     }
     SyncSelectedWaveToPlaying();
+    if(g_wave && _wcsicmp(g_selectedPath.c_str(),g_playingPath.c_str())==0) {
+        // A pending Playing request for this path can use this exact object.
+        g_playingWave=g_wave;
+        g_playingLoading=false;
+        std::lock_guard<std::mutex> lk(g_taskMutex);
+        if(g_pendingPlayingTask && _wcsicmp(g_pendingPlayingTask->path.c_str(),
+                                            g_selectedPath.c_str())==0)
+            g_pendingPlayingTask.reset();
+    }
     RefreshButtonLayout();
     g_status = g_wave ? L"Waveform prete. " + g_lastAnalysisMetrics
                       : (done->error.empty() ? L"Impossible d'analyser ce fichier." : done->error);
@@ -1406,6 +1441,7 @@ void PollWinamp() {
         g_playingPath = playPath;
         g_playbackCues = LoadCues(playPath);
         ResetPlayingWave();
+        g_playingMetaKey=-2; g_playingMetaBpm=-2;
         // Reuse cache first, then optionally decode the playing track when
         // Auto Load is enabled. Playback and IN/OUT are unaffected.
         if (!playPath.empty()) {
@@ -1415,6 +1451,7 @@ void PollWinamp() {
                 FileStamp stamp{};
                 if (ReadFileStamp(playPath, stamp)) {
                     Task cacheTask{playPath, stamp, g_playGeneration.load(), true};
+                    ReadTrackMetadata(cacheTask,g_playingMetaKey,g_playingMetaBpm);
                     g_playingWave = LoadCache(cacheTask);
                 }
             }
