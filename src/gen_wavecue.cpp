@@ -1307,6 +1307,10 @@ void AcceptWorkerResult() {
         _wcsicmp(playingDone->task.path.c_str(), g_playingPath.c_str()) == 0) {
         g_playingLoading = false;
         g_playingWave = std::move(playingDone->wave);
+        if(g_playingWave) {
+            g_playingMetaKey=g_playingWave->harmonicKey;
+            g_playingMetaBpm=g_playingWave->bpm;
+        }
         if (g_playingWave &&
             _wcsicmp(g_playingPath.c_str(),g_selectedPath.c_str())==0 &&
             g_isLoading) {
@@ -1334,6 +1338,8 @@ void AcceptWorkerResult() {
     g_isLoading = false;
     g_wave = std::move(done->wave);
     if (g_wave) {
+        g_selectedMetaKey=g_wave->harmonicKey;
+        g_selectedMetaBpm=g_wave->bpm;
         g_lastAnalysisMetrics = AnalysisMetrics(*g_wave, done->task);
         UpdateAnalysisMetricsLabel();
     }
@@ -1399,6 +1405,7 @@ void RequestPlayingLoad() {
     if (!ReadFileStamp(path, stamp)) return;
     Task task{path, stamp, g_playGeneration.load(), true};
     ApplyAnalysisChoices(task);
+    ReadTrackMetadata(task,g_playingMetaKey,g_playingMetaBpm);
     // Share the selection waveform when it already satisfies the settings.
     if (_wcsicmp(path.c_str(), g_selectedPath.c_str()) == 0 && g_wave) {
         g_playingWave = g_wave;
@@ -1447,6 +1454,8 @@ void PollWinamp() {
         if (!playPath.empty()) {
             if (_wcsicmp(playPath.c_str(), g_selectedPath.c_str()) == 0 && g_wave) {
                 g_playingWave = g_wave;
+                g_playingMetaKey=g_wave->harmonicKey;
+                g_playingMetaBpm=g_wave->bpm;
             } else {
                 FileStamp stamp{};
                 if (ReadFileStamp(playPath, stamp)) {
@@ -1725,6 +1734,36 @@ HBRUSH GetLcdDotBrush(HDC dc) {
     return g_lcdDotBrush;
 }
 
+// Metadata badges remain visible even when only .meta exists and no
+// waveform envelope has been decoded yet.
+void DrawMetadataOnlyBadges(HDC dc) {
+    const bool playing=(g_plot.top==g_playingPlot.top &&
+                        g_plot.bottom==g_playingPlot.bottom);
+    const int key=playing?g_playingMetaKey:g_selectedMetaKey;
+    const int bpm=playing?g_playingMetaBpm:g_selectedMetaBpm;
+    const std::wstring& path=playing?g_playingPath:g_selectedPath;
+    if(g_showBpm && bpm>=80) {
+        RECT bpmRect{g_plot.left+10,g_plot.top+8,
+                     g_plot.left+74,g_plot.top+39};
+        RectFill(dc,bpmRect,RGB(22,23,29));
+        std::wstring label=std::to_wstring(bpm);
+        if(ReadBpmChoice(path)) {
+            if(bpm>=110) {
+                label=std::to_wstring(bpm/2);
+                if(bpm%2) label+=L".5";
+            } else label=std::to_wstring(bpm*2);
+        }
+        Text(dc,label,bpmRect,RGB(239,216,105),
+             DT_CENTER|DT_VCENTER|DT_SINGLELINE,g_bigFont);
+    }
+    if(g_showKey && key>=0) {
+        RECT keyRect{g_plot.right-85,g_plot.top+8,
+                     g_plot.right-10,g_plot.top+39};
+        RectFill(dc,keyRect,RGB(22,23,29));
+        Text(dc,harmonic::Camelot(key),keyRect,RGB(239,216,105),
+             DT_CENTER|DT_VCENTER|DT_SINGLELINE,g_bigFont);
+    }
+}
 void DrawWave(HDC dc) {
     // Cached neutral LCD dots over pure black, with original cyan RMS envelope.
     RectFill(dc, g_plot, LCD_BG);
@@ -1767,6 +1806,7 @@ void DrawWave(HDC dc) {
             bar.right = bar.left + (bar.right - bar.left) * g_progress.load() / 100;
             RectFill(dc, bar, ACCENT);
         }
+        DrawMetadataOnlyBadges(dc);
         return;
     }
     const int innerW = std::max<int>(1, inner.right - inner.left);
@@ -2073,18 +2113,21 @@ bool ClickBpmBadge(POINT pt) {
     const RECT& plot = selected ? g_plot : g_playingPlot;
     std::shared_ptr<WaveData> wave = selected ? g_wave : g_playingWave;
     const std::wstring& path = selected ? g_selectedPath : g_playingPath;
-    if (!g_showBpm || !wave || wave->bpm < 80 || path.empty()) return false;
+    const int cachedBpm=selected?g_selectedMetaBpm:g_playingMetaBpm;
+    const int bpm=wave?wave->bpm:cachedBpm;
+    if (!g_showBpm || bpm < 80 || path.empty()) return false;
     RECT badge{plot.left + 10, plot.top + 8, plot.left + 74, plot.top + 39};
     if (!PtInRect(&badge, pt)) return false;
-    wave->bpmDouble = !wave->bpmDouble;
-    WriteBpmChoice(path, wave->bpmDouble);
+    const bool doubled=!ReadBpmChoice(path);
+    if(wave) wave->bpmDouble=doubled;
+    WriteBpmChoice(path,doubled);
     if (g_wave && _wcsicmp(path.c_str(), g_selectedPath.c_str()) == 0)
         g_wave->bpmDouble = wave->bpmDouble;
     if (g_playingWave && _wcsicmp(path.c_str(), g_playingPath.c_str()) == 0)
         g_playingWave->bpmDouble = wave->bpmDouble;
-    g_status = !wave->bpmDouble ? L"Tempo detecte restaure." :
-        (wave->bpm >= 110 ? L"Tempo divise par deux et memorise." :
-                            L"Tempo multiplie par deux et memorise.");
+    g_status = !doubled ? L"Tempo detecte restaure." :
+        (bpm >= 110 ? L"Tempo divise par deux et memorise." :
+                      L"Tempo multiplie par deux et memorise.");
     InvalidateRect(g_hwnd, &g_plot, FALSE);
     InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
     return true;
