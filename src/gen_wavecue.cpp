@@ -2427,7 +2427,7 @@ void WlIndexStart() {
     }
     const std::wstring message=L"Index missing Key and BPM in "+ 
         std::to_wstring(wlIndexFolders.size())+
-        L" selected folder(s), including subfolders?\\r\\n\\r\\n"
+        L" selected folder(s), including subfolders?\r\n\r\n"
         L"Existing caches are reused; decoding may take time.";
     if(MessageBoxW(g_propertiesHwnd,message.c_str(),L"Index Folder",
                    MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES) return;
