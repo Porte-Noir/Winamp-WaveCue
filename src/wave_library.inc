@@ -1,4 +1,4 @@
-// Wave Library: manual browser for files already analyzed by WaveCue.
+// Wave Catalogue: manual browser for files already analyzed by WaveCue.
 // Reads unified .meta caches; never analyzes audio.
 constexpr int WL_LIST=3400, WL_PATH=3401, WL_BROWSE=3402, WL_REFRESH=3403,
               WL_KEY=3404, WL_BPM=3405, WL_OPEN=3406, WL_ADD=3407,
@@ -229,7 +229,7 @@ void WlRefresh() {
     const DWORD attr=GetFileAttributesW(wlRoot.c_str());
     if(attr==INVALID_FILE_ATTRIBUTES || !(attr&FILE_ATTRIBUTE_DIRECTORY)) {
         MessageBoxW(wlWindow,L"Choose an existing music folder.",
-                    L"Wave Library",MB_OK|MB_ICONWARNING);
+                    L"Wave Catalogue",MB_OK|MB_ICONWARNING);
         return;
     }
     WlSaveRoot();
@@ -468,7 +468,7 @@ void ShowWaveLibrary() {
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     cls.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);
     if(!RegisterClassExW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
-    wlWindow=CreateWindowExW(WS_EX_APPWINDOW,cls.lpszClassName,L"WaveCue - Wave Library",
+    wlWindow=CreateWindowExW(WS_EX_APPWINDOW,cls.lpszClassName,L"WaveCue - Wave Catalogue",
        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
        CW_USEDEFAULT,CW_USEDEFAULT,460,740,g_hwnd,nullptr,
        g_plugin.hDllInstance,nullptr);
