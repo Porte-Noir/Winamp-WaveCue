@@ -1095,7 +1095,15 @@ void WorkerMain() {
             return task.path.size() >= n &&
                 _wcsicmp(task.path.c_str() + task.path.size() - n, ext) == 0;
         };
-        // Missing BPM can be estimated from the cached RMS envelope.
+        // If metadata was indexed earlier, avoid repeating the key probe
+        // and preserve BPM when the full waveform has yet to be generated.
+        int indexedKey=-2,indexedBpm=-2;
+        if(task.index) {
+            ReadTrackMetadata(task,indexedKey,indexedBpm);
+            task.doKey=indexedKey==-2;
+            task.doBpm=indexedBpm==-2;
+        }
+        // Missing BPM can be estimated from an existing cached RMS envelope.
         auto cachedWave = LoadCache(task);
         const uint64_t decodeStart = GetTickCount64();
         if (cachedWave && (!task.doKey || cachedWave->harmonicKey != -2))
@@ -1118,6 +1126,10 @@ void WorkerMain() {
             continue;
         }
         if (result->wave) {
+            if(task.index) {
+                if(!task.doKey) result->wave->harmonicKey=indexedKey;
+                if(!task.doBpm) result->wave->bpm=indexedBpm;
+            }
             // BTrack class ABI is consistent across the plugin and static library.
             // Run the experimental BPM estimator after decoding on the worker thread.
             if (task.doBpm && result->wave->bpm == -2) {
@@ -1126,7 +1138,15 @@ void WorkerMain() {
                 result->wave->bpmMs = GetTickCount64() - bpmStart;
             }
             result->wave->bpmDouble = ReadBpmChoice(task.path);
-            if (TaskCurrent(task)) SaveCache(task, *result->wave);
+            if (TaskCurrent(task)) {
+                if(task.index) {
+                    if(result->wave->harmonicKey>=-1)
+                        WriteKeyCache(task,result->wave->harmonicKey);
+                    if(result->wave->bpm>=-1)
+                        WriteIndexedBpm(task,result->wave->bpm);
+                    // Intentionally never SaveCache: no waveform is created.
+                } else SaveCache(task, *result->wave);
+            }
         }
         if (!TaskCurrent(task)) {
             if (task.batch && task.generation == g_batchGeneration.load() &&
@@ -2301,10 +2321,11 @@ void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pend
             task.index=true;
             task.doKey=true;
             task.doBpm=true;
-            // One cache shared with waveform/Planner. Existing complete
-            // analyses are skipped, including tracks already in other folders.
-            auto cached=LoadCache(task);
-            if(cached && AnalysisComplete(*cached,task)) continue;
+            // Read only the waveform header or the small metadata sidecars:
+            // no peaks, RMS or audio data are loaded for completed titles.
+            int key=-2,bpm=-2;
+            ReadTrackMetadata(task,key,bpm);
+            if(key!=-2 && bpm!=-2) continue;
             pending.push_back(std::move(task));
         }
     } while(pending.size()<10000 && FindNextFileW(h,&data));
