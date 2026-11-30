@@ -356,8 +356,29 @@ void WlOpenFolder() {
     const int index=WlSelectedTrack();
     if(index<0 || index>=(int)wlTracks.size()) return;
     const auto& path=wlTracks[index].path;
-    const std::wstring args=L"/select,\""+path+L"\"";
-    ShellExecuteW(wlWindow,L"open",L"explorer.exe",args.c_str(),nullptr,SW_SHOWNORMAL);
+    // The Shell API reuses an Explorer window displaying this directory
+    // when possible, then highlights the selected file (Windows 7+).
+    // /select always starts a new window, so retain it only as fallback.
+    const HRESULT com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    PIDLIST_ABSOLUTE filePidl=nullptr;
+    HRESULT opened=E_FAIL;
+    if(SUCCEEDED(com) || com==RPC_E_CHANGED_MODE) {
+        if(SUCCEEDED(SHParseDisplayName(path.c_str(),nullptr,&filePidl,0,nullptr))
+           && filePidl) {
+            PIDLIST_ABSOLUTE folderPidl=ILClone(filePidl);
+            if(folderPidl && ILRemoveLastID(folderPidl)) {
+                PCUITEMID_CHILD child=ILFindLastID(filePidl);
+                opened=SHOpenFolderAndSelectItems(folderPidl,1,&child,0);
+            }
+            if(folderPidl) CoTaskMemFree(folderPidl);
+        }
+        if(filePidl) CoTaskMemFree(filePidl);
+    }
+    if(SUCCEEDED(com)) CoUninitialize();
+    if(FAILED(opened)) {
+        const std::wstring args=L"/select,\""+path+L"\"";
+        ShellExecuteW(wlWindow,L"open",L"explorer.exe",args.c_str(),nullptr,SW_SHOWNORMAL);
+    }
 }
 void WlAddToPlanner() {
     const int index=WlSelectedTrack();
