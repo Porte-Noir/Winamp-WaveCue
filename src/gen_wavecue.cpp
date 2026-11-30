@@ -446,6 +446,7 @@ bool ReadWaveHeader(const Task& task,CacheHeader& hdr) {
     fclose(f);
     return ok;
 }
+int ReadKeyCache(const Task& task);
 void ReadTrackMetadata(const Task& task,int& key,int& bpm) {
     key=ReadKeyCache(task);
     CacheHeader hdr{};
@@ -662,15 +663,15 @@ std::shared_ptr<WaveData> DecodeFlac(const Task& task, std::wstring& error) {
         for (drflac_uint64 i = 0; i < got; ++i, ++frameCount) {
             size_t bin = static_cast<size_t>(frameCount / bucketFrames);
             if (bin >= 1000000) { error = L"FLAC trop long pour cette version."; break; }
-            if (bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
+            if (!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
             int maximum = 0;
             double mixed = 0;
             for (drflac_uint32 ch = 0; ch < channels; ++ch) {
                 int sample = static_cast<int>(samples[static_cast<size_t>(i) * channels + ch]);
-                maximum = std::max(maximum, sample < 0 ? -sample : sample);
+                if(!task.index) maximum = std::max(maximum, sample < 0 ? -sample : sample);
                 mixed += static_cast<double>(sample);
             }
-            wave->peaks[bin] = static_cast<uint16_t>(std::max<int>(
+            if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(std::max<int>(
                 wave->peaks[bin], std::min(maximum, 32767)));
             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
             rms.Add(*wave, bin, mixed / (32768.0 * channels));
@@ -682,12 +683,12 @@ std::shared_ptr<WaveData> DecodeFlac(const Task& task, std::wstring& error) {
     }
     drflac_close(flac);
     if (!TaskCurrent(task) || !error.empty()) return {};
-    if (frameCount == 0 || wave->peaks.empty()) {
+    if (frameCount == 0 || (!task.index && wave->peaks.empty())) {
         error = L"FLAC sans echantillons audio."; return {};
     }
     rms.Flush(*wave);
-    wave->rms.resize(wave->peaks.size(), 0);
-    SetRmsDisplayGain(*wave);
+    if(!task.index) wave->rms.resize(wave->peaks.size(), 0);
+    if(!task.index) SetRmsDisplayGain(*wave);
     wave->duration_ms = std::max<uint64_t>(1, frameCount * 1000 / rate);
     wave->harmonicKey = harmonicProbe ? harmonicProbe->Estimate() : ReadKeyCache(task);
     if (harmonicProbe) wave->keyMs = harmonicProbe->ProcessingMs();
@@ -733,15 +734,15 @@ std::shared_ptr<WaveData> DecodeOgg(const Task& task, std::wstring& error) {
         for (int i = 0; i < got; ++i, ++frames) {
             const size_t bin = static_cast<size_t>(frames / bucketFrames);
             if (bin >= 1000000) { error = L"OGG trop long pour cette version."; break; }
-            if (bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
+            if (!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
             int peak = 0;
             double mixed = 0;
             for (int ch = 0; ch < channels; ++ch) {
                 const int sample = samples[static_cast<size_t>(i) * channels + ch];
-                peak = std::max(peak, sample < 0 ? -sample : sample);
+                if(!task.index) peak = std::max(peak, sample < 0 ? -sample : sample);
                 mixed += static_cast<double>(sample);
             }
-            wave->peaks[bin] = static_cast<uint16_t>(
+            if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
                 std::max<int>(wave->peaks[bin], std::min(peak, 32767)));
             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
             rms.Add(*wave, bin, mixed / (32768.0 * channels));
@@ -753,12 +754,12 @@ std::shared_ptr<WaveData> DecodeOgg(const Task& task, std::wstring& error) {
     }
     stb_vorbis_close(vorbis);
     if (!TaskCurrent(task) || !error.empty()) return {};
-    if (!frames || wave->peaks.empty()) {
+    if (!frames || (!task.index && wave->peaks.empty())) {
         error = L"Aucun echantillon audio Vorbis exploitable."; return {};
     }
     rms.Flush(*wave);
-    wave->rms.resize(wave->peaks.size(), 0);
-    SetRmsDisplayGain(*wave);
+    if(!task.index) wave->rms.resize(wave->peaks.size(), 0);
+    if(!task.index) SetRmsDisplayGain(*wave);
     wave->duration_ms = std::max<uint64_t>(1, frames * 1000 / static_cast<uint32_t>(rate));
     wave->harmonicKey = harmonicProbe ? harmonicProbe->Estimate() : ReadKeyCache(task);
     if (harmonicProbe) wave->keyMs = harmonicProbe->ProcessingMs();
@@ -883,7 +884,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
         for (size_t i = 0; i < got; ++i, ++frames) {
             const size_t bin = static_cast<size_t>(frames / bucketFrames);
             if (bin >= 1000000) { error = L"AIFF trop long pour cette version."; break; }
-            if (bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
+            if (!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
             int peak = 0;
             double mixed = 0;
             for (uint32_t ch = 0; ch < channels; ++ch) {
@@ -924,9 +925,9 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
                         mixed += sample;
                     }
                 }
-                peak = std::max(peak, amplitude);
+                if(!task.index) peak = std::max(peak, amplitude);
             }
-            wave->peaks[bin] = static_cast<uint16_t>(
+            if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
                 std::max<int>(wave->peaks[bin], peak));
             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / channels));
             rms.Add(*wave, bin, mixed / channels);
@@ -939,12 +940,12 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
     }
     fclose(f);
     if (!TaskCurrent(task) || !error.empty()) return {};
-    if (!frames || wave->peaks.empty()) {
+    if (!frames || (!task.index && wave->peaks.empty())) {
         error = L"Lecture des echantillons AIFF impossible."; return {};
     }
     rms.Flush(*wave);
-    wave->rms.resize(wave->peaks.size(), 0);
-    SetRmsDisplayGain(*wave);
+    if(!task.index) wave->rms.resize(wave->peaks.size(), 0);
+    if(!task.index) SetRmsDisplayGain(*wave);
     wave->duration_ms = std::max<uint64_t>(1, frames * 1000 / rate);
     wave->harmonicKey = harmonicProbe ? harmonicProbe->Estimate() : ReadKeyCache(task);
     if (harmonicProbe) wave->keyMs = harmonicProbe->ProcessingMs();
@@ -1013,15 +1014,15 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
                         for (uint64_t i = 0; i < frames; ++i, ++frameCount) {
                             size_t bin = static_cast<size_t>(frameCount / bucketFrames);
                             if (bin >= 1000000) { error = L"Morceau trop long pour cette version."; break; }
-                            if (bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
+                            if(!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
                             int maximum = 0;
                             double mixed = 0;
                             for (UINT32 ch = 0; ch < channels; ++ch) {
                                 const int sample = static_cast<int>(pcm[i * channels + ch]);
-                                maximum = std::max(maximum, sample < 0 ? -sample : sample);
+                                if(!task.index) maximum = std::max(maximum, sample < 0 ? -sample : sample);
                                 mixed += static_cast<double>(sample);
                             }
-                            wave->peaks[bin] = static_cast<uint16_t>(
+                            if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
                                 std::max<int>(wave->peaks[bin], std::min(maximum, 32767)));
                             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
             rms.Add(*wave, bin, mixed / (32768.0 * channels));
@@ -1043,10 +1044,12 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
             Sleep(0);
         }
         if (!TaskCurrent(task)) wave.reset();
-        if (wave && frameCount && !wave->peaks.empty()) {
+        if (wave && frameCount && (task.index || !wave->peaks.empty())) {
             rms.Flush(*wave);
-    wave->rms.resize(wave->peaks.size(), 0);
-    SetRmsDisplayGain(*wave);
+    if(!task.index) {
+        wave->rms.resize(wave->peaks.size(), 0);
+        SetRmsDisplayGain(*wave);
+    }
     wave->duration_ms = std::max<uint64_t>(1, frameCount * 1000 / rate);
             wave->harmonicKey = harmonicProbe ? harmonicProbe->Estimate() : ReadKeyCache(task);
     if (harmonicProbe) wave->keyMs = harmonicProbe->ProcessingMs();
