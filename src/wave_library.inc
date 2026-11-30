@@ -34,7 +34,7 @@ std::wstring WlFolderLabel(const std::wstring& path) {
     if(before.empty() || before.back()==L':') return parent.substr(previous+1);
     const auto beforeSlash=before.find_last_of(L"\\/");
     const std::wstring second=beforeSlash==std::wstring::npos?before:before.substr(beforeSlash+1);
-    return second+L"\\ "+parent.substr(previous+1);
+    return second+L"\\"+parent.substr(previous+1);
 }
 bool WlAudioFile(const std::wstring& name) {
     const auto dot=name.find_last_of(L'.');
