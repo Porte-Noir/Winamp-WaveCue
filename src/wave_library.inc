@@ -30,7 +30,7 @@ void WlScrollResults(WPARAM wp) {
     int rowHeight=18;
     RECT item{};
     if(ListView_GetItemCount(wlList)>0 && ListView_GetItemRect(wlList,0,&item,LVIR_BOUNDS))
-        rowHeight=std::max(12,item.bottom-item.top);
+        rowHeight=std::max(12,(int)(item.bottom-item.top));
     ListView_Scroll(wlList,0,-ticks*rowHeight*3);
 }
 LRESULT CALLBACK WlWheelChildProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
@@ -210,7 +210,7 @@ void WlRefresh() {
     if(wlBpm) GetWindowTextW(wlBpm,bpmText,24);
     const int target=_wtoi(bpmText);
     if(WlTrim(keyText).empty() && (target<1 || target>500)) {
-        if(wlInfo) SetWindowTextW(wlInfo,L"Enter Camelot or BPM, then press Refresh");
+        if(wlInfo) SetWindowTextW(wlInfo,L"Enter Camelot or BPM, then press Search");
         WlRebuild();
         return;
     }
@@ -249,7 +249,7 @@ void WlBrowse() {
         WlSaveRoot();
         wlTracks.clear();
         WlRebuild();
-        if(wlInfo) SetWindowTextW(wlInfo,L"Folder selected. Enter Camelot or BPM, then Refresh");
+        if(wlInfo) SetWindowTextW(wlInfo,L"Folder selected. Enter Camelot or BPM, then Search");
     }
 }
 int WlSelectedTrack() {
@@ -321,7 +321,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(g_font) SendMessageW(h,WM_SETFONT,(WPARAM)g_font,TRUE);
         };
         makeButton(WL_BROWSE,L"Browse",276,12,78);
-        makeButton(WL_REFRESH,L"Refresh",360,12,78);
+        makeButton(WL_REFRESH,L"Search",360,12,78);
         CreateWindowExW(0,L"STATIC",L"Camelot",WS_CHILD|WS_VISIBLE,
             12,52,73,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         wlKey=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",
