@@ -674,7 +674,7 @@ std::shared_ptr<WaveData> DecodeFlac(const Task& task, std::wstring& error) {
             if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(std::max<int>(
                 wave->peaks[bin], std::min(maximum, 32767)));
             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
-            rms.Add(*wave, bin, mixed / (32768.0 * channels));
+            if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
         }
         if (!error.empty()) break;
         if (flac->totalPCMFrameCount > 0)
@@ -745,7 +745,7 @@ std::shared_ptr<WaveData> DecodeOgg(const Task& task, std::wstring& error) {
             if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
                 std::max<int>(wave->peaks[bin], std::min(peak, 32767)));
             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
-            rms.Add(*wave, bin, mixed / (32768.0 * channels));
+            if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
         }
         if (!error.empty()) break;
         if (expectedFrames > 0 && !task.playing)
@@ -930,7 +930,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
             if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
                 std::max<int>(wave->peaks[bin], peak));
             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / channels));
-            rms.Add(*wave, bin, mixed / channels);
+            if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / channels);
         }
         if (!error.empty()) break;
         if (!task.playing)
@@ -1025,7 +1025,7 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
                             if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
                                 std::max<int>(wave->peaks[bin], std::min(maximum, 32767)));
                             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
-            rms.Add(*wave, bin, mixed / (32768.0 * channels));
+            if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
                         }
                         buffer->Unlock();
                         if (!error.empty()) wave.reset();
@@ -1129,6 +1129,10 @@ void WorkerMain() {
             if(task.index) {
                 if(!task.doKey) result->wave->harmonicKey=indexedKey;
                 if(!task.doBpm) result->wave->bpm=indexedBpm;
+            } else if(result->wave->bpm == -2) {
+                // Reuse a previously indexed tempo when the full waveform
+                // is requested later; never run BTrack a second time.
+                result->wave->bpm=ReadIndexedBpm(task);
             }
             // BTrack class ABI is consistent across the plugin and static library.
             // Run the experimental BPM estimator after decoding on the worker thread.
