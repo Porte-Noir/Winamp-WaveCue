@@ -1,5 +1,5 @@
 // Wave Library: manual browser for files already analyzed by WaveCue.
-// Reuses the existing per-path .wfc/.key cache; never analyzes audio.
+// Reads unified .meta caches; never analyzes audio.
 constexpr int WL_LIST=3400, WL_PATH=3401, WL_BROWSE=3402, WL_REFRESH=3403,
               WL_KEY=3404, WL_BPM=3405, WL_OPEN=3406, WL_ADD=3407,
               WL_INFO=3408;
@@ -139,6 +139,15 @@ void WlLoadRoot() {
     }
     fclose(f);
 }
+// 0 = outside range, 1 = direct match, 2 = half/double-tempo match.
+// Always prefer the direct value when both representations are eligible.
+int WlTempoMatch(int bpm,int target) {
+    if(target<=0) return 1;
+    if(bpm<=0) return 0;
+    if(std::abs(bpm-target)<=10) return 1;
+    if(std::abs(bpm*2-target)<=10 || std::abs(bpm-target*2)<=20) return 2;
+    return 0;
+}
 bool WlCollapsed(const std::wstring& folder) {
     return std::find(wlCollapsed.begin(),wlCollapsed.end(),folder)!=wlCollapsed.end();
 }
@@ -157,7 +166,7 @@ void WlRebuild() {
     for(size_t t=0;searching && t<wlTracks.size();++t) {
         const auto& track=wlTracks[t];
         if(!key.empty() && track.key!=key) continue;
-        if(target>0 && (track.bpm<=0 || abs(track.bpm-target)>10)) continue;
+        if(!WlTempoMatch(track.bpm,target)) continue;
         if(track.folder!=lastFolder) {
             lastFolder=track.folder;
             wlHeaders.push_back(lastFolder);
@@ -399,11 +408,19 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(hdr->code==NM_CUSTOMDRAW) {
                 auto* draw=reinterpret_cast<NMLVCUSTOMDRAW*>(lp);
                 if(draw->nmcd.dwDrawStage==CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-                if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT) {
+                if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT)
+                    return CDRF_NOTIFYSUBITEMDRAW;
+                if(draw->nmcd.dwDrawStage==(CDDS_ITEMPREPAINT|CDDS_SUBITEM)) {
                     const int i=(int)draw->nmcd.dwItemSpec;
-                    const bool header=i>=0 && i<(int)wlVisible.size() && wlVisible[i]<0;
+                    const bool valid=i>=0 && i<(int)wlVisible.size();
+                    const int trackIndex=valid?wlVisible[i]:-1;
+                    const bool header=trackIndex<0;
+                    const bool alternate=trackIndex>=0 &&
+                        draw->iSubItem==2 && wlAppliedBpm>0 &&
+                        WlTempoMatch(wlTracks[trackIndex].bpm,wlAppliedBpm)==2;
                     draw->clrTextBk=RGB(0,0,0);
-                    draw->clrText=header?RGB(165,210,151):RGB(0,219,0);
+                    draw->clrText=header?RGB(165,210,151):
+                        (alternate?RGB(255,230,85):RGB(0,219,0));
                     return CDRF_NEWFONT;
                 }
             }
