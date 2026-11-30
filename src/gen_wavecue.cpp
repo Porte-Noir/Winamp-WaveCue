@@ -96,7 +96,8 @@ constexpr int ID_PREF_GENERAL = 1201, ID_PREF_ANALYSIS = 1202, ID_PREF_ABOUT = 1
 constexpr int ID_PREF_BATCH = 1211, ID_PREF_BATCH_CANCEL = 1212, ID_PREF_AUTO = 1213;
 constexpr int ID_PREF_SHOW_BPM = 1214, ID_PREF_SHOW_KEY = 1215, ID_PREF_RMS_GAIN = 1216;
 constexpr int ID_PREF_INDEX_BROWSE=1231, ID_PREF_INDEX_START=1232, ID_PREF_INDEX_CANCEL=1233;
-constexpr int ID_PREF_INDEX_PATH=1234;
+constexpr int ID_PREF_INDEX_PATH=1234, ID_PREF_INDEX_MENU=1235,
+              ID_PREF_INDEX_CLEAR=1236;
 int g_propertiesPage = 0;
 bool g_autoAnalyzeSelection = false;
 bool g_showBpm = true, g_showKey = true, g_normalizeRms = true;
@@ -2390,20 +2391,27 @@ void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pend
     } while(pending.size()<10000 && FindNextFileW(h,&data));
     FindClose(h);
 }
+void WlIndexUpdateField() {
+    HWND edit=GetDlgItem(g_propertiesHwnd,ID_PREF_INDEX_PATH);
+    if(edit) SetWindowTextW(edit,WlFolderSummary(wlIndexFolders).c_str());
+}
+void WlIndexSaveFolders() {
+    WlSaveFoldersTo(L"wave_catalogue_index_folders.txt",wlIndexFolders);
+    WlIndexUpdateField();
+}
 void WlIndexBrowsePref() {
-    BROWSEINFOW bi{};
-    bi.hwndOwner=g_propertiesHwnd;
-    bi.lpszTitle=L"Select the folder to index (including subfolders)";
-    bi.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;
-    LPITEMIDLIST folder=SHBrowseForFolderW(&bi);
-    if(!folder) return;
-    wchar_t path[MAX_PATH]{};
-    const bool valid=SHGetPathFromIDListW(folder,path)!=FALSE;
-    CoTaskMemFree(folder);
-    if(valid) {
-        HWND edit=GetDlgItem(g_propertiesHwnd,ID_PREF_INDEX_PATH);
-        if(edit) SetWindowTextW(edit,path);
-    }
+    if(WlChooseFolder(g_propertiesHwnd,wlIndexFolders))
+        WlIndexSaveFolders();
+}
+void WlIndexMenuPref() {
+    if(WlFolderMenu(g_propertiesHwnd,
+        GetDlgItem(g_propertiesHwnd,ID_PREF_INDEX_MENU),wlIndexFolders))
+        WlIndexSaveFolders();
+}
+void WlIndexClearPref() {
+    if(wlIndexFolders.empty()) return;
+    wlIndexFolders.clear();
+    WlIndexSaveFolders();
 }
 void WlIndexStart() {
     if(g_indexRunning.load()) {
@@ -2411,27 +2419,32 @@ void WlIndexStart() {
                     L"Wave Catalogue",MB_OK|MB_ICONINFORMATION);
         return;
     }
-    wchar_t folder[2048]{};
-    HWND edit=GetDlgItem(g_propertiesHwnd,ID_PREF_INDEX_PATH);
-    if(edit) GetWindowTextW(edit,folder,2048);
-    std::wstring root=WlTrim(folder);
-    while(root.size()>3 && (root.back()==L'\\'||root.back()==L'/'))
-        root.pop_back();
-    const DWORD attrs=GetFileAttributesW(root.c_str());
-    if(root.empty() || attrs==INVALID_FILE_ATTRIBUTES || !(attrs&FILE_ATTRIBUTE_DIRECTORY)) {
-        MessageBoxW(g_propertiesHwnd,L"Choose an existing music folder.",
+    WlLoadIndexFolders();
+    if(wlIndexFolders.empty()) {
+        MessageBoxW(g_propertiesHwnd,L"Add one or more folders before indexing.",
                     L"Wave Catalogue",MB_OK|MB_ICONWARNING);
         return;
     }
-    const std::wstring message=L"Index analyzed Key and BPM in this folder and subfolders?\r\n\r\n"+
-        root+L"\r\n\r\nWaveCue will reuse existing caches. Audio decoding may take time.";
+    const std::wstring message=L"Index missing Key and BPM in "+ 
+        std::to_wstring(wlIndexFolders.size())+
+        L" selected folder(s), including subfolders?\\r\\n\\r\\n"
+        L"Existing caches are reused; decoding may take time.";
     if(MessageBoxW(g_propertiesHwnd,message.c_str(),L"Index Folder",
                    MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES) return;
-    wlRoot=root;
-    WlSaveRoot();
     const uint64_t generation=++g_indexGeneration;
     std::vector<Task> pending;
-    WlIndexCollect(root,0,pending,generation);
+    for(const auto& root:wlIndexFolders) {
+        if(pending.size()>=10000 || generation!=g_indexGeneration.load()) break;
+        WlIndexCollect(root,0,pending,generation);
+    }
+    // Overlapping search roots should never schedule duplicate analyses.
+    std::sort(pending.begin(),pending.end(),[](const Task& a,const Task& b){
+        return _wcsicmp(a.path.c_str(),b.path.c_str())<0;
+    });
+    pending.erase(std::unique(pending.begin(),pending.end(),
+        [](const Task& a,const Task& b){
+            return _wcsicmp(a.path.c_str(),b.path.c_str())==0;
+        }),pending.end());
     {
         std::lock_guard<std::mutex> lock(g_taskMutex);
         g_indexTasks.clear();
@@ -2516,6 +2529,7 @@ void ShowPropertiesPage(int page) {
             219, 216, 205, 30, ID_PREF_PLANNER_OPEN);
     } else if (page == 4) {
         WlLoadRoot();
+        WlLoadIndexFolders();
         AddPrefControl(SS_LEFT, L"STATIC", L"Wave Catalogue", 218, 20, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
             L"Browse cached tracks by Camelot and BPM.\r\n"
@@ -2524,11 +2538,15 @@ void ShowPropertiesPage(int page) {
             219, 55, 427, 70);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Open Wave Catalogue",
             219, 132, 205, 30, ID_PREF_LIBRARY_OPEN);
-        AddPrefControl(SS_LEFT, L"STATIC", L"Folder to index",219,184,420,24);
-        AddPrefControl(WS_TABSTOP | ES_AUTOHSCROLL, L"EDIT",
-            wlRoot.c_str(), 219, 214, 310, 27, ID_PREF_INDEX_PATH);
-        AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"Browse",
-            536,214,91,27,ID_PREF_INDEX_BROWSE);
+        AddPrefControl(SS_LEFT, L"STATIC", L"Folders to index",219,184,420,24);
+        AddPrefControl(WS_TABSTOP | ES_AUTOHSCROLL | ES_READONLY, L"EDIT",
+            WlFolderSummary(wlIndexFolders).c_str(), 219, 214, 258, 27, ID_PREF_INDEX_PATH);
+        AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"+",
+            482,214,35,27,ID_PREF_INDEX_BROWSE);
+        AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"▼",
+            522,214,35,27,ID_PREF_INDEX_MENU);
+        AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"Clear",
+            562,214,65,27,ID_PREF_INDEX_CLEAR);
         AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"Index Folder",
             219,255,199,29,ID_PREF_INDEX_START);
         AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"Cancel",
@@ -2568,6 +2586,8 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
         if (id == ID_PREF_LIBRARY) { ShowPropertiesPage(4); return 0; }
         if (id == ID_PREF_LIBRARY_OPEN) { ShowWaveLibrary(); return 0; }
         if (id == ID_PREF_INDEX_BROWSE) { WlIndexBrowsePref(); return 0; }
+        if (id == ID_PREF_INDEX_MENU) { WlIndexMenuPref(); return 0; }
+        if (id == ID_PREF_INDEX_CLEAR) { WlIndexClearPref(); return 0; }
         if (id == ID_PREF_INDEX_START) { WlIndexStart(); return 0; }
         if (id == ID_PREF_INDEX_CANCEL) { WlIndexCancel(); return 0; }
         if (id == ID_PREF_PLANNER_OPEN) { ShowSetPlanner(); return 0; }
