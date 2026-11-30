@@ -75,26 +75,20 @@ bool WlAudioFile(const std::wstring& name) {
 bool WlCachedTrack(const std::wstring& path,LibraryTrack& out) {
     FileStamp stamp{};
     if(!ReadFileStamp(path,stamp)) return false;
-    FILE* f=nullptr;
-    if(_wfopen_s(&f,CachePath(path).c_str(),L"rb")!=0 || !f) return false;
-    CacheHeader hdr{};
-    const bool ok=fread(&hdr,sizeof(hdr),1,f)==1 &&
-        hdr.magic==CACHE_MAGIC && hdr.version==RMS_CACHE_VERSION &&
-        hdr.file_size==stamp.size && hdr.last_write==stamp.modified &&
-        hdr.peak_count>0 && hdr.peak_count<=1000000 &&
-        hdr.duration_ms>0 && hdr.interval_ms==50;
-    fclose(f);
-    if(!ok) return false;
     Task task{path,stamp};
-    const int key=ReadKeyCache(task);
+    int key=-2,bpm=-2;
+    ReadTrackMetadata(task,key,bpm);
+    // Only analyzed titles qualify, whether from the full waveform cache
+    // or from lightweight Index Folder metadata.
+    if(key==-2 && bpm==-2) return false;
     out.path=path;
     const size_t slash=path.find_last_of(L"\\/");
     out.name=slash==std::wstring::npos?path:path.substr(slash+1);
     out.folder=WlFolderLabel(path);
     if(key>=0) out.key=harmonic::Camelot(key);
-    if(hdr.bpm>=80) {
-        out.bpm=hdr.bpm;
-        if(ReadBpmChoice(path)) out.bpm=hdr.bpm>=110?hdr.bpm/2:hdr.bpm*2;
+    if(bpm>=80) {
+        out.bpm=bpm;
+        if(ReadBpmChoice(path)) out.bpm=bpm>=110?bpm/2:bpm*2;
     }
     return true;
 }
