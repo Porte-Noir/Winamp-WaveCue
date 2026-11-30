@@ -17,6 +17,10 @@ std::vector<int> wlVisible; // -1 for folder headers; otherwise index in wlTrack
 std::vector<std::wstring> wlHeaders;
 std::vector<std::wstring> wlCollapsed;
 bool wlPopulating=false;
+// Last submitted filters; typing in either edit field never changes results.
+std::wstring wlAppliedKey;
+int wlAppliedBpm=0;
+bool wlSearchSubmitted=false;
 int wlWheelRemainder=0;
 
 // Keep scrolling the results even when an edit field or button has focus.
@@ -141,14 +145,9 @@ bool WlCollapsed(const std::wstring& folder) {
 void WlRebuild() {
     if(!wlList || !IsWindow(wlList) || wlPopulating) return;
     wlPopulating=true;
-    wchar_t keyText[24]{},bpmText[24]{};
-    if(wlKey) GetWindowTextW(wlKey,keyText,24);
-    if(wlBpm) GetWindowTextW(wlBpm,bpmText,24);
-    std::wstring key=WlTrim(keyText);
-    std::transform(key.begin(),key.end(),key.begin(),towupper);
-    int target=_wtoi(bpmText);
-    if(target<1 || target>500) target=0;
-    const bool searching=!key.empty() || target>0;
+    const std::wstring& key=wlAppliedKey;
+    const int target=wlAppliedBpm;
+    const bool searching=wlSearchSubmitted;
     SendMessageW(wlList,WM_SETREDRAW,FALSE,0);
     ListView_DeleteAllItems(wlList);
     wlVisible.clear();
@@ -202,9 +201,14 @@ void WlRefresh() {
     wchar_t keyText[24]{},bpmText[24]{};
     if(wlKey) GetWindowTextW(wlKey,keyText,24);
     if(wlBpm) GetWindowTextW(wlBpm,bpmText,24);
-    const int target=_wtoi(bpmText);
-    if(WlTrim(keyText).empty() && (target<1 || target>500)) {
-        if(wlInfo) SetWindowTextW(wlInfo,L"Enter Camelot or BPM, then press Search");
+    const int rawTarget=_wtoi(bpmText);
+    const int target=(rawTarget>=1 && rawTarget<=500)?rawTarget:0;
+    std::wstring key=WlTrim(keyText);
+    std::transform(key.begin(),key.end(),key.begin(),towupper);
+    if(key.empty() && target==0) {
+        wlSearchSubmitted=false;
+        wlAppliedKey.clear();
+        wlAppliedBpm=0;
         WlRebuild();
         return;
     }
@@ -215,6 +219,9 @@ void WlRefresh() {
         return;
     }
     WlSaveRoot();
+    wlAppliedKey=key;
+    wlAppliedBpm=target;
+    wlSearchSubmitted=true;
     if(wlInfo) SetWindowTextW(wlInfo,L"Reading cached tracks...");
     SetCursor(LoadCursorW(nullptr,IDC_WAIT));
     wlTracks.clear();
@@ -242,6 +249,9 @@ void WlBrowse() {
         wlRoot=path;
         WlSaveRoot();
         wlTracks.clear();
+        wlAppliedKey.clear();
+        wlAppliedBpm=0;
+        wlSearchSubmitted=false;
         WlRebuild();
         if(wlInfo) SetWindowTextW(wlInfo,L"Folder selected. Enter Camelot or BPM, then Search");
     }
@@ -364,7 +374,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         const int id=LOWORD(wp);
         if(id==WL_BROWSE) WlBrowse();
         else if(id==WL_REFRESH) WlRefresh();
-        else if((id==WL_KEY || id==WL_BPM) && HIWORD(wp)==EN_CHANGE) WlRebuild();
+        // EN_CHANGE deliberately does nothing: only Search submits filters.
         else if(id==WL_OPEN) WlOpenFolder();
         else if(id==WL_ADD) WlAddToPlanner();
         return 0;
@@ -428,7 +438,7 @@ void ShowWaveLibrary() {
     if(wlWindow) {
         ShowWindow(wlWindow,SW_SHOW);
         UpdateWindow(wlWindow);
-        // Deliberately wait for a search term and explicit Refresh.
+        // Deliberately wait for a search term and explicit Search.
         // Browsing alone must never fill the ListView with every cached track.
     }
 }
