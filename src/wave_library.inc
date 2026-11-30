@@ -1,0 +1,370 @@
+// Wave Library: manual browser for files already analyzed by WaveCue.
+// Reuses the existing per-path .wfc/.key cache; never analyzes audio.
+constexpr int WL_LIST=3400, WL_PATH=3401, WL_BROWSE=3402, WL_REFRESH=3403,
+              WL_KEY=3404, WL_BPM=3405, WL_OPEN=3406, WL_ADD=3407,
+              WL_INFO=3408;
+constexpr UINT WM_WL_READY=WM_APP+84;
+struct LibraryTrack {
+    std::wstring path, name, folder, key;
+    int bpm=-1;
+};
+HWND wlWindow=nullptr, wlList=nullptr, wlPath=nullptr, wlKey=nullptr, wlBpm=nullptr,
+     wlInfo=nullptr;
+HFONT wlBoldFont=nullptr;
+std::wstring wlRoot;
+std::vector<LibraryTrack> wlTracks;
+std::vector<int> wlVisible; // -1 for folder headers; otherwise index in wlTracks
+std::vector<std::wstring> wlHeaders;
+std::vector<std::wstring> wlCollapsed;
+bool wlPopulating=false;
+
+std::wstring WlTrim(const std::wstring& s) {
+    size_t a=s.find_first_not_of(L" \t\r\n");
+    if(a==std::wstring::npos) return L"";
+    size_t b=s.find_last_not_of(L" \t\r\n");
+    return s.substr(a,b-a+1);
+}
+std::wstring WlFolderLabel(const std::wstring& path) {
+    const auto slash=path.find_last_of(L"\\/");
+    if(slash==std::wstring::npos) return L"(root)";
+    const std::wstring parent=path.substr(0,slash);
+    const auto previous=parent.find_last_of(L"\\/");
+    if(previous==std::wstring::npos) return parent;
+    const auto before=parent.substr(0,previous);
+    if(before.empty() || before.back()==L':') return parent.substr(previous+1);
+    const auto beforeSlash=before.find_last_of(L"\\/");
+    const std::wstring second=beforeSlash==std::wstring::npos?before:before.substr(beforeSlash+1);
+    return second+L"\\"+parent.substr(previous+1);
+}
+bool WlAudioFile(const std::wstring& name) {
+    const auto dot=name.find_last_of(L'.');
+    if(dot==std::wstring::npos) return false;
+    std::wstring ext=name.substr(dot);
+    std::transform(ext.begin(),ext.end(),ext.begin(),towlower);
+    return ext==L".mp3" || ext==L".flac" || ext==L".m4a" ||
+           ext==L".ogg" || ext==L".aif" || ext==L".aiff" ||
+           ext==L".wav" || ext==L".wma" || ext==L".aac";
+}
+// Only a valid, matching WaveCue waveform cache qualifies a file for this
+// library. Read just the fixed-size header instead of loading wave peaks.
+bool WlCachedTrack(const std::wstring& path,LibraryTrack& out) {
+    FileStamp stamp{};
+    if(!ReadFileStamp(path,stamp)) return false;
+    FILE* f=nullptr;
+    if(_wfopen_s(&f,CachePath(path).c_str(),L"rb")!=0 || !f) return false;
+    CacheHeader hdr{};
+    const bool ok=fread(&hdr,sizeof(hdr),1,f)==1 &&
+        hdr.magic==CACHE_MAGIC && hdr.version==RMS_CACHE_VERSION &&
+        hdr.file_size==stamp.size && hdr.last_write==stamp.modified &&
+        hdr.peak_count>0 && hdr.peak_count<=1000000 &&
+        hdr.duration_ms>0 && hdr.interval_ms==50;
+    fclose(f);
+    if(!ok) return false;
+    Task task{path,stamp};
+    const int key=ReadKeyCache(task);
+    out.path=path;
+    const size_t slash=path.find_last_of(L"\\/");
+    out.name=slash==std::wstring::npos?path:path.substr(slash+1);
+    out.folder=WlFolderLabel(path);
+    if(key>=0) out.key=harmonic::Camelot(key);
+    if(hdr.bpm>=80) {
+        out.bpm=hdr.bpm;
+        if(ReadBpmChoice(path)) out.bpm=hdr.bpm>=110?hdr.bpm/2:hdr.bpm*2;
+    }
+    return true;
+}
+void WlScanFolder(const std::wstring& folder,int depth) {
+    if(depth>35 || wlTracks.size()>=30000) return;
+    WIN32_FIND_DATAW data{};
+    const std::wstring pattern=folder+L"\\*";
+    HANDLE found=FindFirstFileW(pattern.c_str(),&data);
+    if(found==INVALID_HANDLE_VALUE) return;
+    do {
+        const std::wstring name=data.cFileName;
+        if(name==L"." || name==L"..") continue;
+        const bool directory=(data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
+        const bool reparse=(data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0;
+        if(reparse) continue; // avoid loops via junctions/symlinks
+        const std::wstring full=folder+L"\\"+name;
+        if(directory) WlScanFolder(full,depth+1);
+        else if(WlAudioFile(name)) {
+            LibraryTrack track;
+            if(WlCachedTrack(full,track)) wlTracks.push_back(std::move(track));
+        }
+    } while(wlTracks.size()<30000 && FindNextFileW(found,&data));
+    FindClose(found);
+}
+void WlSaveRoot() {
+    if(g_dataDir.empty()) return;
+    FILE* f=nullptr;
+    if(_wfopen_s(&f,(g_dataDir+L"\\wave_library_root.txt").c_str(),L"wb")!=0 || !f) return;
+    // UTF-16LE with BOM, Windows native paths.
+    const wchar_t bom=0xFEFF;
+    fwrite(&bom,sizeof(bom),1,f);
+    fwrite(wlRoot.data(),sizeof(wchar_t),wlRoot.size(),f);
+    fclose(f);
+}
+void WlLoadRoot() {
+    if(!wlRoot.empty() || g_dataDir.empty()) return;
+    FILE* f=nullptr;
+    if(_wfopen_s(&f,(g_dataDir+L"\\wave_library_root.txt").c_str(),L"rb")!=0 || !f) return;
+    wchar_t bom=0;
+    if(fread(&bom,sizeof(bom),1,f)==1 && bom==0xFEFF) {
+        wchar_t text[2048]{};
+        const size_t length=fread(text,sizeof(wchar_t),2047,f);
+        wlRoot=WlTrim(std::wstring(text,length));
+    }
+    fclose(f);
+}
+bool WlCollapsed(const std::wstring& folder) {
+    return std::find(wlCollapsed.begin(),wlCollapsed.end(),folder)!=wlCollapsed.end();
+}
+void WlRebuild() {
+    if(!wlList || !IsWindow(wlList) || wlPopulating) return;
+    wlPopulating=true;
+    wchar_t keyText[24]{},bpmText[24]{};
+    if(wlKey) GetWindowTextW(wlKey,keyText,24);
+    if(wlBpm) GetWindowTextW(wlBpm,bpmText,24);
+    std::wstring key=WlTrim(keyText);
+    std::transform(key.begin(),key.end(),key.begin(),towupper);
+    int target=_wtoi(bpmText);
+    if(target<1 || target>500) target=0;
+    SendMessageW(wlList,WM_SETREDRAW,FALSE,0);
+    ListView_DeleteAllItems(wlList);
+    wlVisible.clear();
+    wlHeaders.clear();
+    std::wstring lastFolder;
+    int total=0;
+    for(size_t t=0;t<wlTracks.size();++t) {
+        const auto& track=wlTracks[t];
+        if(!key.empty() && track.key!=key) continue;
+        if(target>0 && (track.bpm<=0 || abs(track.bpm-target)>10)) continue;
+        if(track.folder!=lastFolder) {
+            lastFolder=track.folder;
+            wlHeaders.push_back(lastFolder);
+            const std::wstring header=(WlCollapsed(lastFolder)?L"[+] ":L"[-] ")+lastFolder;
+            LVITEMW item{};item.mask=LVIF_TEXT;
+            item.iItem=ListView_GetItemCount(wlList);
+            item.pszText=const_cast<wchar_t*>(header.c_str());
+            ListView_InsertItem(wlList,&item);
+            wlVisible.push_back(-((int)wlHeaders.size()));
+        }
+        ++total;
+        if(WlCollapsed(lastFolder)) continue;
+        LVITEMW item{};item.mask=LVIF_TEXT;
+        item.iItem=ListView_GetItemCount(wlList);
+        std::wstring name=L"   "+track.name;
+        item.pszText=const_cast<wchar_t*>(name.c_str());
+        const int pos=ListView_InsertItem(wlList,&item);
+        std::wstring bpm=track.bpm>0?std::to_wstring(track.bpm):L"--";
+        ListView_SetItemText(wlList,pos,1,const_cast<wchar_t*>(track.key.c_str()));
+        ListView_SetItemText(wlList,pos,2,const_cast<wchar_t*>(bpm.c_str()));
+        wlVisible.push_back((int)t);
+    }
+    SendMessageW(wlList,WM_SETREDRAW,TRUE,0);
+    InvalidateRect(wlList,nullptr,TRUE);
+    if(wlInfo) {
+        std::wstring info=std::to_wstring(total)+L" cached tracks matching filters";
+        SetWindowTextW(wlInfo,info.c_str());
+    }
+    wlPopulating=false;
+}
+void WlRefresh() {
+    if(!wlPath || !IsWindow(wlPath)) return;
+    wchar_t buffer[2048]{};
+    GetWindowTextW(wlPath,buffer,2048);
+    wlRoot=WlTrim(buffer);
+    while(wlRoot.size()>3 && (wlRoot.back()==L'\\'||wlRoot.back()==L'/'))
+        wlRoot.pop_back();
+    if(wlRoot.empty()) return;
+    const DWORD attr=GetFileAttributesW(wlRoot.c_str());
+    if(attr==INVALID_FILE_ATTRIBUTES || !(attr&FILE_ATTRIBUTE_DIRECTORY)) {
+        MessageBoxW(wlWindow,L"Choose an existing music folder.",
+                    L"Wave Library",MB_OK|MB_ICONWARNING);
+        return;
+    }
+    WlSaveRoot();
+    if(wlInfo) SetWindowTextW(wlInfo,L"Reading cached tracks...");
+    SetCursor(LoadCursorW(nullptr,IDC_WAIT));
+    wlTracks.clear();
+    WlScanFolder(wlRoot,0);
+    std::stable_sort(wlTracks.begin(),wlTracks.end(),[](const LibraryTrack& a,const LibraryTrack& b){
+        const int group=_wcsicmp(a.folder.c_str(),b.folder.c_str());
+        if(group!=0) return group<0;
+        return _wcsicmp(a.name.c_str(),b.name.c_str())<0;
+    });
+    SetCursor(LoadCursorW(nullptr,IDC_ARROW));
+    WlRebuild();
+}
+void WlBrowse() {
+    BROWSEINFOW bi{};
+    bi.hwndOwner=wlWindow;
+    bi.lpszTitle=L"Choose the music folder to browse";
+    bi.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;
+    LPITEMIDLIST folder=SHBrowseForFolderW(&bi);
+    if(!folder) return;
+    wchar_t path[MAX_PATH]{};
+    const bool ok=SHGetPathFromIDListW(folder,path)!=FALSE;
+    CoTaskMemFree(folder);
+    if(ok && wlPath) {
+        SetWindowTextW(wlPath,path);
+        WlRefresh();
+    }
+}
+int WlSelectedTrack() {
+    if(!wlList) return -1;
+    const int selected=ListView_GetNextItem(wlList,-1,LVNI_SELECTED);
+    if(selected<0 || selected>=(int)wlVisible.size()) return -1;
+    return wlVisible[selected];
+}
+void WlOpenFolder() {
+    const int index=WlSelectedTrack();
+    if(index<0 || index>=(int)wlTracks.size()) return;
+    const auto& path=wlTracks[index].path;
+    const std::wstring args=L"/select,\""+path+L"\"";
+    ShellExecuteW(wlWindow,L"open",L"explorer.exe",args.c_str(),nullptr,SW_SHOWNORMAL);
+}
+void WlAddToPlanner() {
+    const int index=WlSelectedTrack();
+    if(index<0 || index>=(int)wlTracks.size()) return;
+    const auto& found=wlTracks[index];
+    ShowSetPlanner();
+    if(!spWindow || !IsWindow(spWindow)) return;
+    PlannerRow row;
+    row.path=found.path;
+    row.title=found.name;
+    row.key=found.key;
+    row.bpm=found.bpm;
+    row.originalIndex=-1;
+    SpSnapshot();
+    int insert=(int)spRows.size();
+    for(int i=0;i<(int)spRows.size();++i)
+        if(spRows[i].type==2) {insert=i;break;}
+    spRows.insert(spRows.begin()+insert,std::move(row));
+    SpRender(insert,true);
+}
+LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+    switch(msg) {
+    case WM_CREATE: {
+        wlPath=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",wlRoot.c_str(),
+            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,12,13,257,26,hwnd,
+            (HMENU)(INT_PTR)WL_PATH,g_plugin.hDllInstance,nullptr);
+        auto makeButton=[&](int id,const wchar_t* label,int x,int y,int w){
+            HWND h=CreateWindowExW(0,L"BUTTON",label,WS_CHILD|WS_VISIBLE|WS_TABSTOP,
+                x,y,w,27,hwnd,(HMENU)(INT_PTR)id,g_plugin.hDllInstance,nullptr);
+            if(g_font) SendMessageW(h,WM_SETFONT,(WPARAM)g_font,TRUE);
+        };
+        makeButton(WL_BROWSE,L"Browse",276,12,78);
+        makeButton(WL_REFRESH,L"Refresh",360,12,78);
+        CreateWindowExW(0,L"STATIC",L"Camelot",WS_CHILD|WS_VISIBLE,
+            12,52,73,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
+        wlKey=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",
+            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,87,48,64,25,hwnd,
+            (HMENU)(INT_PTR)WL_KEY,g_plugin.hDllInstance,nullptr);
+        CreateWindowExW(0,L"STATIC",L"BPM (+/-10)",WS_CHILD|WS_VISIBLE,
+            166,52,109,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
+        wlBpm=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",
+            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|ES_NUMBER,280,48,70,25,hwnd,
+            (HMENU)(INT_PTR)WL_BPM,g_plugin.hDllInstance,nullptr);
+        wlList=CreateWindowExW(WS_EX_CLIENTEDGE,L"SysListView32",L"",
+            WS_CHILD|WS_VISIBLE|LVS_REPORT|LVS_SHOWSELALWAYS|WS_TABSTOP,
+            12,88,426,530,hwnd,(HMENU)(INT_PTR)WL_LIST,g_plugin.hDllInstance,nullptr);
+        ListView_SetExtendedListViewStyle(wlList,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
+        ListView_SetBkColor(wlList,RGB(0,0,0));
+        ListView_SetTextBkColor(wlList,RGB(0,0,0));
+        const wchar_t* columns[]={L"Track / Folder",L"Key",L"BPM"};
+        const int sizes[]={304,55,65};
+        for(int i=0;i<3;++i){
+            LVCOLUMNW column{};column.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
+            column.pszText=const_cast<wchar_t*>(columns[i]);
+            column.cx=sizes[i];column.iSubItem=i;
+            ListView_InsertColumn(wlList,i,&column);
+        }
+        HFONT base=g_font?g_font:(HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        LOGFONTW bold{};
+        if(GetObjectW(base,sizeof(bold),&bold)==sizeof(bold)) {
+            bold.lfWeight=FW_BOLD;
+            wlBoldFont=CreateFontIndirectW(&bold);
+        }
+        SendMessageW(wlList,WM_SETFONT,(WPARAM)(wlBoldFont?wlBoldFont:base),TRUE);
+        for(HWND h:{wlPath,wlKey,wlBpm})
+            if(h) SendMessageW(h,WM_SETFONT,(WPARAM)base,TRUE);
+        makeButton(WL_OPEN,L"Open Folder",12,633,126);
+        makeButton(WL_ADD,L"Add to Planner",146,633,143);
+        wlInfo=CreateWindowExW(0,L"STATIC",L"Choose a folder and Refresh",
+            WS_CHILD|WS_VISIBLE,12,675,415,24,hwnd,(HMENU)(INT_PTR)WL_INFO,
+            g_plugin.hDllInstance,nullptr);
+        if(g_font) SendMessageW(wlInfo,WM_SETFONT,(WPARAM)g_font,TRUE);
+        return 0;
+    }
+    case WM_COMMAND: {
+        const int id=LOWORD(wp);
+        if(id==WL_BROWSE) WlBrowse();
+        else if(id==WL_REFRESH) WlRefresh();
+        else if((id==WL_KEY || id==WL_BPM) && HIWORD(wp)==EN_CHANGE) WlRebuild();
+        else if(id==WL_OPEN) WlOpenFolder();
+        else if(id==WL_ADD) WlAddToPlanner();
+        return 0;
+    }
+    case WM_NOTIFY: {
+        const auto* hdr=reinterpret_cast<NMHDR*>(lp);
+        if(hdr && hdr->hwndFrom==wlList) {
+            if(hdr->code==NM_DBLCLK) {
+                const auto* hit=reinterpret_cast<NMITEMACTIVATE*>(lp);
+                if(hit && hit->iItem>=0 && hit->iItem<(int)wlVisible.size()) {
+                    const int val=wlVisible[hit->iItem];
+                    if(val<0 && -val<=(int)wlHeaders.size()) {
+                        const auto& group=wlHeaders[-val-1];
+                        auto found=std::find(wlCollapsed.begin(),wlCollapsed.end(),group);
+                        if(found==wlCollapsed.end()) wlCollapsed.push_back(group);
+                        else wlCollapsed.erase(found);
+                        WlRebuild();
+                    } else if(val>=0) WlOpenFolder();
+                }
+                return 0;
+            }
+            if(hdr->code==NM_CUSTOMDRAW) {
+                auto* draw=reinterpret_cast<NMLVCUSTOMDRAW*>(lp);
+                if(draw->nmcd.dwDrawStage==CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+                if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT) {
+                    const int i=(int)draw->nmcd.dwItemSpec;
+                    const bool header=i>=0 && i<(int)wlVisible.size() && wlVisible[i]<0;
+                    draw->clrTextBk=RGB(0,0,0);
+                    draw->clrText=header?RGB(165,210,151):RGB(0,219,0);
+                    return CDRF_NEWFONT;
+                }
+            }
+        }
+        break;
+    }
+    case WM_CLOSE:ShowWindow(hwnd,SW_HIDE);return 0;
+    case WM_DESTROY:
+        if(wlBoldFont) {DeleteObject(wlBoldFont);wlBoldFont=nullptr;}
+        wlWindow=nullptr;wlList=nullptr;wlPath=nullptr;wlKey=nullptr;
+        wlBpm=nullptr;wlInfo=nullptr;
+        return 0;
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+void ShowWaveLibrary() {
+    if(wlWindow && IsWindow(wlWindow)) {
+        ShowWindow(wlWindow,SW_RESTORE);SetForegroundWindow(wlWindow);return;
+    }
+    WlLoadRoot();
+    WNDCLASSEXW cls{};cls.cbSize=sizeof(cls);
+    cls.lpfnWndProc=WlWndProc;
+    cls.hInstance=g_plugin.hDllInstance;
+    cls.lpszClassName=L"WaveCueLibrary1";
+    cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    cls.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);
+    if(!RegisterClassExW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
+    wlWindow=CreateWindowExW(WS_EX_APPWINDOW,cls.lpszClassName,L"WaveCue - Wave Library",
+       WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
+       CW_USEDEFAULT,CW_USEDEFAULT,460,740,g_hwnd,nullptr,
+       g_plugin.hDllInstance,nullptr);
+    if(wlWindow) {
+        ShowWindow(wlWindow,SW_SHOW);
+        UpdateWindow(wlWindow);
+        if(!wlRoot.empty()) WlRefresh();
+    }
+}
