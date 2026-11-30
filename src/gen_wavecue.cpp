@@ -2334,7 +2334,7 @@ void UpdatePropertiesProgress() {
     SetWindowTextW(g_batchProgressLabel, line.c_str());
 }
 
-// Wave Library indexing controls are in Preferences, not in the narrow browser.
+// Wave Catalogue indexing controls are in Preferences, not in the narrow browser.
 // Work is scheduled on WaveCue's existing background decoder and cache.
 void WlIndexStatus() {
     if(!g_indexProgressLabel || !IsWindow(g_indexProgressLabel)) return;
@@ -2408,7 +2408,7 @@ void WlIndexBrowsePref() {
 void WlIndexStart() {
     if(g_indexRunning.load()) {
         MessageBoxW(g_propertiesHwnd,L"An indexing job is already running.",
-                    L"Wave Library",MB_OK|MB_ICONINFORMATION);
+                    L"Wave Catalogue",MB_OK|MB_ICONINFORMATION);
         return;
     }
     wchar_t folder[2048]{};
@@ -2420,7 +2420,7 @@ void WlIndexStart() {
     const DWORD attrs=GetFileAttributesW(root.c_str());
     if(root.empty() || attrs==INVALID_FILE_ATTRIBUTES || !(attrs&FILE_ATTRIBUTE_DIRECTORY)) {
         MessageBoxW(g_propertiesHwnd,L"Choose an existing music folder.",
-                    L"Wave Library",MB_OK|MB_ICONWARNING);
+                    L"Wave Catalogue",MB_OK|MB_ICONWARNING);
         return;
     }
     const std::wstring message=L"Index analyzed Key and BPM in this folder and subfolders?\r\n\r\n"+
@@ -2516,13 +2516,13 @@ void ShowPropertiesPage(int page) {
             219, 216, 205, 30, ID_PREF_PLANNER_OPEN);
     } else if (page == 4) {
         WlLoadRoot();
-        AddPrefControl(SS_LEFT, L"STATIC", L"Wave Library", 218, 20, 420, 24);
+        AddPrefControl(SS_LEFT, L"STATIC", L"Wave Catalogue", 218, 20, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
             L"Browse cached tracks by Camelot and BPM.\r\n"
             L"Index Folder schedules missing Key/BPM using WaveCue's\r\n"
             L"shared background decoder and cache.",
             219, 55, 427, 70);
-        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Open Wave Library",
+        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Open Wave Catalogue",
             219, 132, 205, 30, ID_PREF_LIBRARY_OPEN);
         AddPrefControl(SS_LEFT, L"STATIC", L"Folder to index",219,184,420,24);
         AddPrefControl(WS_TABSTOP | ES_AUTOHSCROLL, L"EDIT",
@@ -2712,7 +2712,7 @@ void ShowPropertiesWindow() {
         {L"General Preferences", ID_PREF_GENERAL},
         {L"Analysis", ID_PREF_ANALYSIS},
         {L"Set Planner", ID_PREF_PLANNER},
-        {L"Wave Library", ID_PREF_LIBRARY},
+        {L"Wave Catalogue", ID_PREF_LIBRARY},
         {L"About WaveCue", ID_PREF_ABOUT}
     };
     for (int i = 0; i < 5; ++i) {
