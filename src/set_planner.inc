@@ -244,14 +244,13 @@ void SpImport() {
         FileStamp stamp{};
         if(!row.path.empty() && ReadFileStamp(row.path,stamp)) {
             Task task{row.path,stamp};
-            if(auto cached=LoadCache(task)) {
-                if(cached->harmonicKey>=0) row.key=harmonic::Camelot(cached->harmonicKey);
-                if(cached->bpm>=80) {
-                    row.bpm=cached->bpm;
-                    if(cached->bpmDouble) {
-                        row.bpm=cached->bpm>=110?cached->bpm/2:cached->bpm*2;
-                    }
-                }
+            int key=-2,bpm=-2;
+            ReadTrackMetadata(task,key,bpm);
+            if(key>=0) row.key=harmonic::Camelot(key);
+            if(bpm>=80) {
+                row.bpm=bpm;
+                if(ReadBpmChoice(row.path))
+                    row.bpm=bpm>=110?bpm/2:bpm*2;
             }
         }
         spRows.push_back(std::move(row));
