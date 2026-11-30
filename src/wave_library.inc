@@ -26,6 +26,8 @@ bool wlPopulating=false;
 std::wstring wlAppliedKey;
 int wlAppliedBpm=0;
 bool wlSearchSubmitted=false;
+int wlSortColumn=0; // 0=folder/path, 1=Camelot, 2=BPM
+bool wlSortAscending=true;
 int wlWheelRemainder=0;
 
 // Keep scrolling the results even when an edit field or button has focus.
@@ -156,9 +158,44 @@ int WlTempoMatch(int bpm,int target) {
 bool WlCollapsed(const std::wstring& folder) {
     return std::find(wlCollapsed.begin(),wlCollapsed.end(),folder)!=wlCollapsed.end();
 }
+// Natural Camelot order: 1A, 1B, 2A, 2B, ..., 12B.
+// Missing musical data is always placed after analyzed values.
+int WlCamelotOrder(const std::wstring& key) {
+    if(key.empty()) return 1000;
+    const wchar_t* p=key.c_str();
+    wchar_t* end=nullptr;
+    const long n=wcstol(p,&end,10);
+    if(n<1 || n>12 || !end || (*end!=L'A' && *end!=L'B') || end[1]!=0)
+        return 1000;
+    return static_cast<int>((n-1)*2+(*end==L'B'?1:0));
+}
+bool WlTrackLess(size_t a,size_t b) {
+    const auto& x=wlTracks[a];
+    const auto& y=wlTracks[b];
+    if(wlSortColumn==1) {
+        const int kx=WlCamelotOrder(x.key),ky=WlCamelotOrder(y.key);
+        if(kx!=ky) {
+            if(kx==1000) return false;
+            if(ky==1000) return true;
+            return wlSortAscending?kx<ky:kx>ky;
+        }
+    } else if(wlSortColumn==2) {
+        const bool mx=x.bpm<=0,my=y.bpm<=0;
+        if(mx!=my) return !mx;
+        if(!mx && x.bpm!=y.bpm)
+            return wlSortAscending?x.bpm<y.bpm:x.bpm>y.bpm;
+    }
+    // Stable, deterministic folder-path order followed by filename.
+    return _wcsicmp(x.path.c_str(),y.path.c_str())<0;
+}
 void WlRebuild() {
     if(!wlList || !IsWindow(wlList) || wlPopulating) return;
     wlPopulating=true;
+    const int oldTop=ListView_GetTopIndex(wlList);
+    // Preserve the selected file when the order or a folder header changes.
+    const int oldSelection=ListView_GetNextItem(wlList,-1,LVNI_SELECTED);
+    const int selectedTrack=oldSelection>=0 && oldSelection<(int)wlVisible.size()
+        ? wlVisible[oldSelection] : -1;
     const std::wstring& key=wlAppliedKey;
     const int target=wlAppliedBpm;
     const bool searching=wlSearchSubmitted;
@@ -166,12 +203,22 @@ void WlRebuild() {
     ListView_DeleteAllItems(wlList);
     wlVisible.clear();
     wlHeaders.clear();
+    std::vector<size_t> matches;
+    if(searching) {
+        matches.reserve(wlTracks.size());
+        for(size_t t=0;t<wlTracks.size();++t) {
+            const auto& track=wlTracks[t];
+            if(!key.empty() && track.key!=key) continue;
+            if(!WlTempoMatch(track.bpm,target)) continue;
+            matches.push_back(t);
+        }
+        if(wlSortColumn!=0)
+            std::sort(matches.begin(),matches.end(),WlTrackLess);
+    }
     std::wstring lastFolder;
-    int total=0;
-    for(size_t t=0;searching && t<wlTracks.size();++t) {
+    int selectedRow=-1;
+    for(size_t t:matches) {
         const auto& track=wlTracks[t];
-        if(!key.empty() && track.key!=key) continue;
-        if(!WlTempoMatch(track.bpm,target)) continue;
         if(track.folder!=lastFolder) {
             lastFolder=track.folder;
             wlHeaders.push_back(lastFolder);
@@ -180,9 +227,8 @@ void WlRebuild() {
             item.iItem=ListView_GetItemCount(wlList);
             item.pszText=const_cast<wchar_t*>(header.c_str());
             ListView_InsertItem(wlList,&item);
-            wlVisible.push_back(-((int)wlHeaders.size()));
+            wlVisible.push_back(-static_cast<int>(wlHeaders.size()));
         }
-        ++total;
         if(WlCollapsed(lastFolder)) continue;
         LVITEMW item{};item.mask=LVIF_TEXT;
         item.iItem=ListView_GetItemCount(wlList);
@@ -192,13 +238,26 @@ void WlRebuild() {
         std::wstring bpm=track.bpm>0?std::to_wstring(track.bpm):L"--";
         ListView_SetItemText(wlList,pos,1,const_cast<wchar_t*>(track.key.c_str()));
         ListView_SetItemText(wlList,pos,2,const_cast<wchar_t*>(bpm.c_str()));
-        wlVisible.push_back((int)t);
+        wlVisible.push_back(static_cast<int>(t));
+        if(static_cast<int>(t)==selectedTrack) selectedRow=pos;
+    }
+    if(selectedRow>=0)
+        ListView_SetItemState(wlList,selectedRow,LVIS_SELECTED,LVIS_SELECTED);
+    // Rebuilding a ListView resets its scroll to zero; restore the previous
+    // viewport rather than jumping back to the start of an 8,000-track catalog.
+    const int count=ListView_GetItemCount(wlList);
+    if(count>0) {
+        const int top=std::max(0,std::min(oldTop,count-1));
+        RECT first{};
+        const int rowHeight=ListView_GetItemRect(wlList,0,&first,LVIR_BOUNDS)
+            ? std::max(12,(int)(first.bottom-first.top)) : 18;
+        if(top>0) ListView_Scroll(wlList,0,top*rowHeight);
     }
     SendMessageW(wlList,WM_SETREDRAW,TRUE,0);
-    InvalidateRect(wlList,nullptr,TRUE);
+    InvalidateRect(wlList,nullptr,FALSE);
     if(wlInfo) {
         std::wstring info=searching ?
-            (std::to_wstring(total)+L" cached tracks matching filters") :
+            (std::to_wstring(matches.size())+L" cached tracks matching filters") :
             L"Enter Camelot or BPM to display results";
         SetWindowTextW(wlInfo,info.c_str());
     }
@@ -387,7 +446,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(h) SendMessageW(h,WM_SETFONT,(WPARAM)base,TRUE);
         makeButton(WL_OPEN,L"Open Folder",12,633,126);
         makeButton(WL_ADD,L"Add to Planner",146,633,143);
-        wlInfo=CreateWindowExW(0,L"STATIC",L"Choose a folder and Refresh",
+        wlInfo=CreateWindowExW(0,L"STATIC",L"Choose a folder and Search",
             WS_CHILD|WS_VISIBLE,12,675,415,24,hwnd,(HMENU)(INT_PTR)WL_INFO,
             g_plugin.hDllInstance,nullptr);
         if(g_font) SendMessageW(wlInfo,WM_SETFONT,(WPARAM)g_font,TRUE);
@@ -408,6 +467,17 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_NOTIFY: {
         const auto* hdr=reinterpret_cast<NMHDR*>(lp);
         if(hdr && hdr->hwndFrom==wlList) {
+            if(hdr->code==LVN_COLUMNCLICK) {
+                const auto* click=reinterpret_cast<const NMLISTVIEW*>(lp);
+                const int column=click->iSubItem;
+                if(column>=0 && column<=2) {
+                    if(column==0) {wlSortColumn=0;wlSortAscending=true;}
+                    else if(wlSortColumn==column) wlSortAscending=!wlSortAscending;
+                    else {wlSortColumn=column;wlSortAscending=true;}
+                    WlRebuild();
+                }
+                return 0;
+            }
             if(hdr->code==NM_DBLCLK) {
                 const auto* hit=reinterpret_cast<NMITEMACTIVATE*>(lp);
                 if(hit && hit->iItem>=0 && hit->iItem<(int)wlVisible.size()) {
