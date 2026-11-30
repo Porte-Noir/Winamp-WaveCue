@@ -245,6 +245,19 @@ void WlAddToPlanner() {
 }
 LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     switch(msg) {
+    case WM_ERASEBKGND: {
+        RECT area{};
+        GetClientRect(hwnd,&area);
+        FillRect((HDC)wp,&area,(HBRUSH)GetStockObject(BLACK_BRUSH));
+        return 1;
+    }
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT: {
+        HDC dc=(HDC)wp;
+        SetBkColor(dc,RGB(0,0,0));
+        SetTextColor(dc,RGB(174,222,158));
+        return (LRESULT)GetStockObject(BLACK_BRUSH);
+    }
     case WM_CREATE: {
         wlPath=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",wlRoot.c_str(),
             WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,12,13,257,26,hwnd,
