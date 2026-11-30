@@ -651,7 +651,7 @@ std::shared_ptr<WaveData> DecodeFlac(const Task& task, std::wstring& error) {
         }
         if (!error.empty()) break;
         if (flac->totalPCMFrameCount > 0)
-            if (!task.playing) g_progress.store(static_cast<int>(std::min<uint64_t>(99, frameCount * 100 / flac->totalPCMFrameCount)));
+            if (!task.playing && !task.index && !task.batch) g_progress.store(static_cast<int>(std::min<uint64_t>(99, frameCount * 100 / flac->totalPCMFrameCount)));
         Sleep(0);
     }
     drflac_close(flac);
@@ -721,7 +721,7 @@ std::shared_ptr<WaveData> DecodeOgg(const Task& task, std::wstring& error) {
             if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
         }
         if (!error.empty()) break;
-        if (expectedFrames > 0 && !task.playing)
+        if (expectedFrames > 0 && !task.playing && !task.index && !task.batch)
             g_progress.store(static_cast<int>(std::min<uint64_t>(99, frames * 100 / expectedFrames)));
         Sleep(0);
     }
@@ -906,7 +906,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
             if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / channels);
         }
         if (!error.empty()) break;
-        if (!task.playing)
+        if (!task.playing && !task.index && !task.batch)
             g_progress.store(static_cast<int>(std::min<uint64_t>(99,
                 frames * 100 / std::max<uint64_t>(1, totalFrames))));
         Sleep(0);
@@ -1011,7 +1011,7 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
             }
             if (estimatedFrames > 0) {
                 const int pct = static_cast<int>(std::min<uint64_t>(99, (frameCount / std::max<uint64_t>(1, estimatedFrames / 100))));
-                if (!task.playing) g_progress.store(pct);
+                if (!task.playing && !task.index && !task.batch) g_progress.store(pct);
             }
             // Yield occasionally to avoid competing aggressively with Winamp's audio thread.
             Sleep(0);
