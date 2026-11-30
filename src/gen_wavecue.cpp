@@ -370,7 +370,7 @@ struct CacheHeader {
     uint64_t duration_ms;
     uint32_t interval_ms;
     uint32_t peak_count;
-    int32_t bpm; // cache v3: BPM stored directly with waveform, no legacy migration
+    int32_t reserved; // legacy field; Key/BPM now live exclusively in .meta
 };
 #pragma pack(pop)
 static_assert(sizeof(CacheHeader) == 44, "Cache header must be stable");
@@ -577,7 +577,7 @@ void SaveCache(const Task& task, const WaveData& wave) {
     FILE* f = nullptr;
     if (_wfopen_s(&f, temp.c_str(), L"wb") != 0 || !f) return;
     CacheHeader hdr{CACHE_MAGIC, RMS_CACHE_VERSION, current.size, current.modified,
-                    wave.duration_ms, 50, static_cast<uint32_t>(wave.peaks.size()), wave.bpm};
+                    wave.duration_ms, 50, static_cast<uint32_t>(wave.peaks.size()), -2};
     bool ok = fwrite(&hdr, sizeof hdr, 1, f) == 1 &&
         fwrite(wave.peaks.data(), sizeof(uint16_t), wave.peaks.size(), f) == wave.peaks.size() &&
         fwrite(wave.rms.data(), sizeof(uint16_t), wave.rms.size(), f) == wave.rms.size();
