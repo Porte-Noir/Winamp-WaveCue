@@ -13,6 +13,11 @@ HWND wlWindow=nullptr, wlList=nullptr, wlPath=nullptr, wlKey=nullptr, wlBpm=null
 HFONT wlBoldFont=nullptr;
 std::wstring wlRoot;
 std::vector<LibraryTrack> wlTracks;
+// Search within the in-memory catalog; rescan on folder change or when
+// an Index Folder job has finished since the catalog was loaded.
+std::wstring wlCatalogRoot;
+bool wlCatalogReady=false;
+uint64_t wlCatalogIndexGeneration=0;
 std::vector<int> wlVisible; // -1 for folder headers; otherwise index in wlTracks
 std::vector<std::wstring> wlHeaders;
 std::vector<std::wstring> wlCollapsed;
@@ -231,16 +236,26 @@ void WlRefresh() {
     wlAppliedKey=key;
     wlAppliedBpm=target;
     wlSearchSubmitted=true;
-    if(wlInfo) SetWindowTextW(wlInfo,L"Reading cached tracks...");
-    SetCursor(LoadCursorW(nullptr,IDC_WAIT));
-    wlTracks.clear();
-    WlScanFolder(wlRoot,0);
-    std::stable_sort(wlTracks.begin(),wlTracks.end(),[](const LibraryTrack& a,const LibraryTrack& b){
-        const int group=_wcsicmp(a.folder.c_str(),b.folder.c_str());
-        if(group!=0) return group<0;
-        return _wcsicmp(a.name.c_str(),b.name.c_str())<0;
-    });
-    SetCursor(LoadCursorW(nullptr,IDC_ARROW));
+    const uint64_t currentIndex=g_indexGeneration.load();
+    const bool indexFinished=!g_indexRunning.load();
+    const bool needsScan=!wlCatalogReady ||
+        _wcsicmp(wlCatalogRoot.c_str(),wlRoot.c_str())!=0 ||
+        (indexFinished && wlCatalogIndexGeneration!=currentIndex);
+    if(needsScan) {
+        if(wlInfo) SetWindowTextW(wlInfo,L"Reading cached tracks...");
+        SetCursor(LoadCursorW(nullptr,IDC_WAIT));
+        wlTracks.clear();
+        WlScanFolder(wlRoot,0);
+        std::stable_sort(wlTracks.begin(),wlTracks.end(),[](const LibraryTrack& a,const LibraryTrack& b){
+            const int group=_wcsicmp(a.folder.c_str(),b.folder.c_str());
+            if(group!=0) return group<0;
+            return _wcsicmp(a.name.c_str(),b.name.c_str())<0;
+        });
+        wlCatalogRoot=wlRoot;
+        wlCatalogIndexGeneration=indexFinished?currentIndex:0;
+        wlCatalogReady=true;
+        SetCursor(LoadCursorW(nullptr,IDC_ARROW));
+    }
     WlRebuild();
 }
 void WlBrowse() {
@@ -258,6 +273,8 @@ void WlBrowse() {
         wlRoot=path;
         WlSaveRoot();
         wlTracks.clear();
+        wlCatalogReady=false;
+        wlCatalogRoot.clear();
         wlAppliedKey.clear();
         wlAppliedBpm=0;
         wlSearchSubmitted=false;
@@ -432,6 +449,9 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(wlBoldFont) {DeleteObject(wlBoldFont);wlBoldFont=nullptr;}
         wlWindow=nullptr;wlList=nullptr;wlPath=nullptr;wlKey=nullptr;
         wlBpm=nullptr;wlInfo=nullptr;
+        wlTracks.clear();
+        wlCatalogReady=false;
+        wlCatalogRoot.clear();
         return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
