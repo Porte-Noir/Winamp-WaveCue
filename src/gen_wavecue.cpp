@@ -1102,6 +1102,10 @@ void WorkerMain() {
             ReadTrackMetadata(task,indexedKey,indexedBpm);
             task.doKey=indexedKey==-2;
             task.doBpm=indexedBpm==-2;
+        } else {
+            // A full waveform requested after indexing must not repeat
+            // the expensive musical-key analysis from the .key sidecar.
+            if(ReadKeyCache(task)!=-2) task.doKey=false;
         }
         // Missing BPM can be estimated from an existing cached RMS envelope.
         auto cachedWave = LoadCache(task);
