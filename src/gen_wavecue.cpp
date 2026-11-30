@@ -95,6 +95,8 @@ constexpr int ID_PROPERTIES_CLOSE = 1101;
 constexpr int ID_PREF_GENERAL = 1201, ID_PREF_ANALYSIS = 1202, ID_PREF_ABOUT = 1203, ID_PREF_PLANNER = 1204, ID_PREF_PLANNER_OPEN = 1220, ID_PREF_LIBRARY = 1205, ID_PREF_LIBRARY_OPEN = 1221;
 constexpr int ID_PREF_BATCH = 1211, ID_PREF_BATCH_CANCEL = 1212, ID_PREF_AUTO = 1213;
 constexpr int ID_PREF_SHOW_BPM = 1214, ID_PREF_SHOW_KEY = 1215, ID_PREF_RMS_GAIN = 1216;
+constexpr int ID_PREF_INDEX_BROWSE=1231, ID_PREF_INDEX_START=1232, ID_PREF_INDEX_CANCEL=1233;
+constexpr int ID_PREF_INDEX_PATH=1234;
 int g_propertiesPage = 0;
 bool g_autoAnalyzeSelection = false;
 bool g_showBpm = true, g_showKey = true, g_normalizeRms = true;
@@ -161,7 +163,7 @@ RECT g_playingPlot = {28, 83, 1000, 218};
 
 // Decoding runs exclusively in a background MTA thread.
 struct FileStamp { uint64_t size = 0; uint64_t modified = 0; };
-struct Task { std::wstring path; FileStamp stamp; uint64_t generation = 0; bool playing = false; bool batch = false; bool doBpm = true; bool doKey = true; };
+struct Task { std::wstring path; FileStamp stamp; uint64_t generation = 0; bool playing = false; bool batch = false; bool doBpm = true; bool doKey = true; bool index = false; };
 struct Result {
     Task task;
     std::shared_ptr<WaveData> wave;
@@ -172,6 +174,11 @@ std::condition_variable g_taskWake;
 std::unique_ptr<Task> g_pendingTask;
 std::unique_ptr<Task> g_pendingPlayingTask;
 std::deque<Task> g_batchTasks;
+std::deque<Task> g_indexTasks;
+std::atomic<uint64_t> g_indexGeneration{0};
+std::atomic<int> g_indexCompleted{0}, g_indexTotal{0};
+std::atomic<bool> g_indexRunning{false};
+HWND g_indexProgressLabel=nullptr;
 std::atomic<uint64_t> g_batchGeneration{0};
 std::atomic<bool> g_batchPreempt{false};
 std::atomic<int> g_batchCompleted{0};
@@ -431,6 +438,7 @@ void ApplyAnalysisChoices(Task& task) {
 }
 
 bool TaskCurrent(const Task& task) {
+    if (task.index) return task.generation == g_indexGeneration.load();
     if (task.batch)
         return task.generation == g_batchGeneration.load() && !g_batchPreempt.load();
     return task.generation == (task.playing ? g_playGeneration.load() : g_generation.load());
@@ -1007,7 +1015,7 @@ void WorkerMain() {
         {
             std::unique_lock<std::mutex> lk(g_taskMutex);
             g_taskWake.wait(lk, [] { return g_workerStop || g_pendingTask != nullptr ||
-                g_pendingPlayingTask != nullptr || !g_batchTasks.empty(); });
+                g_pendingPlayingTask != nullptr || !g_batchTasks.empty() || !g_indexTasks.empty(); });
             if (g_workerStop) break;
             if (g_pendingTask) {
                 task = *g_pendingTask; g_pendingTask.reset();
@@ -1015,8 +1023,11 @@ void WorkerMain() {
             } else if (g_pendingPlayingTask) {
                 task = *g_pendingPlayingTask; g_pendingPlayingTask.reset();
                 g_batchPreempt.store(false);
-            } else {
+            } else if (!g_batchTasks.empty()) {
                 task = g_batchTasks.front(); g_batchTasks.pop_front();
+                g_batchPreempt.store(false);
+            } else {
+                task = g_indexTasks.front(); g_indexTasks.pop_front();
                 g_batchPreempt.store(false);
             }
         }
@@ -1068,7 +1079,10 @@ void WorkerMain() {
             }
             continue;
         }
-        if (task.batch) {
+        if (task.index) {
+            ++g_indexCompleted;
+            if(g_indexCompleted.load() >= g_indexTotal.load()) g_indexRunning=false;
+        } else if (task.batch) {
             ++g_batchCompleted;
         } else {
             std::lock_guard<std::mutex> lk(g_taskMutex);
@@ -2191,6 +2205,7 @@ void ShowPropertiesPage(int page) {
         if (IsWindow(control)) DestroyWindow(control);
     g_propertyPageControls.clear();
     g_batchProgressLabel = nullptr;
+    g_indexProgressLabel = nullptr;
     g_analysisMetricsLabel = nullptr;
 
     // Left navigation and recessed content panel follow classic Winamp.
@@ -2717,6 +2732,9 @@ static void PluginQuit() {
         g_pendingPlayingTask.reset();
         g_batchTasks.clear();
         ++g_batchGeneration;
+        g_indexTasks.clear();
+        ++g_indexGeneration;
+        g_indexRunning=false;
     }
     g_taskWake.notify_one();
     if (g_worker.joinable()) g_worker.join();
