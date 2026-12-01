@@ -1,6 +1,6 @@
 // Winamp WaveCue — a lightweight general-purpose Winamp 5.x (32-bit) plugin.
 // Windows 7 SP1 or later; decoder: Windows Media Foundation (no audio engine replacement).
-// Copyright 2026. Distributed under the MIT license (see LICENSE).
+// Copyright 2026. Distributed under the GPLv3 (see LICENSE and THIRD_PARTY_NOTICES.md).
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -408,6 +408,10 @@ void WriteBpmChoice(const std::wstring& path, bool alternative) {
 std::wstring MetadataPath(const std::wstring& path) {
     return CachePath(path)+L".meta";
 }
+bool ValidTrackMetadata(int key, int bpm) {
+    return key >= -2 && key < 24 &&
+           (bpm == -2 || bpm == -1 || (bpm >= 80 && bpm <= 160));
+}
 bool ReadTrackMetadata(const Task& task,int& key,int& bpm) {
     key=-2;
     bpm=-2;
@@ -421,8 +425,7 @@ bool ReadTrackMetadata(const Task& task,int& key,int& bpm) {
     fclose(f);
     if(got!=5 || version!=1 || size!=task.stamp.size ||
        modified!=task.stamp.modified ||
-       k < -2 || k >= 24 || b < -2 || b > 160 ||
-       (b>=0 && b<80)) return false;
+       !ValidTrackMetadata(k,b)) return false;
     key=k;
     bpm=b;
     return true;
@@ -433,8 +436,7 @@ int ReadKeyCache(const Task& task) {
     return key;
 }
 void WriteTrackMetadata(const Task& task,int key,int bpm) {
-    if((key < -2 || key>=24) ||
-       (bpm < -2 || bpm>160 || (bpm>=0 && bpm<80))) return;
+    if(!ValidTrackMetadata(key,bpm)) return;
     FileStamp stamp{};
     if(!ReadFileStamp(task.path,stamp) || stamp.size!=task.stamp.size ||
        stamp.modified!=task.stamp.modified) return;
@@ -443,6 +445,7 @@ void WriteTrackMetadata(const Task& task,int key,int bpm) {
     if(key==-2) key=currentKey;
     if(bpm==-2) bpm=currentBpm;
     if(key==-2 && bpm==-2) return;
+    if(key==currentKey && bpm==currentBpm) return;
     const auto target=MetadataPath(task.path),temporary=target+L".tmp";
     FILE* f=nullptr;
     if(_wfopen_s(&f,temporary.c_str(),L"wb")!=0 || !f) return;
@@ -1078,7 +1081,7 @@ void WorkerMain() {
             task.doBpm=indexedBpm==-2;
         } else {
             // A full waveform requested after indexing must not repeat
-            // the expensive musical-key analysis from the .key sidecar.
+            // the expensive musical-key analysis from the metadata sidecar.
             if(ReadKeyCache(task)!=-2) task.doKey=false;
         }
         // Missing BPM can be estimated from an existing cached RMS envelope.
@@ -1127,6 +1130,8 @@ void WorkerMain() {
                     WriteTrackMetadata(task,result->wave->harmonicKey,
                                        result->wave->bpm);
                     // No waveform is created during metadata-only indexing.
+                } else if (result->wave->fromCache) {
+                    WriteTrackMetadata(task,result->wave->harmonicKey,result->wave->bpm);
                 } else SaveCache(task, *result->wave);
             }
         }
@@ -1378,14 +1383,6 @@ int64_t MsAt(int x) {
 
 bool IsInPlot(POINT pt) {
     return PtInRect(&g_plot, pt) != 0;
-}
-
-void SeekPlaying(int64_t ms) {
-    // Never interrupt the currently playing track to preview a different selection.
-    if (!g_winamp || g_selectedPath != g_playingPath || g_playingIndex < 0) return;
-    int state = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_ISPLAYING));
-    if (state == 1 || state == 3)
-        SendMessageW(g_winamp, WM_WA_IPC, static_cast<WPARAM>(ms), IPC_JUMPTOTIME);
 }
 
 void ResetPlayingWave() {
@@ -2194,8 +2191,7 @@ void ClickPlot(POINT pt) {
 }
 
 // A separate lightweight native Win32 settings window. It deliberately
-// contains no working settings yet: the user can choose them later without
-// changing the carefully packed waveform and cue editor layout.
+// keeps preferences separate from the waveform and cue editor layout.
 // The properties panel uses Win32 controls only: no web runtime or GPU.
 HWND g_batchProgressLabel = nullptr;
 HWND g_analysisMetricsLabel = nullptr;
@@ -2381,7 +2377,7 @@ void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pend
             task.index=true;
             task.doKey=true;
             task.doBpm=true;
-            // Read only the waveform header or the small metadata sidecars:
+            // Read only the small metadata sidecar:
             // no peaks, RMS or audio data are loaded for completed titles.
             int key=-2,bpm=-2;
             ReadTrackMetadata(task,key,bpm);

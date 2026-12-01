@@ -43,3 +43,9 @@ set_target_properties(gen_wavecue PROPERTIES PREFIX "" OUTPUT_NAME "gen_wavecue"
 if(MSVC)
   target_link_options(gen_wavecue PRIVATE "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/gen_wavecue.def")
 endif()
+
+# Standalone core tests; third-party test suites stay disabled.
+enable_testing()
+add_executable(wavecue_core_tests tests/test_core.cpp)
+target_compile_features(wavecue_core_tests PRIVATE cxx_std_17)
+add_test(NAME wavecue_core COMMAND wavecue_core_tests)

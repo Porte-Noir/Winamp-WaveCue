@@ -11,7 +11,6 @@ struct LibraryTrack {
 HWND wlWindow=nullptr, wlList=nullptr, wlPath=nullptr, wlKey=nullptr, wlBpm=nullptr,
      wlInfo=nullptr;
 HFONT wlBoldFont=nullptr;
-std::wstring wlRoot;
 std::vector<std::wstring> wlFolders, wlIndexFolders;
 bool wlFoldersLoaded=false;
 bool wlIndexFoldersLoaded=false;
@@ -19,7 +18,6 @@ std::wstring wlCatalogFolderSignature;
 std::vector<LibraryTrack> wlTracks;
 // Search within the in-memory catalog; rescan on folder change or when
 // an Index Folder job has finished since the catalog was loaded.
-std::wstring wlCatalogRoot;
 bool wlCatalogReady=false;
 uint64_t wlCatalogIndexGeneration=0;
 std::vector<int> wlVisible; // -1 for folder headers; otherwise index in wlTracks
@@ -82,11 +80,11 @@ bool WlAudioFile(const std::wstring& name) {
     std::wstring ext=name.substr(dot);
     std::transform(ext.begin(),ext.end(),ext.begin(),towlower);
     return ext==L".mp3" || ext==L".flac" || ext==L".m4a" ||
-           ext==L".ogg" || ext==L".aif" || ext==L".aiff" ||
+           ext==L".ogg" || ext==L".oga" || ext==L".aif" || ext==L".aiff" || ext==L".aifc" ||
            ext==L".wav" || ext==L".wma" || ext==L".aac";
 }
-// Only a valid, matching WaveCue waveform cache qualifies a file for this
-// library. Read just the fixed-size header instead of loading wave peaks.
+// Only matching analysis metadata qualifies a file for this library.
+// Read the sidecar without loading waveform peaks.
 bool WlCachedTrack(const std::wstring& path,LibraryTrack& out) {
     FileStamp stamp{};
     if(!ReadFileStamp(path,stamp)) return false;
@@ -188,7 +186,6 @@ void WlLoadRoot() {
     wlFoldersLoaded=true;
     if(!WlLoadFoldersFrom(L"wave_catalogue_folders.txt",wlFolders))
         WlLoadFoldersFrom(L"wave_library_root.txt",wlFolders);
-    wlRoot=wlFolders.empty()?L"":wlFolders.front();
 }
 void WlLoadIndexFolders() {
     if(wlIndexFoldersLoaded) return;
@@ -328,12 +325,10 @@ void WlUpdateFolderField() {
 }
 void WlRebuild();
 void WlFoldersChanged() {
-    wlRoot=wlFolders.empty()?L"":wlFolders.front();
     WlSaveRoot();
     WlUpdateFolderField();
     wlTracks.clear();
     wlCatalogReady=false;
-    wlCatalogRoot.clear();
     wlCatalogFolderSignature.clear();
     wlAppliedKey.clear();
     wlAppliedBpm=0;
@@ -725,7 +720,6 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         wlBpm=nullptr;wlInfo=nullptr;
         wlTracks.clear();
         wlCatalogReady=false;
-        wlCatalogRoot.clear();
         return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);

@@ -39,6 +39,8 @@ bool SpInReserve(int pos) {
         if(spRows[i].type==2) return true;
     return false;
 }
+// Manual transition feedback deliberately follows the reference harmony rules.
+// The automatic ordering below uses separate, DJ-specific preferences.
 int SpHarmonicQuality(int index) {
     if(index<0 || index>=(int)spRows.size() || spRows[index].type!=0) return -1;
     if(SpInReserve(index)) return -1;
@@ -408,6 +410,7 @@ void SpInsert(int type,int jump=0) {
 }
 // Beam-search harmonic optimizer. This is entirely in-memory; it never
 // modifies Winamp's playlist or audio playback.
+// Intentionally biased automatic mixing cost; do not unify with SpHarmonicQuality.
 int SpTransitionCost(const PlannerRow* from,const PlannerRow& to) {
     if(!from || SpNumber(from->key)<0 || SpNumber(to.key)<0) return 0;
     const int prior=SpNumber(from->key), next=SpNumber(to.key);
