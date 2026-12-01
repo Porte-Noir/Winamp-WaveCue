@@ -210,7 +210,84 @@ std::wstring WlFolderSignature(const std::vector<std::wstring>& folders) {
     }
     return joined;
 }
+// Shared last navigation location, separate from selected search/index roots.
+// This is persisted so the folder picker also remembers after restarting Winamp.
+std::wstring wlPickerLastFolder;
+bool wlPickerLocationLoaded=false;
+void WlLoadPickerLocation() {
+    if(wlPickerLocationLoaded) return;
+    wlPickerLocationLoaded=true;
+    std::vector<std::wstring> saved;
+    if(WlLoadFoldersFrom(L"wave_catalogue_picker_location.txt",saved) && !saved.empty())
+        wlPickerLastFolder=saved.front();
+}
+void WlRememberPickerLocation(const std::wstring& path) {
+    if(path.empty()) return;
+    wlPickerLastFolder=path;
+    WlSaveFoldersTo(L"wave_catalogue_picker_location.txt",{path});
+}
 bool WlChooseFolder(HWND owner,std::vector<std::wstring>& folders) {
+    WlLoadPickerLocation();
+    const HRESULT com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    const bool uninit=SUCCEEDED(com);
+    bool added=false;
+    bool dialogAvailable=false;
+    IFileOpenDialog* dialog=nullptr;
+    if(SUCCEEDED(com)) {
+        if(SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,
+            CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog))) && dialog) {
+            dialogAvailable=true;
+            DWORD options=0;
+            if(SUCCEEDED(dialog->GetOptions(&options)))
+                dialog->SetOptions(options|FOS_PICKFOLDERS|FOS_ALLOWMULTISELECT|
+                                   FOS_FORCEFILESYSTEM);
+            dialog->SetTitle(L"Add music folders (Ctrl/Shift for multiple)");
+            const std::wstring initial=!wlPickerLastFolder.empty()
+                ? wlPickerLastFolder
+                : (!folders.empty()?folders.back():L"");
+            if(!initial.empty()) {
+                IShellItem* start=nullptr;
+                if(SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(),
+                    nullptr,IID_PPV_ARGS(&start))) && start) {
+                    dialog->SetFolder(start);
+                    start->Release();
+                }
+            }
+            if(SUCCEEDED(dialog->Show(owner))) {
+                IShellItemArray* results=nullptr;
+                if(SUCCEEDED(dialog->GetResults(&results)) && results) {
+                    DWORD count=0;
+                    results->GetCount(&count);
+                    std::wstring firstPath;
+                    for(DWORD i=0;i<count;++i) {
+                        IShellItem* item=nullptr;
+                        if(FAILED(results->GetItemAt(i,&item)) || !item) continue;
+                        PWSTR path=nullptr;
+                        if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path)) &&
+                           path) {
+                            if(firstPath.empty()) firstPath=path;
+                            if(WlAddFolder(folders,path)) added=true;
+                            CoTaskMemFree(path);
+                        }
+                        item->Release();
+                    }
+                    results->Release();
+                    // Open the containing directory next time, so sibling folders
+                    // are easy to select in one Ctrl/Shift operation.
+                    if(!firstPath.empty()) {
+                        const auto slash=firstPath.find_last_of(L"\\/");
+                        if(slash!=std::wstring::npos)
+                            WlRememberPickerLocation(firstPath.substr(0,slash+1));
+                        else WlRememberPickerLocation(firstPath);
+                    }
+                }
+            }
+            dialog->Release();
+        }
+    }
+    if(uninit) CoUninitialize();
+    if(dialogAvailable) return added;
+    // Legacy Shell fallback for unusual COM configurations.
     BROWSEINFOW bi{};
     bi.hwndOwner=owner;
     bi.lpszTitle=L"Add a music folder (including subfolders)";
@@ -220,6 +297,11 @@ bool WlChooseFolder(HWND owner,std::vector<std::wstring>& folders) {
     wchar_t path[MAX_PATH]{};
     const bool valid=SHGetPathFromIDListW(selected,path)!=FALSE;
     CoTaskMemFree(selected);
+    if(valid) {
+        const std::wstring picked=path;
+        const auto slash=picked.find_last_of(L"\\/");
+        WlRememberPickerLocation(slash==std::wstring::npos?picked:picked.substr(0,slash+1));
+    }
     return valid && WlAddFolder(folders,path);
 }
 // Popup shows the active paths and permits removing one without clearing all.
