@@ -183,7 +183,7 @@ std::atomic<int> g_indexCompleted{0}, g_indexTotal{0};
 std::atomic<bool> g_indexRunning{false};
 HWND g_indexProgressLabel=nullptr;
 std::atomic<uint64_t> g_batchGeneration{0};
-std::atomic<bool> g_batchPreempt{false};
+std::atomic<bool> g_backgroundPreempt{false};
 std::atomic<int> g_batchCompleted{0};
 std::atomic<int> g_batchTotal{0};
 std::unique_ptr<Result> g_completedPlaying;
@@ -244,97 +244,8 @@ std::wstring TimeLabel(int64_t ms) {
     return buf;
 }
 
-bool ReadFileStamp(const std::wstring& path, FileStamp& out) {
-    WIN32_FILE_ATTRIBUTE_DATA d{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return false;
-    if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
-    out.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
-    out.modified = (static_cast<uint64_t>(d.ftLastWriteTime.dwHighDateTime) << 32)
-                 | d.ftLastWriteTime.dwLowDateTime;
-    return true;
-}
-
-std::wstring HexHash(const std::wstring& path) {
-    wchar_t buf[32]{};
-    swprintf_s(buf, 32, L"%016llx", wavecue::path_hash(path));
-    return buf;
-}
-
-std::wstring CuePath(const std::wstring& path) {
-    return g_dataDir + L"\\cues_" + HexHash(path) + L".txt";
-}
-std::wstring CachePath(const std::wstring& path) {
-    return g_cacheDir + L"\\" + HexHash(path) + L".wfc";
-}
-
-Cues LoadCues(const std::wstring& path) {
-    Cues result;
-    if (path.empty()) return result;
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, CuePath(path).c_str(), L"rb") != 0 || !f) return result;
-    char line[128]{};
-    while (fgets(line, sizeof line, f)) {
-        long long ms = -1;
-        if (sscanf_s(line, "S=%lld", &ms) == 1 && ms >= 0) result.start_ms = ms;
-        else if (sscanf_s(line, "E=%lld", &ms) == 1 && ms >= 0) result.end_ms = ms;
-        else if (sscanf_s(line, "A=%lld", &ms) == 1) result.auto_apply = (ms == 1);
-        else if (sscanf_s(line, "C=%lld", &ms) == 1 && ms >= 0 && result.marks.size() < 10000)
-            result.marks.push_back(ms);
-    }
-    fclose(f);
-    wavecue::tidy(result);
-    return result;
-}
-
-void SaveCues(const std::wstring& path, const Cues& c) {
-    if (path.empty()) return;
-    const std::wstring dest = CuePath(path), temp = dest + L".tmp";
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, temp.c_str(), L"wb") != 0 || !f) return;
-    fputs("# WaveCue v1\n", f);
-    if (c.start_ms >= 0) fprintf(f, "S=%lld\n", static_cast<long long>(c.start_ms));
-    if (c.end_ms >= 0) fprintf(f, "E=%lld\n", static_cast<long long>(c.end_ms));
-    fprintf(f, "A=%d\n", c.auto_apply ? 1 : 0);
-    for (auto ms : c.marks) fprintf(f, "C=%lld\n", static_cast<long long>(ms));
-    if (fclose(f) == 0) {
-        if (!MoveFileExW(temp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-            DeleteFileW(temp.c_str());
-    } else DeleteFileW(temp.c_str());
-}
-
-void LoadMasterAuto() {
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, (g_dataDir + L"\\master_auto.txt").c_str(), L"rb") != 0 || !f) return;
-    int enabled = 1;
-    if (fscanf_s(f, "%d", &enabled) == 1)
-        g_masterAuto = enabled != 0;
-    fclose(f);
-}
-
-void SaveMasterAuto() {
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, (g_dataDir + L"\\master_auto.txt").c_str(), L"wb") != 0 || !f) return;
-    fprintf(f, "%d\n", g_masterAuto ? 1 : 0);
-    fclose(f);
-}
-
-void LoadStreamDelay() {
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, (g_dataDir + L"\\stream_delay.txt").c_str(), L"rb") != 0 || !f) return;
-    int enabled = 0, seconds = 10;
-    if (fscanf_s(f, "%d %d", &enabled, &seconds) == 2) {
-        g_streamDelayEnabled = enabled != 0;
-        g_streamDelaySeconds = std::clamp(seconds, 0, 60);
-    }
-    fclose(f);
-}
-
-void SaveStreamDelay() {
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, (g_dataDir + L"\\stream_delay.txt").c_str(), L"wb") != 0 || !f) return;
-    fprintf(f, "%d %d\n", g_streamDelayEnabled ? 1 : 0, g_streamDelaySeconds);
-    fclose(f);
-}
+void SetRmsDisplayGain(WaveData& wave);
+#include "storage.inc"
 
 void UpdateDelayedPlayhead() {
     g_delayedPlayhead = -1;
@@ -364,100 +275,6 @@ void CommitCues() {
     if (g_selectedPath == g_playingPath) g_playbackCues = g_cues;
 }
 
-#pragma pack(push,1)
-struct CacheHeader {
-    uint32_t magic;       // WCUE
-    uint32_t version;
-    uint64_t file_size;
-    uint64_t last_write;
-    uint64_t duration_ms;
-    uint32_t interval_ms;
-    uint32_t peak_count;
-    int32_t reserved; // legacy field; Key/BPM now live exclusively in .meta
-};
-#pragma pack(pop)
-static_assert(sizeof(CacheHeader) == 44, "Cache header must be stable");
-constexpr uint32_t CACHE_MAGIC = 0x45554357u;
-constexpr uint32_t RMS_CACHE_VERSION = 5; // BPM enabled, re-analyze constructor-only diagnostic caches
-
-// Keep each track's original/alternative tempo preference independent from analysis.
-std::wstring BpmChoicePath(const std::wstring& path) { return CachePath(path) + L".fast"; }
-bool ReadBpmChoice(const std::wstring& path) {
-    FILE* f = nullptr;
-    if (path.empty() || _wfopen_s(&f, BpmChoicePath(path).c_str(), L"rb") != 0 || !f)
-        return false;
-    const int c = fgetc(f);
-    fclose(f);
-    return c == '1';
-}
-void WriteBpmChoice(const std::wstring& path, bool alternative) {
-    if (path.empty()) return;
-    const std::wstring dest = BpmChoicePath(path);
-    const std::wstring temp = dest + L".tmp";
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, temp.c_str(), L"wb") != 0 || !f) return;
-    bool ok = fputc(alternative ? '1' : '0', f) != EOF;
-    if (fclose(f) != 0) ok = false;
-    if (!ok || !MoveFileExW(temp.c_str(), dest.c_str(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        DeleteFileW(temp.c_str());
-}
-// One independent metadata cache for Key and BPM; the waveform .wfc format
-// remains a separate visualization artifact. Old .key/.bpm data are ignored:
-// users can rebuild metadata through Index Folder.
-std::wstring MetadataPath(const std::wstring& path) {
-    return CachePath(path)+L".meta";
-}
-bool ValidTrackMetadata(int key, int bpm) {
-    return key >= -2 && key < 24 &&
-           (bpm == -2 || bpm == -1 || (bpm >= 80 && bpm <= 160));
-}
-bool ReadTrackMetadata(const Task& task,int& key,int& bpm) {
-    key=-2;
-    bpm=-2;
-    FILE* f=nullptr;
-    if(_wfopen_s(&f,MetadataPath(task.path).c_str(),L"rb")!=0 || !f)
-        return false;
-    int version=0,k=-2,b=-2;
-    unsigned long long size=0,modified=0;
-    const int got=fscanf_s(f,"%d %llu %llu %d %d",
-                            &version,&size,&modified,&k,&b);
-    fclose(f);
-    if(got!=5 || version!=1 || size!=task.stamp.size ||
-       modified!=task.stamp.modified ||
-       !ValidTrackMetadata(k,b)) return false;
-    key=k;
-    bpm=b;
-    return true;
-}
-int ReadKeyCache(const Task& task) {
-    int key=-2,bpm=-2;
-    ReadTrackMetadata(task,key,bpm);
-    return key;
-}
-void WriteTrackMetadata(const Task& task,int key,int bpm) {
-    if(!ValidTrackMetadata(key,bpm)) return;
-    FileStamp stamp{};
-    if(!ReadFileStamp(task.path,stamp) || stamp.size!=task.stamp.size ||
-       stamp.modified!=task.stamp.modified) return;
-    int currentKey=-2,currentBpm=-2;
-    ReadTrackMetadata(task,currentKey,currentBpm);
-    if(key==-2) key=currentKey;
-    if(bpm==-2) bpm=currentBpm;
-    if(key==-2 && bpm==-2) return;
-    if(key==currentKey && bpm==currentBpm) return;
-    const auto target=MetadataPath(task.path),temporary=target+L".tmp";
-    FILE* f=nullptr;
-    if(_wfopen_s(&f,temporary.c_str(),L"wb")!=0 || !f) return;
-    bool ok=fprintf(f,"1 %llu %llu %d %d\n",
-                    (unsigned long long)stamp.size,
-                    (unsigned long long)stamp.modified,key,bpm)>0;
-    if(fclose(f)!=0) ok=false;
-    if(!ok || !MoveFileExW(temporary.c_str(),target.c_str(),
-            MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
-        DeleteFileW(temporary.c_str());
-}
-
 bool AnalysisComplete(const WaveData& wave, const Task& task) {
     return (!task.doBpm || wave.bpm != -2) &&
            (!task.doKey || wave.harmonicKey != -2);
@@ -468,9 +285,9 @@ void ApplyAnalysisChoices(Task& task) {
 }
 
 bool TaskCurrent(const Task& task) {
-    if (task.index) return task.generation == g_indexGeneration.load();
+    if (task.index) return task.generation == g_indexGeneration.load() && !g_backgroundPreempt.load();
     if (task.batch)
-        return task.generation == g_batchGeneration.load() && !g_batchPreempt.load();
+        return task.generation == g_batchGeneration.load() && !g_backgroundPreempt.load();
     return task.generation == (task.playing ? g_playGeneration.load() : g_generation.load());
 }
 
@@ -539,504 +356,22 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
     return bpm >= 80 && bpm <= 160 ? bpm : -1;
 }
 
-std::shared_ptr<WaveData> LoadCache(const Task& task) {
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, CachePath(task.path).c_str(), L"rb") != 0 || !f) return {};
-    CacheHeader hdr{};
-    if (fread(&hdr, sizeof hdr, 1, f) != 1 || hdr.magic != CACHE_MAGIC ||
-        hdr.version != RMS_CACHE_VERSION || hdr.file_size != task.stamp.size ||
-        hdr.last_write != task.stamp.modified || hdr.interval_ms != 50 ||
-        hdr.peak_count == 0 || hdr.peak_count > 1000000 || hdr.duration_ms == 0) {
-        fclose(f);
-        return {};
-    }
-    auto wave = std::make_shared<WaveData>();
-    wave->duration_ms = hdr.duration_ms;
-    int metadataKey=-2,metadataBpm=-2;
-    ReadTrackMetadata(task,metadataKey,metadataBpm);
-    wave->bpm=metadataBpm;
-    wave->harmonicKey=metadataKey;
-    wave->bpmDouble = ReadBpmChoice(task.path);
-    wave->peaks.resize(hdr.peak_count);
-    if (fread(wave->peaks.data(), sizeof(uint16_t), hdr.peak_count, f) != hdr.peak_count) {
-        fclose(f);
-        return {};
-    }
-    wave->rms.resize(hdr.peak_count);
-    if (fread(wave->rms.data(), sizeof(uint16_t), hdr.peak_count, f) != hdr.peak_count) {
-        fclose(f);
-        return {};
-    }
-    fclose(f);
-    SetRmsDisplayGain(*wave);
-    wave->fromCache = true;
-    return wave;
-}
+#include "audio_decode.inc"
 
-void SaveCache(const Task& task, const WaveData& wave) {
-    if (wave.peaks.empty() || wave.peaks.size() > 1000000 ||
-        wave.rms.size() != wave.peaks.size()) return;
-    FileStamp current{};
-    if (!ReadFileStamp(task.path, current) || current.size != task.stamp.size ||
-        current.modified != task.stamp.modified) return;
-    std::wstring dest = CachePath(task.path), temp = dest + L".tmp";
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, temp.c_str(), L"wb") != 0 || !f) return;
-    CacheHeader hdr{CACHE_MAGIC, RMS_CACHE_VERSION, current.size, current.modified,
-                    wave.duration_ms, 50, static_cast<uint32_t>(wave.peaks.size()), -2};
-    bool ok = fwrite(&hdr, sizeof hdr, 1, f) == 1 &&
-        fwrite(wave.peaks.data(), sizeof(uint16_t), wave.peaks.size(), f) == wave.peaks.size() &&
-        fwrite(wave.rms.data(), sizeof(uint16_t), wave.rms.size(), f) == wave.rms.size();
-    if (fclose(f) != 0) ok = false;
-    if (!ok || !MoveFileExW(temp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        DeleteFileW(temp.c_str());
-    else WriteTrackMetadata(task,wave.harmonicKey,wave.bpm);
+// Caller must hold g_taskMutex. Retry preempted work only within its original job.
+bool RetryInterruptedTaskLocked(const Task& task) {
+    if (TaskCurrent(task)) return false;
+    if (g_backgroundPreempt.load()) {
+        if (task.index && task.generation == g_indexGeneration.load())
+            g_indexTasks.push_front(task);
+        else if (task.batch && task.generation == g_batchGeneration.load())
+            g_batchTasks.push_front(task);
+    }
+    return true;
 }
-
-// Streaming 50ms RMS calculated once on the decode thread, then cached.
-struct RmsAccumulator {
-    size_t bucket = 0;
-    double sumSquares = 0.0;
-    uint64_t count = 0;
-    void Flush(WaveData& wave) {
-        if (!count) return;
-        if (bucket >= wave.rms.size()) wave.rms.resize(bucket + 1, 0);
-        const double amplitude = std::sqrt(sumSquares / static_cast<double>(count));
-        wave.rms[bucket] = static_cast<uint16_t>(
-            std::min(32767.0, std::max(0.0, amplitude * 32767.0)));
-    }
-    void Add(WaveData& wave, size_t bin, double normalizedMono) {
-        if (count && bin != bucket) {
-            Flush(wave);
-            sumSquares = 0.0;
-            count = 0;
-        }
-        bucket = bin;
-        if (!std::isfinite(normalizedMono)) normalizedMono = 0.0;
-        sumSquares += normalizedMono * normalizedMono;
-        ++count;
-    }
-};
-
-// Native FLAC decoding, independent of Windows codecs; background and cache-aware.
-std::shared_ptr<WaveData> DecodeFlac(const Task& task, std::wstring& error) {
-    drflac* flac = drflac_open_file_w(task.path.c_str(), nullptr);
-    if (!flac) { error = L"Impossible d'ouvrir ce fichier FLAC."; return {}; }
-    const drflac_uint32 channels = flac->channels, rate = flac->sampleRate;
-    if (channels == 0 || channels > 32 || rate == 0) {
-        error = L"En-tete FLAC invalide."; drflac_close(flac); return {};
-    }
-    constexpr drflac_uint64 CHUNK = 4096;
-    std::vector<drflac_int16> samples(static_cast<size_t>(CHUNK) * channels);
-    auto wave = std::make_shared<WaveData>();
-    std::unique_ptr<harmonic::Probe> harmonicProbe;
-    if (task.doKey) harmonicProbe = std::make_unique<harmonic::Probe>(static_cast<int>(rate));
-    RmsAccumulator rms;
-    const uint64_t bucketFrames = std::max<uint32_t>(1, rate / 20);
-    uint64_t frameCount = 0;
-    while (TaskCurrent(task)) {
-        drflac_uint64 got = drflac_read_pcm_frames_s16(flac, CHUNK, samples.data());
-        if (got == 0) break;
-        for (drflac_uint64 i = 0; i < got; ++i, ++frameCount) {
-            size_t bin = static_cast<size_t>(frameCount / bucketFrames);
-            if (bin >= 1000000) { error = L"FLAC trop long pour cette version."; break; }
-            if (!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
-            int maximum = 0;
-            double mixed = 0;
-            for (drflac_uint32 ch = 0; ch < channels; ++ch) {
-                int sample = static_cast<int>(samples[static_cast<size_t>(i) * channels + ch]);
-                if(!task.index) maximum = std::max(maximum, sample < 0 ? -sample : sample);
-                mixed += static_cast<double>(sample);
-            }
-            if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(std::max<int>(
-                wave->peaks[bin], std::min(maximum, 32767)));
-            if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
-            if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
-        }
-        if (!error.empty()) break;
-        if (flac->totalPCMFrameCount > 0)
-            if (!task.playing && !task.index && !task.batch) g_progress.store(static_cast<int>(std::min<uint64_t>(99, frameCount * 100 / flac->totalPCMFrameCount)));
-        Sleep(0);
-    }
-    drflac_close(flac);
-    if (!TaskCurrent(task) || !error.empty()) return {};
-    if (frameCount == 0 || (!task.index && wave->peaks.empty())) {
-        error = L"FLAC sans echantillons audio."; return {};
-    }
-    rms.Flush(*wave);
-    if(!task.index) wave->rms.resize(wave->peaks.size(), 0);
-    if(!task.index) SetRmsDisplayGain(*wave);
-    wave->duration_ms = std::max<uint64_t>(1, frameCount * 1000 / rate);
-    wave->harmonicKey = harmonicProbe ? harmonicProbe->Estimate() : ReadKeyCache(task);
-    if (harmonicProbe) wave->keyMs = harmonicProbe->ProcessingMs();
-    return wave;
-}
-
-// OGG Vorbis waveform analysis uses a streaming decoder. It never allocates
-// a full decoded song, and shares the existing ~50ms peak-cache format.
-std::shared_ptr<WaveData> DecodeOgg(const Task& task, std::wstring& error) {
-    FILE* file = nullptr;
-    if (_wfopen_s(&file, task.path.c_str(), L"rb") != 0 || !file) {
-        error = L"Impossible d'ouvrir ce fichier OGG."; return {};
-    }
-    int decoderError = 0;
-    stb_vorbis* vorbis = stb_vorbis_open_file(file, 1, &decoderError, nullptr);
-    if (!vorbis) {
-        // On failure stb_vorbis does not consistently take ownership.
-        // Avoid a double fclose: the decoder's documented ownership applies
-        // to successfully opened streams.
-        fclose(file);
-        error = L"OGG Vorbis invalide ou codec OGG non pris en charge.";
-        return {};
-    }
-    stb_vorbis_info info = stb_vorbis_get_info(vorbis);
-    const int channels = info.channels, rate = info.sample_rate;
-    if (channels < 1 || channels > 32 || rate <= 0) {
-        stb_vorbis_close(vorbis);
-        error = L"Format audio OGG invalide."; return {};
-    }
-    constexpr int chunkFrames = 4096;
-    std::vector<short> samples(static_cast<size_t>(chunkFrames) * channels);
-    auto wave = std::make_shared<WaveData>();
-    std::unique_ptr<harmonic::Probe> harmonicProbe;
-    if (task.doKey) harmonicProbe = std::make_unique<harmonic::Probe>(rate);
-    RmsAccumulator rms;
-    const uint64_t bucketFrames = std::max<uint32_t>(1, static_cast<uint32_t>(rate) / 20);
-    const uint64_t expectedFrames = stb_vorbis_stream_length_in_samples(vorbis);
-    uint64_t frames = 0;
-    while (TaskCurrent(task)) {
-        const int got = stb_vorbis_get_samples_short_interleaved(
-            vorbis, channels, samples.data(), static_cast<int>(samples.size()));
-        if (got <= 0) break;
-        for (int i = 0; i < got; ++i, ++frames) {
-            const size_t bin = static_cast<size_t>(frames / bucketFrames);
-            if (bin >= 1000000) { error = L"OGG trop long pour cette version."; break; }
-            if (!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
-            int peak = 0;
-            double mixed = 0;
-            for (int ch = 0; ch < channels; ++ch) {
-                const int sample = samples[static_cast<size_t>(i) * channels + ch];
-                if(!task.index) peak = std::max(peak, sample < 0 ? -sample : sample);
-                mixed += static_cast<double>(sample);
-            }
-            if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
-                std::max<int>(wave->peaks[bin], std::min(peak, 32767)));
-            if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
-            if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
-        }
-        if (!error.empty()) break;
-        if (expectedFrames > 0 && !task.playing && !task.index && !task.batch)
-            g_progress.store(static_cast<int>(std::min<uint64_t>(99, frames * 100 / expectedFrames)));
-        Sleep(0);
-    }
-    stb_vorbis_close(vorbis);
-    if (!TaskCurrent(task) || !error.empty()) return {};
-    if (!frames || (!task.index && wave->peaks.empty())) {
-        error = L"Aucun echantillon audio Vorbis exploitable."; return {};
-    }
-    rms.Flush(*wave);
-    if(!task.index) wave->rms.resize(wave->peaks.size(), 0);
-    if(!task.index) SetRmsDisplayGain(*wave);
-    wave->duration_ms = std::max<uint64_t>(1, frames * 1000 / static_cast<uint32_t>(rate));
-    wave->harmonicKey = harmonicProbe ? harmonicProbe->Estimate() : ReadKeyCache(task);
-    if (harmonicProbe) wave->keyMs = harmonicProbe->ProcessingMs();
-    return wave;
-}
-
-// AIFF and AIFC are IFF containers with big-endian chunk lengths. Supported
-// audio: signed PCM (8/16/24/32-bit), AIFC sowt (little-endian PCM),
-// and AIFC fl32 / fl64 floating point.
-uint32_t AiffU32(const unsigned char* p) {
-    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
-           (uint32_t(p[2]) << 8) | uint32_t(p[3]);
-}
-uint16_t AiffU16(const unsigned char* p) {
-    return static_cast<uint16_t>((uint16_t(p[0]) << 8) | p[1]);
-}
-bool AiffTag(const unsigned char* p, const char* tag) {
-    return memcmp(p, tag, 4) == 0;
-}
-double AiffRate(const unsigned char* p) {
-    const uint16_t exponent = AiffU16(p);
-    if ((exponent & 0x7fff) == 0 || (exponent & 0x7fff) == 0x7fff ||
-        (exponent & 0x8000)) return 0;
-    uint64_t mantissa = 0;
-    for (int i = 2; i < 10; ++i) mantissa = (mantissa << 8) | p[i];
-    return std::ldexp(static_cast<double>(mantissa), (exponent & 0x7fff) - 16383 - 63);
-}
-std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, task.path.c_str(), L"rb") != 0 || !f) {
-        error = L"Impossible d'ouvrir ce fichier AIFF."; return {};
-    }
-    unsigned char form[12]{};
-    if (fread(form, 1, sizeof(form), f) != sizeof(form) ||
-        !AiffTag(form, "FORM") ||
-        (!AiffTag(form + 8, "AIFF") && !AiffTag(form + 8, "AIFC"))) {
-        fclose(f); error = L"En-tete AIFF invalide."; return {};
-    }
-    const bool aifc = AiffTag(form + 8, "AIFC");
-    const uint64_t formEnd = uint64_t(AiffU32(form + 4)) + 8;
-    if (formEnd < 12 || formEnd > task.stamp.size) {
-        fclose(f); error = L"Taille AIFF invalide."; return {};
-    }
-    uint32_t channels = 0, framesDeclared = 0, bits = 0;
-    double sampleRate = 0;
-    int encoding = 0; // 0 = big endian integer, 1 = little endian integer, 2/3 = IEEE float
-    uint64_t audioOffset = 0, audioBytes = 0;
-    for (uint64_t pos = 12; pos + 8 <= formEnd;) {
-        unsigned char header[8]{};
-        if (_fseeki64(f, static_cast<__int64>(pos), SEEK_SET) != 0 ||
-            fread(header, 1, 8, f) != 8) break;
-        const uint64_t size = AiffU32(header + 4), start = pos + 8;
-        if (start + size > formEnd) {
-            fclose(f); error = L"Bloc AIFF incomplet."; return {};
-        }
-        if (AiffTag(header, "COMM")) {
-            unsigned char comm[22]{};
-            if (size < (aifc ? 22u : 18u) ||
-                fread(comm, 1, aifc ? 22 : 18, f) != (aifc ? 22u : 18u)) {
-                fclose(f); error = L"Bloc COMM AIFF invalide."; return {};
-            }
-            channels = AiffU16(comm);
-            framesDeclared = AiffU32(comm + 2);
-            bits = AiffU16(comm + 6);
-            sampleRate = AiffRate(comm + 8);
-            if (aifc) {
-                if (AiffTag(comm + 18, "sowt")) encoding = 1;
-                else if (AiffTag(comm + 18, "NONE") ||
-                         AiffTag(comm + 18, "twos")) encoding = 0;
-                else if (AiffTag(comm + 18, "fl32") ||
-                         AiffTag(comm + 18, "FL32")) encoding = 2;
-                else if (AiffTag(comm + 18, "fl64") ||
-                         AiffTag(comm + 18, "FL64")) encoding = 3;
-                else {
-                    fclose(f);
-                    error = L"Compression AIFF-C non prise en charge."; return {};
-                }
-            }
-        } else if (AiffTag(header, "SSND")) {
-            unsigned char sound[8]{};
-            if (size < 8 || fread(sound, 1, 8, f) != 8) {
-                fclose(f); error = L"Bloc SSND AIFF invalide."; return {};
-            }
-            const uint64_t offset = AiffU32(sound);
-            if (offset > size - 8) {
-                fclose(f); error = L"Decalage SSND AIFF invalide."; return {};
-            }
-            audioOffset = start + 8 + offset;
-            audioBytes = size - 8 - offset;
-        }
-        pos = start + size + (size & 1u);
-    }
-    const uint32_t bytesPerSample = (bits + 7) / 8;
-    const bool supported = (encoding <= 1 && (bits == 8 || bits == 16 || bits == 24 || bits == 32)) ||
-                           (encoding == 2 && bits == 32) || (encoding == 3 && bits == 64);
-    if (!supported || channels < 1 || channels > 32 ||
-        !(sampleRate >= 1000 && sampleRate <= 768000) ||
-        !audioOffset || !audioBytes) {
-        fclose(f); error = L"Format ou donnees AIFF non pris en charge."; return {};
-    }
-    const uint64_t frameBytes = uint64_t(channels) * bytesPerSample;
-    const uint64_t availableFrames = audioBytes / frameBytes;
-    const uint64_t totalFrames = framesDeclared ?
-        std::min<uint64_t>(framesDeclared, availableFrames) : availableFrames;
-    if (!totalFrames || _fseeki64(f, static_cast<__int64>(audioOffset), SEEK_SET) != 0) {
-        fclose(f); error = L"Aucune trame audio AIFF exploitable."; return {};
-    }
-    const uint32_t rate = static_cast<uint32_t>(std::llround(sampleRate));
-    const uint64_t bucketFrames = std::max<uint32_t>(1, rate / 20);
-    constexpr size_t chunkFrames = 4096;
-    std::vector<unsigned char> samples(chunkFrames * static_cast<size_t>(frameBytes));
-    auto wave = std::make_shared<WaveData>();
-    std::unique_ptr<harmonic::Probe> harmonicProbe;
-    if (task.doKey) harmonicProbe = std::make_unique<harmonic::Probe>(rate);
-    RmsAccumulator rms;
-    uint64_t frames = 0;
-    while (TaskCurrent(task) && frames < totalFrames) {
-        const size_t count = static_cast<size_t>(
-            std::min<uint64_t>(chunkFrames, totalFrames - frames));
-        const size_t got = fread(samples.data(), static_cast<size_t>(frameBytes), count, f);
-        if (!got) break;
-        for (size_t i = 0; i < got; ++i, ++frames) {
-            const size_t bin = static_cast<size_t>(frames / bucketFrames);
-            if (bin >= 1000000) { error = L"AIFF trop long pour cette version."; break; }
-            if (!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
-            int peak = 0;
-            double mixed = 0;
-            for (uint32_t ch = 0; ch < channels; ++ch) {
-                const unsigned char* p = samples.data() +
-                    (i * channels + ch) * bytesPerSample;
-                int amplitude = 0;
-                if (encoding <= 1) {
-                    uint64_t raw = 0;
-                    for (uint32_t j = 0; j < bytesPerSample; ++j)
-                        raw = encoding == 1 ? (raw | (uint64_t(p[j]) << (j * 8)))
-                                            : ((raw << 8) | p[j]);
-                    const uint32_t width = bytesPerSample * 8;
-                    int64_t signedSample = static_cast<int64_t>(raw);
-                    if (raw & (uint64_t(1) << (width - 1)))
-                        signedSample -= int64_t(1) << width;
-                    const int64_t sample16 = width >= 16 ?
-                        (signedSample / (int64_t(1) << (width - 16))) :
-                        (signedSample * (int64_t(1) << (16 - width)));
-                    amplitude = static_cast<int>(std::min<int64_t>(32767,
-                        sample16 < 0 ? -sample16 : sample16));
-                    mixed += static_cast<double>(sample16) / 32768.0;
-                } else {
-                    uint64_t raw = 0;
-                    for (uint32_t j = 0; j < bytesPerSample; ++j)
-                        raw = (raw << 8) | p[j];
-                    double sample = 0;
-                    if (encoding == 2) {
-                        uint32_t bits32 = static_cast<uint32_t>(raw);
-                        float decoded = 0;
-                        memcpy(&decoded, &bits32, sizeof(decoded));
-                        sample = decoded;
-                    } else {
-                        memcpy(&sample, &raw, sizeof(sample));
-                    }
-                    if (std::isfinite(sample)) {
-                        amplitude = static_cast<int>(std::min(32767.0,
-                            std::fabs(sample) * 32767.0));
-                        mixed += sample;
-                    }
-                }
-                if(!task.index) peak = std::max(peak, amplitude);
-            }
-            if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
-                std::max<int>(wave->peaks[bin], peak));
-            if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / channels));
-            if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / channels);
-        }
-        if (!error.empty()) break;
-        if (!task.playing && !task.index && !task.batch)
-            g_progress.store(static_cast<int>(std::min<uint64_t>(99,
-                frames * 100 / std::max<uint64_t>(1, totalFrames))));
-        Sleep(0);
-    }
-    fclose(f);
-    if (!TaskCurrent(task) || !error.empty()) return {};
-    if (!frames || (!task.index && wave->peaks.empty())) {
-        error = L"Lecture des echantillons AIFF impossible."; return {};
-    }
-    rms.Flush(*wave);
-    if(!task.index) wave->rms.resize(wave->peaks.size(), 0);
-    if(!task.index) SetRmsDisplayGain(*wave);
-    wave->duration_ms = std::max<uint64_t>(1, frames * 1000 / rate);
-    wave->harmonicKey = harmonicProbe ? harmonicProbe->Estimate() : ReadKeyCache(task);
-    if (harmonicProbe) wave->keyMs = harmonicProbe->ProcessingMs();
-    return wave;
-}
-
-// Strictly sequential 16-bit PCM decode. Peak data uses only ~72 KB per 30 minutes.
-std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
-    IMFSourceReader* reader = nullptr;
-    IMFMediaType* desired = nullptr;
-    IMFMediaType* actual = nullptr;
-    const DWORD stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM;
-    std::shared_ptr<WaveData> wave;
-    HRESULT hr = S_OK;
-    std::wstring stage = L"ouverture du fichier";
-    hr = MFCreateSourceReaderFromURL(task.path.c_str(), nullptr, &reader);
-    if (SUCCEEDED(hr)) { stage = L"creation du format"; hr = MFCreateMediaType(&desired); }
-    if (SUCCEEDED(hr)) { stage = L"type audio"; hr = desired->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio); }
-    if (SUCCEEDED(hr)) { stage = L"format PCM"; hr = desired->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM); }
-    if (SUCCEEDED(hr)) { stage = L"PCM 16 bits"; hr = desired->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16); }
-    if (SUCCEEDED(hr)) { stage = L"activation du decodeur PCM"; hr = reader->SetCurrentMediaType(stream, nullptr, desired); }
-    if (SUCCEEDED(hr)) { stage = L"lecture du format PCM"; hr = reader->GetCurrentMediaType(stream, &actual); }
-    UINT32 rate = 0, channels = 0, bits = 0;
-    if (SUCCEEDED(hr)) { stage = L"frequence audio"; hr = actual->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate); }
-    if (SUCCEEDED(hr)) { stage = L"canaux audio"; hr = actual->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels); }
-    if (SUCCEEDED(hr)) { stage = L"bits audio"; hr = actual->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits); }
-    if (FAILED(hr) || rate == 0 || channels == 0 || channels > 32 || bits != 16) {
-        wchar_t hrCode[32]{};
-        swprintf_s(hrCode, 32, L"0x%08lX", static_cast<unsigned long>(hr));
-        error = L"Echec Media Foundation (" + stage + L", " + hrCode + L").";
-    } else {
-        wave = std::make_shared<WaveData>();
-        std::unique_ptr<harmonic::Probe> harmonicProbe;
-    if (task.doKey) harmonicProbe = std::make_unique<harmonic::Probe>(static_cast<int>(rate));
-    RmsAccumulator rms;
-        const uint64_t bucketFrames = std::max<UINT32>(1, rate / 20); // ~50 ms
-        uint64_t frameCount = 0;
-        uint64_t estimatedFrames = 0;
-        PROPVARIANT prop;
-        PropVariantInit(&prop);
-        if (SUCCEEDED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &prop)) &&
-            prop.vt == VT_UI8) estimatedFrames = prop.uhVal.QuadPart * rate / 10000000u;
-        PropVariantClear(&prop);
-        bool finished = false;
-        while (!finished && TaskCurrent(task)) {
-            DWORD flags = 0;
-            IMFSample* sample = nullptr;
-            hr = reader->ReadSample(stream, 0, nullptr, &flags, nullptr, &sample);
-            if (FAILED(hr)) {
-                error = L"Erreur de lecture audio pendant l'analyse.";
-                if (sample) sample->Release();
-                wave.reset();
-                break;
-            }
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) finished = true;
-            if (sample) {
-                IMFMediaBuffer* buffer = nullptr;
-                hr = sample->ConvertToContiguousBuffer(&buffer);
-                if (SUCCEEDED(hr) && buffer) {
-                    BYTE* bytes = nullptr;
-                    DWORD maxLength = 0, length = 0;
-                    hr = buffer->Lock(&bytes, &maxLength, &length);
-                    if (SUCCEEDED(hr)) {
-                        const auto* pcm = reinterpret_cast<const int16_t*>(bytes);
-                        const uint64_t frames = length / (sizeof(int16_t) * channels);
-                        for (uint64_t i = 0; i < frames; ++i, ++frameCount) {
-                            size_t bin = static_cast<size_t>(frameCount / bucketFrames);
-                            if (bin >= 1000000) { error = L"Morceau trop long pour cette version."; break; }
-                            if(!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
-                            int maximum = 0;
-                            double mixed = 0;
-                            for (UINT32 ch = 0; ch < channels; ++ch) {
-                                const int sample = static_cast<int>(pcm[i * channels + ch]);
-                                if(!task.index) maximum = std::max(maximum, sample < 0 ? -sample : sample);
-                                mixed += static_cast<double>(sample);
-                            }
-                            if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
-                                std::max<int>(wave->peaks[bin], std::min(maximum, 32767)));
-                            if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
-            if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
-                        }
-                        buffer->Unlock();
-                        if (!error.empty()) wave.reset();
-                    }
-                    buffer->Release();
-                }
-                sample->Release();
-                if (FAILED(hr)) { error = L"Erreur de conversion PCM."; wave.reset(); break; }
-                if (!wave) break;
-            }
-            if (estimatedFrames > 0) {
-                const int pct = static_cast<int>(std::min<uint64_t>(99, (frameCount / std::max<uint64_t>(1, estimatedFrames / 100))));
-                if (!task.playing && !task.index && !task.batch) g_progress.store(pct);
-            }
-            // Yield occasionally to avoid competing aggressively with Winamp's audio thread.
-            Sleep(0);
-        }
-        if (!TaskCurrent(task)) wave.reset();
-        if (wave && frameCount && (task.index || !wave->peaks.empty())) {
-            rms.Flush(*wave);
-    if(!task.index) {
-        wave->rms.resize(wave->peaks.size(), 0);
-        SetRmsDisplayGain(*wave);
-    }
-    wave->duration_ms = std::max<uint64_t>(1, frameCount * 1000 / rate);
-            wave->harmonicKey = harmonicProbe ? harmonicProbe->Estimate() : ReadKeyCache(task);
-    if (harmonicProbe) wave->keyMs = harmonicProbe->ProcessingMs();
-        }
-        else if (wave) { error = L"Aucune donnee audio exploitable."; wave.reset(); }
-    }
-    if (actual) actual->Release();
-    if (desired) desired->Release();
-    if (reader) reader->Release();
-    return wave;
+bool RetryInterruptedTask(const Task& task) {
+    std::lock_guard<std::mutex> lk(g_taskMutex);
+    return RetryInterruptedTaskLocked(task);
 }
 
 void WorkerMain() {
@@ -1053,17 +388,14 @@ void WorkerMain() {
             if (g_workerStop) break;
             if (g_pendingTask) {
                 task = *g_pendingTask; g_pendingTask.reset();
-                g_batchPreempt.store(false);
             } else if (g_pendingPlayingTask) {
                 task = *g_pendingPlayingTask; g_pendingPlayingTask.reset();
-                g_batchPreempt.store(false);
             } else if (!g_batchTasks.empty()) {
                 task = g_batchTasks.front(); g_batchTasks.pop_front();
-                g_batchPreempt.store(false);
             } else {
                 task = g_indexTasks.front(); g_indexTasks.pop_front();
-                g_batchPreempt.store(false);
             }
+            g_backgroundPreempt.store(false);
         }
         auto result = std::make_unique<Result>();
         result->task = task;
@@ -1098,14 +430,7 @@ void WorkerMain() {
         else result->error = L"Windows Media Foundation n'est pas disponible.";
         if (result->wave && !result->wave->fromCache)
             result->wave->decodeMs = GetTickCount64() - decodeStart;
-        if (!TaskCurrent(task)) {
-            if (task.batch && task.generation == g_batchGeneration.load() &&
-                g_batchPreempt.load()) {
-                std::lock_guard<std::mutex> lk(g_taskMutex);
-                g_batchTasks.push_front(task);
-            }
-            continue;
-        }
+        if (RetryInterruptedTask(task)) continue;
         if (result->wave) {
             if(task.index) {
                 if(!task.doKey) result->wave->harmonicKey=indexedKey;
@@ -1135,22 +460,15 @@ void WorkerMain() {
                 } else SaveCache(task, *result->wave);
             }
         }
-        if (!TaskCurrent(task)) {
-            if (task.batch && task.generation == g_batchGeneration.load() &&
-                g_batchPreempt.load()) {
-                std::lock_guard<std::mutex> lk(g_taskMutex);
-                g_batchTasks.push_front(task);
-            }
-            continue;
-        }
-        if (task.index) {
-            ++g_indexCompleted;
-            if(g_indexCompleted.load() >= g_indexTotal.load()) g_indexRunning=false;
-        } else if (task.batch) {
-            ++g_batchCompleted;
-        } else {
+        {
             std::lock_guard<std::mutex> lk(g_taskMutex);
-            if (task.playing) g_completedPlaying = std::move(result);
+            if (RetryInterruptedTaskLocked(task)) continue;
+            if (task.index) {
+                ++g_indexCompleted;
+                if(g_indexCompleted.load() >= g_indexTotal.load()) g_indexRunning=false;
+            } else if (task.batch) {
+                ++g_batchCompleted;
+            } else if (task.playing) g_completedPlaying = std::move(result);
             else g_completed = std::move(result);
         }
         if (HWND target = g_noticeHwnd.load()) PostMessageW(target, WM_WAVE_RESULT, 0, 0);
@@ -1285,7 +603,6 @@ void RequestLoad() {
     } else g_wave.reset();
     g_progress = 0;
     g_isLoading = true;
-    g_batchPreempt.store(true);
     // Actually Playing is already decoding this exact file: reuse its
     // completed waveform instead of queueing a second full decode.
     if(g_playingLoading && _wcsicmp(g_playingPath.c_str(),g_selectedPath.c_str())==0) {
@@ -1297,6 +614,7 @@ void RequestLoad() {
     {
         std::lock_guard<std::mutex> lk(g_taskMutex);
         g_pendingTask = std::make_unique<Task>(std::move(task));
+        g_backgroundPreempt.store(true);
     }
     g_taskWake.notify_one();
     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -1421,10 +739,10 @@ void RequestPlayingLoad() {
     if (g_isLoading && _wcsicmp(path.c_str(), g_selectedPath.c_str()) == 0)
         return;
     g_playingLoading = true;
-    g_batchPreempt.store(true);
     {
         std::lock_guard<std::mutex> lk(g_taskMutex);
         g_pendingPlayingTask = std::make_unique<Task>(std::move(task));
+        g_backgroundPreempt.store(true);
     }
     g_taskWake.notify_one();
     InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
@@ -2259,13 +1577,13 @@ void SaveAnalysisPreferences() {
 #include "wave_library.inc"
 
 void CancelBatch() {
-    ++g_batchGeneration;
     {
         std::lock_guard<std::mutex> lk(g_taskMutex);
+        ++g_batchGeneration;
         g_batchTasks.clear();
+        g_batchTotal = 0;
+        g_batchCompleted = 0;
     }
-    g_batchTotal = 0;
-    g_batchCompleted = 0;
     UpdatePropertiesProgress();
 }
 
@@ -2300,9 +1618,9 @@ void StartBatch() {
         std::lock_guard<std::mutex> lk(g_taskMutex);
         g_batchTasks.clear();
         for (const auto& task : pending) g_batchTasks.push_back(task);
+        g_batchCompleted = 0;
+        g_batchTotal = static_cast<int>(pending.size());
     }
-    g_batchCompleted = 0;
-    g_batchTotal = static_cast<int>(pending.size());
     g_taskWake.notify_one();
     UpdatePropertiesProgress();
 }
@@ -2346,12 +1664,12 @@ void WlIndexStatus() {
     SetWindowTextW(g_indexProgressLabel,line.c_str());
 }
 void WlIndexCancel() {
-    ++g_indexGeneration;
     {
         std::lock_guard<std::mutex> lock(g_taskMutex);
+        ++g_indexGeneration;
         g_indexTasks.clear();
+        g_indexRunning=false;
     }
-    g_indexRunning=false;
     WlIndexStatus();
 }
 void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pending,
@@ -2445,10 +1763,10 @@ void WlIndexStart() {
         std::lock_guard<std::mutex> lock(g_taskMutex);
         g_indexTasks.clear();
         for(auto& task:pending) g_indexTasks.push_back(std::move(task));
+        g_indexCompleted=0;
+        g_indexTotal=static_cast<int>(pending.size());
+        g_indexRunning=!pending.empty();
     }
-    g_indexCompleted=0;
-    g_indexTotal=static_cast<int>(pending.size());
-    g_indexRunning=!pending.empty();
     WlIndexStatus();
     if(!pending.empty()) g_taskWake.notify_one();
 }
