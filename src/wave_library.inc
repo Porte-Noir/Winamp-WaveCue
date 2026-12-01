@@ -239,8 +239,8 @@ bool WlChooseFolder(HWND owner,std::vector<std::wstring>& folders) {
             dialogAvailable=true;
             DWORD options=0;
             if(SUCCEEDED(dialog->GetOptions(&options)))
-                dialog->SetOptions(options|FOS_PICKFOLDERS|FOS_ALLOWMULTISELECT|
-                                   FOS_FORCEFILESYSTEM);
+                dialog->SetOptions((options|FOS_PICKFOLDERS|FOS_ALLOWMULTISELECT)
+                                   & ~FOS_FORCEFILESYSTEM);
             dialog->SetTitle(L"Add music folders (Ctrl/Shift for multiple)");
             const std::wstring initial=!wlPickerLastFolder.empty()
                 ? wlPickerLastFolder
