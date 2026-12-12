@@ -123,6 +123,9 @@ std::wstring g_playingPath;
 int64_t g_playheadMs = -1;
 Cues g_cues;
 Cues g_playbackCues;
+// One-track lookahead, owned by the UI thread; never caches audio.
+std::wstring g_prefetchedCuePath;
+Cues g_prefetchedCues;
 bool g_skipSent = false;
 bool g_masterAuto = true; // Global safety override, independent of track cues.
 bool g_streamDelayEnabled = false;
@@ -269,9 +272,16 @@ void UpdateDelayedPlayhead() {
     }
 }
 
+void InvalidatePrefetchedCues(const std::wstring& path) {
+    if (!g_prefetchedCuePath.empty() &&
+        _wcsicmp(g_prefetchedCuePath.c_str(), path.c_str()) == 0)
+        g_prefetchedCuePath.clear();
+}
+
 void CommitCues() {
     wavecue::tidy(g_cues);
     SaveCues(g_selectedPath, g_cues);
+    InvalidatePrefetchedCues(g_selectedPath);
     if (g_selectedPath == g_playingPath) g_playbackCues = g_cues;
 }
 
@@ -748,8 +758,43 @@ void RequestPlayingLoad() {
     InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
 }
 
+// Prepare the likely next track during normal playback. If shuffle, manual
+// selection or playlist edits choose another track, use the normal disk lookup.
+void PrefetchNextCues() {
+    if (!g_masterAuto || !g_winamp || !IsWindow(g_winamp) ||
+        g_playingIndex < 0 || g_playheadMs < 0) {
+        g_prefetchedCuePath.clear();
+        return;
+    }
+    const int count = static_cast<int>(
+        SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTLENGTH));
+    const int next = g_playingIndex + 1;
+    if (next >= count) {
+        g_prefetchedCuePath.clear();
+        return;
+    }
+    const std::wstring path = PlaylistPath(next);
+    if (path.empty()) {
+        g_prefetchedCuePath.clear();
+        return;
+    }
+    if (_wcsicmp(path.c_str(), g_prefetchedCuePath.c_str()) != 0) {
+        g_prefetchedCues = LoadCues(path);
+        g_prefetchedCuePath = path;
+    }
+}
+
 void PollWinamp() {
     if (!g_winamp || !IsWindow(g_winamp)) return;
+    // A synchronous Winamp seek may itself send a playback notification.
+    // Prevent nested polling while the current track state is being updated.
+    static bool polling = false;
+    if (polling) return;
+    struct PollGuard {
+        bool& flag;
+        explicit PollGuard(bool& value) : flag(value) { flag = true; }
+        ~PollGuard() { flag = false; }
+    } guard(polling);
     const int playing = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTPOS));
     const std::wstring playPath = playing >= 0 ? PlaylistPath(playing) : L"";
     const int state = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_ISPLAYING));
@@ -762,37 +807,12 @@ void PollWinamp() {
     g_playingIndex = playing; // Always keep the current index for Seek.
     if (fileChanged) {
         g_playingPath = playPath;
-        g_playbackCues = LoadCues(playPath);
-        ResetPlayingWave();
-        g_playingMetaKey=-2; g_playingMetaBpm=-2;
-        // Reuse cache first, then optionally decode the playing track when
-        // Auto Load is enabled. Playback and IN/OUT are unaffected.
-        if (!playPath.empty()) {
-            if (_wcsicmp(playPath.c_str(), g_selectedPath.c_str()) == 0 && g_wave) {
-                g_playingWave = g_wave;
-                g_playingMetaKey=g_wave->harmonicKey;
-                g_playingMetaBpm=g_wave->bpm;
-            } else {
-                FileStamp stamp{};
-                if (ReadFileStamp(playPath, stamp)) {
-                    Task cacheTask{playPath, stamp, g_playGeneration.load(), true};
-                    ReadTrackMetadata(cacheTask,g_playingMetaKey,g_playingMetaBpm);
-                    g_playingWave = LoadCache(cacheTask);
-                }
-            }
-        }
-        if (g_hwnd) {
-            RefreshButtonLayout();
-            InvalidateRect(g_hwnd, nullptr, FALSE);
-        }
-        if (g_autoAnalyzeSelection && !playPath.empty()) {
-            FileStamp stamp{};
-            if (ReadFileStamp(playPath, stamp)) {
-                Task probe{playPath, stamp};
-                ApplyAnalysisChoices(probe);
-                if (!g_playingWave || !AnalysisComplete(*g_playingWave, probe))
-                    RequestPlayingLoad();
-            }
+        if (!g_prefetchedCuePath.empty() &&
+            _wcsicmp(g_prefetchedCuePath.c_str(), playPath.c_str()) == 0) {
+            g_playbackCues = std::move(g_prefetchedCues);
+            g_prefetchedCuePath.clear();
+        } else {
+            g_playbackCues = LoadCues(playPath);
         }
         g_skipSent = false;
         // The first notification may arrive before the decoder is ready or while
@@ -829,6 +849,41 @@ void PollWinamp() {
             g_playbackCues.start_ms > 0) {
             SendMessageW(g_winamp, WM_WA_IPC,
                          static_cast<WPARAM>(g_playbackCues.start_ms), IPC_JUMPTOTIME);
+        }
+    }
+    // Playback control comes first; waveform and metadata I/O must not
+    // delay automatic IN or an explicit SWITCH seek.
+    if (fileChanged) {
+        ResetPlayingWave();
+        g_playingMetaKey=-2; g_playingMetaBpm=-2;
+        // Reuse cache first, then optionally decode the playing track when
+        // Auto Load is enabled. Playback and IN/OUT are unaffected.
+        if (!playPath.empty()) {
+            if (_wcsicmp(playPath.c_str(), g_selectedPath.c_str()) == 0 && g_wave) {
+                g_playingWave = g_wave;
+                g_playingMetaKey=g_wave->harmonicKey;
+                g_playingMetaBpm=g_wave->bpm;
+            } else {
+                FileStamp stamp{};
+                if (ReadFileStamp(playPath, stamp)) {
+                    Task cacheTask{playPath, stamp, g_playGeneration.load(), true};
+                    ReadTrackMetadata(cacheTask,g_playingMetaKey,g_playingMetaBpm);
+                    g_playingWave = LoadCache(cacheTask);
+                }
+            }
+        }
+        if (g_hwnd) {
+            RefreshButtonLayout();
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+        }
+        if (g_autoAnalyzeSelection && !playPath.empty()) {
+            FileStamp stamp{};
+            if (ReadFileStamp(playPath, stamp)) {
+                Task probe{playPath, stamp};
+                ApplyAnalysisChoices(probe);
+                if (!g_playingWave || !AnalysisComplete(*g_playingWave, probe))
+                    RequestPlayingLoad();
+            }
         }
     }
     g_wasStopped = (state == 0);
@@ -1388,6 +1443,7 @@ void ActivateButton(int id) {
         if (!g_playingPath.empty() && g_playingIndex >= 0) {
             g_playbackCues.auto_apply = !g_playbackCues.auto_apply;
             SaveCues(g_playingPath, g_playbackCues);
+            InvalidatePrefetchedCues(g_playingPath);
             // Selected-track editor and playing panel must show the same
             // persisted setting when they refer to the same audio file.
             if (_wcsicmp(g_selectedPath.c_str(), g_playingPath.c_str()) == 0)
@@ -2116,8 +2172,9 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         if (wparam == TIMER_POLL) {
             const std::wstring selectedBefore = g_selectedPath;
             const auto oldPlayhead = g_playheadMs;
-            SelectPlaylistItem();
             PollWinamp();
+            SelectPlaylistItem();
+            PrefetchNextCues();
             if (selectedBefore == g_selectedPath &&
                 (oldPlayhead != g_playheadMs || g_isLoading))
                 InvalidateRect(hwnd, &g_plot, FALSE);
@@ -2300,8 +2357,9 @@ static int PluginInit() {
     // Hook the official 5.x playback-status notification on the same UI thread.
     // This removes up to 170 ms of polling latency at the beginning of a song.
     g_winampSubclassInstalled = SetWindowSubclass(g_winamp, WinampEventProc, 1, 0) != FALSE;
-    SelectPlaylistItem();
     PollWinamp();
+    SelectPlaylistItem();
+    PrefetchNextCues();
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);
     return 0;
