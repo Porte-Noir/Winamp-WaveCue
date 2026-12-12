@@ -496,9 +496,10 @@ std::wstring PlaylistPath(int index) {
 }
 
 
-// Experimental DirectSound input gate. SDK Out_Module v0x10 layout through
-// Flush (the classic 32-bit output ABI). No executable code or files patched.
-// Reference: https://1978.website.snafu.de/software/out_yasapi-nt/doc/wasdk/out.h.html
+// Experimental DirectSound input gate. SDK Out_Module v0x10 and v0x11
+// share the same 32-bit layout; v0x11 only changes description encoding.
+// Reference: https://github.com/alexfreud/winamp/blob/community/Src/Winamp/OUT.H
+// No executable code or files patched.
 struct CueOutputModule {
     int version;
     char* description;
@@ -663,21 +664,40 @@ bool InstallCueOutputGate() {
     if (!getter) return CueGateRejected(L"NO EXPORT");
     auto* out = getter();
     if (!out) return CueGateRejected(L"NULL MODULE", true);
-    if (out->version != 0x10 || out->id != 38)
-        return CueGateRejected(L"ABI v" + std::to_wstring(out->version) +
-                               L" id " + std::to_wstring(out->id));
-    if (!out->open || !out->close || !out->write || !out->flush)
-        return CueGateRejected(L"CALLBACK MISSING");
     MEMORY_BASIC_INFORMATION mem{};
     if (!VirtualQuery(out, &mem, sizeof(mem)) || mem.State != MEM_COMMIT ||
         (mem.Protect != PAGE_READWRITE && mem.Protect != PAGE_EXECUTE_READWRITE) ||
         reinterpret_cast<uintptr_t>(out) + sizeof(*out) >
             reinterpret_cast<uintptr_t>(mem.BaseAddress) + mem.RegionSize)
         return CueGateRejected(L"MEMORY " + std::to_wstring(mem.Protect));
+    if (out->version != 0x10 && out->version != 0x11)
+        return CueGateRejected(L"ABI v" + std::to_wstring(out->version) +
+                               L" id " + std::to_wstring(out->id));
+    // The SDK explicitly deprecates historic numeric module IDs. Validate
+    // provenance instead: out_ds may delegate its module to in_wm.dll.
+    HMODULE owner = reinterpret_cast<HMODULE>(mem.AllocationBase);
+    HMODULE wm = GetModuleHandleW(L"in_wm.dll");
+    if (owner != ds && (!wm || owner != wm))
+        return CueGateRejected(L"MODULE OWNER");
+    if (out->mainWindow != g_winamp || out->dllInstance != ds)
+        return CueGateRejected(L"WAITING FOR MODULE INIT", true);
+    auto validCallback = [ds, wm](auto fn) {
+        MEMORY_BASIC_INFORMATION code{};
+        if (!fn || !VirtualQuery(reinterpret_cast<LPCVOID>(fn), &code, sizeof(code)) ||
+            code.State != MEM_COMMIT) return false;
+        const DWORD protect = code.Protect;
+        return (code.AllocationBase == ds || (wm && code.AllocationBase == wm)) &&
+               (protect == PAGE_EXECUTE || protect == PAGE_EXECUTE_READ ||
+                protect == PAGE_EXECUTE_READWRITE || protect == PAGE_EXECUTE_WRITECOPY);
+    };
+    if (!validCallback(out->open) || !validCallback(out->close) ||
+        !validCallback(out->write) || !validCallback(out->flush))
+        return CueGateRejected(L"CALLBACK OWNER");
     // Keep callbacks resident even if Winamp tries to unload a plugin while
     // a decoder has a callback in flight. Restart Winamp to remove this build.
     HMODULE held = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"out_ds.dll", &held) ||
+        (wm && !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"in_wm.dll", &held)) ||
         !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
             reinterpret_cast<LPCWSTR>(&g_plugin), &held))
         return CueGateRejected(L"PIN FAILED " + std::to_wstring(GetLastError()));
