@@ -18,7 +18,9 @@
 #include <condition_variable>
 #include <deque>
 #include <cstdint>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <cwchar>
 #include <cwctype>
@@ -63,6 +65,7 @@
 #define TIMER_POLL 11
 #define IPC_CB_MISC 603
 #define IPC_CB_MISC_STATUS 2
+#define IPC_GETOUTPUTPLUGIN 625
 
 struct winampGeneralPurposePlugin {
     int version;
@@ -490,6 +493,199 @@ std::wstring PlaylistPath(int index) {
     MultiByteToWideChar(CP_ACP, 0, s, -1, &wide[0], n);
     wide.pop_back();
     return wide;
+}
+
+
+// Experimental DirectSound input gate. SDK Out_Module v0x10 layout through
+// Flush (the classic 32-bit output ABI). No executable code or files patched.
+// Reference: https://1978.website.snafu.de/software/out_yasapi-nt/doc/wasdk/out.h.html
+struct CueOutputModule {
+    int version;
+    char* description;
+    intptr_t id;
+    HWND mainWindow;
+    HINSTANCE dllInstance;
+    void (__cdecl *config)(HWND);
+    void (__cdecl *about)(HWND);
+    void (__cdecl *init)();
+    void (__cdecl *quit)();
+    int (__cdecl *open)(int,int,int,int,int);
+    void (__cdecl *close)();
+    int (__cdecl *write)(char*,int);
+    int (__cdecl *canWrite)();
+    int (__cdecl *isPlaying)();
+    int (__cdecl *pause)(int);
+    void (__cdecl *setVolume)(int);
+    void (__cdecl *setPan)(int);
+    void (__cdecl *flush)(int);
+};
+static_assert(sizeof(void*) == 4 && offsetof(CueOutputModule, open) == 36 &&
+              offsetof(CueOutputModule, flush) == 68, "Unexpected Winamp output ABI");
+
+CueOutputModule* g_cueOut = nullptr;
+decltype(CueOutputModule::open) g_originalOpen = nullptr;
+decltype(CueOutputModule::close) g_originalClose = nullptr;
+decltype(CueOutputModule::write) g_originalWrite = nullptr;
+decltype(CueOutputModule::flush) g_originalFlush = nullptr;
+DWORD g_cueUiThread = 0;
+std::atomic<bool> g_cueHookLive{false};
+std::atomic<bool> g_cueHookAuto{false};
+std::atomic<unsigned> g_gateOpens{0}, g_gateArmed{0}, g_gateWorker{0},
+                      g_gateMutedBytes{0}, g_gateFlushes{0};
+// Upper 32 bits: generation; lower 31 bits: remaining byte budget;
+// bit 31: unsigned 8-bit PCM. CAS prevents stale writes consuming a new gate.
+std::atomic<uint64_t> g_gateState{0};
+constexpr uint32_t kGateUnsigned = 0x80000000u;
+constexpr uint32_t kGateBudget = 0x7fffffffu;
+
+void SetCueGate(uint32_t budget = 0, bool unsignedPcm = false) {
+    uint64_t old = g_gateState.load();
+    uint64_t next;
+    do {
+        next = ((old + (uint64_t(1) << 32)) & 0xffffffff00000000ULL) |
+               budget | (unsignedPcm && budget ? kGateUnsigned : 0u);
+    } while (!g_gateState.compare_exchange_weak(old, next));
+}
+
+int __cdecl CueOutputOpen(int rate, int channels, int bits, int buffer, int prebuffer) {
+    ++g_gateOpens;
+    SetCueGate();
+    uint32_t budget = 0;
+    // Never send synchronous IPC from a decoder thread: Winamp may be
+    // waiting for it. Unsupported threading/format is deliberately fail-open.
+    if (g_cueHookLive.load() && g_cueHookAuto.load()) {
+        if (GetCurrentThreadId() != g_cueUiThread) {
+            ++g_gateWorker;
+        } else if (rate > 0 && rate <= 384000 && channels > 0 && channels <= 8 &&
+                   (bits == 8 || bits == 16 || bits == 24 || bits == 32)) {
+            const int index = static_cast<int>(
+                SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTPOS));
+            const auto path = PlaylistPath(index);
+            const bool switching = g_switchPendingMs >= 0 &&
+                _wcsicmp(path.c_str(), g_switchPendingPath.c_str()) == 0;
+            if (!path.empty() && !switching) {
+                const Cues cues = LoadCues(path);
+                if (cues.auto_apply && cues.start_ms > 0)
+                    budget = static_cast<uint32_t>(rate * channels * (bits / 8));
+            }
+        }
+    }
+    const int result = g_originalOpen(rate, channels, bits, buffer, prebuffer);
+    if (result >= 0 && budget && g_cueHookLive.load() && g_cueHookAuto.load()) {
+        SetCueGate(budget, bits == 8);
+        ++g_gateArmed;
+    }
+    return result;
+}
+
+int __cdecl CueOutputWrite(char* data, int len) {
+    if (!g_cueHookLive.load() || !g_cueHookAuto.load() ||
+        !data || len <= 0 || len > 8192)
+        return g_originalWrite(data, len);
+    uint64_t old = g_gateState.load();
+    const uint32_t remaining = static_cast<uint32_t>(old) & kGateBudget;
+    if (!remaining) return g_originalWrite(data, len);
+    const auto muted = std::min(remaining, static_cast<uint32_t>(len));
+    // Output SDK accepts <=8192 bytes synchronously. Keep decoder buffers,
+    // DSP/visualization data and byte count untouched.
+    char copy[8192];
+    std::memcpy(copy, data, static_cast<size_t>(len));
+    std::memset(copy, (old & kGateUnsigned) ? 0x80 : 0, muted);
+    const int result = g_originalWrite(copy, len);
+    if (result == 0) {
+        g_gateMutedBytes.fetch_add(muted);
+        g_gateState.compare_exchange_strong(old, old - muted);
+    }
+    return result;
+}
+
+void __cdecl CueOutputFlush(int ms) {
+    if ((static_cast<uint32_t>(g_gateState.load()) & kGateBudget) != 0)
+        ++g_gateFlushes;
+    // A seek creates a new output position. Preserve the actual cue audio.
+    g_originalFlush(ms);
+    SetCueGate();
+}
+
+void __cdecl CueOutputClose() {
+    SetCueGate();
+    g_originalClose();
+}
+
+template<class F>
+bool SwapOutputCallback(F& slot, F expected, F replacement) {
+    return InterlockedCompareExchangePointer(
+        reinterpret_cast<PVOID volatile*>(&slot), reinterpret_cast<PVOID>(replacement),
+        reinterpret_cast<PVOID>(expected)) == reinterpret_cast<PVOID>(expected);
+}
+
+void RemoveCueOutputGate() {
+    g_cueHookLive.store(false);
+    SetCueGate();
+    if (!g_cueOut) return;
+    SwapOutputCallback(g_cueOut->open, &CueOutputOpen, g_originalOpen);
+    SwapOutputCallback(g_cueOut->write, &CueOutputWrite, g_originalWrite);
+    SwapOutputCallback(g_cueOut->flush, &CueOutputFlush, g_originalFlush);
+    SwapOutputCallback(g_cueOut->close, &CueOutputClose, g_originalClose);
+    g_cueOut = nullptr;
+}
+
+bool InstallCueOutputGate() {
+    const auto selected = reinterpret_cast<const char*>(
+        SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETOUTPUTPLUGIN));
+    if (!selected || reinterpret_cast<uintptr_t>(selected) <= 1 ||
+        _stricmp(selected, "out_ds.dll") != 0) return false;
+    HMODULE ds = GetModuleHandleW(L"out_ds.dll");
+    if (!ds) return false;
+    using Getter = CueOutputModule* (__cdecl*)();
+    auto getter = reinterpret_cast<Getter>(GetProcAddress(ds, "winampGetOutModule"));
+    if (!getter) return false;
+    auto* out = getter();
+    if (!out || out->version != 0x10 || out->id != 38 ||
+        !out->open || !out->close || !out->write || !out->flush) return false;
+    MEMORY_BASIC_INFORMATION mem{};
+    if (!VirtualQuery(out, &mem, sizeof(mem)) || mem.State != MEM_COMMIT ||
+        (mem.Protect != PAGE_READWRITE && mem.Protect != PAGE_EXECUTE_READWRITE) ||
+        reinterpret_cast<uintptr_t>(out) + sizeof(*out) >
+            reinterpret_cast<uintptr_t>(mem.BaseAddress) + mem.RegionSize) return false;
+    // Keep callbacks resident even if Winamp tries to unload a plugin while
+    // a decoder has a callback in flight. Restart Winamp to remove this build.
+    HMODULE held = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"out_ds.dll", &held) ||
+        !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(&g_plugin), &held)) return false;
+    g_cueUiThread = GetCurrentThreadId();
+    g_originalOpen = out->open;
+    g_originalClose = out->close;
+    g_originalWrite = out->write;
+    g_originalFlush = out->flush;
+    g_cueOut = out;
+    if (!SwapOutputCallback(out->open, g_originalOpen, &CueOutputOpen) ||
+        !SwapOutputCallback(out->close, g_originalClose, &CueOutputClose) ||
+        !SwapOutputCallback(out->write, g_originalWrite, &CueOutputWrite) ||
+        !SwapOutputCallback(out->flush, g_originalFlush, &CueOutputFlush)) {
+        RemoveCueOutputGate();
+        return false;
+    }
+    g_cueHookAuto.store(g_masterAuto);
+    g_cueHookLive.store(true);
+    return true;
+}
+
+void UpdateCueGateCaption() {
+    if (!g_hwnd) return;
+    std::wstring title = L"WaveCue - Cue Silence ";
+    title += g_cueHookLive.load() ? L"[HOOK]" : L"[UNAVAILABLE]";
+    title += L" | Open " + std::to_wstring(g_gateOpens.load()) +
+             L" | Armed " + std::to_wstring(g_gateArmed.load()) +
+             L" | Muted " + std::to_wstring(g_gateMutedBytes.load()) +
+             L" | Flush " + std::to_wstring(g_gateFlushes.load()) +
+             L" | Worker " + std::to_wstring(g_gateWorker.load());
+    static std::wstring previous;
+    if (title != previous) {
+        SetWindowTextW(g_hwnd, title.c_str());
+        previous = std::move(title);
+    }
 }
 
 void CancelAnalysis() {
@@ -1351,6 +1547,8 @@ void ActivateButton(int id) {
         break;
     case BUTTON_MASTER_AUTO:
         g_masterAuto = !g_masterAuto;
+        g_cueHookAuto.store(g_masterAuto);
+        if (!g_masterAuto) SetCueGate();
         SaveMasterAuto();
         // Toggling the master switch in mid-song must never rewind or
         // immediately skip because the playhead passed OUT while disabled.
@@ -2118,6 +2316,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             const auto oldPlayhead = g_playheadMs;
             SelectPlaylistItem();
             PollWinamp();
+            UpdateCueGateCaption();
             if (selectedBefore == g_selectedPath &&
                 (oldPlayhead != g_playheadMs || g_isLoading))
                 InvalidateRect(hwnd, &g_plot, FALSE);
@@ -2300,8 +2499,10 @@ static int PluginInit() {
     // Hook the official 5.x playback-status notification on the same UI thread.
     // This removes up to 170 ms of polling latency at the beginning of a song.
     g_winampSubclassInstalled = SetWindowSubclass(g_winamp, WinampEventProc, 1, 0) != FALSE;
+    InstallCueOutputGate();
     SelectPlaylistItem();
     PollWinamp();
+    UpdateCueGateCaption();
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);
     return 0;
@@ -2314,6 +2515,7 @@ static void PluginConfig() {
 }
 
 static void PluginQuit() {
+    RemoveCueOutputGate();
     if (g_winampSubclassInstalled && g_winamp && IsWindow(g_winamp)) {
         RemoveWindowSubclass(g_winamp, WinampEventProc, 1);
         g_winampSubclassInstalled = false;
