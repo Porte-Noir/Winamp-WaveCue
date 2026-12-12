@@ -630,30 +630,57 @@ void RemoveCueOutputGate() {
     g_cueOut = nullptr;
 }
 
+// UI-thread diagnostics. Retry only for pending output selection/loading.
+std::wstring g_cueGateReason = L"STARTUP";
+bool g_cueGateRetry = true;
+ULONGLONG g_cueGateNextTry = 0;
+
+bool CueGateRejected(const std::wstring& reason, bool retry = false) {
+    g_cueGateReason = reason;
+    g_cueGateRetry = retry;
+    return false;
+}
+
 bool InstallCueOutputGate() {
+    if (g_cueHookLive.load()) return true;
     const auto selected = reinterpret_cast<const char*>(
         SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETOUTPUTPLUGIN));
-    if (!selected || reinterpret_cast<uintptr_t>(selected) <= 1 ||
-        _stricmp(selected, "out_ds.dll") != 0) return false;
+    if (!selected || reinterpret_cast<uintptr_t>(selected) <= 1 || !*selected)
+        return CueGateRejected(L"NO OUTPUT SELECTED", true);
+    const char* name = selected;
+    for (const char* p = selected; *p; ++p)
+        if (*p == '\\' || *p == '/') name = p + 1;
+    if (_stricmp(name, "out_ds.dll") != 0) {
+        std::wstring actual;
+        for (const char* p = name; *p && actual.size() < 48; ++p)
+            actual += static_cast<wchar_t>(static_cast<unsigned char>(*p));
+        return CueGateRejected(L"OUTPUT " + actual, true);
+    }
     HMODULE ds = GetModuleHandleW(L"out_ds.dll");
-    if (!ds) return false;
+    if (!ds) return CueGateRejected(L"WAITING FOR OUT_DS", true);
     using Getter = CueOutputModule* (__cdecl*)();
     auto getter = reinterpret_cast<Getter>(GetProcAddress(ds, "winampGetOutModule"));
-    if (!getter) return false;
+    if (!getter) return CueGateRejected(L"NO EXPORT");
     auto* out = getter();
-    if (!out || out->version != 0x10 || out->id != 38 ||
-        !out->open || !out->close || !out->write || !out->flush) return false;
+    if (!out) return CueGateRejected(L"NULL MODULE", true);
+    if (out->version != 0x10 || out->id != 38)
+        return CueGateRejected(L"ABI v" + std::to_wstring(out->version) +
+                               L" id " + std::to_wstring(out->id));
+    if (!out->open || !out->close || !out->write || !out->flush)
+        return CueGateRejected(L"CALLBACK MISSING");
     MEMORY_BASIC_INFORMATION mem{};
     if (!VirtualQuery(out, &mem, sizeof(mem)) || mem.State != MEM_COMMIT ||
         (mem.Protect != PAGE_READWRITE && mem.Protect != PAGE_EXECUTE_READWRITE) ||
         reinterpret_cast<uintptr_t>(out) + sizeof(*out) >
-            reinterpret_cast<uintptr_t>(mem.BaseAddress) + mem.RegionSize) return false;
+            reinterpret_cast<uintptr_t>(mem.BaseAddress) + mem.RegionSize)
+        return CueGateRejected(L"MEMORY " + std::to_wstring(mem.Protect));
     // Keep callbacks resident even if Winamp tries to unload a plugin while
     // a decoder has a callback in flight. Restart Winamp to remove this build.
     HMODULE held = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"out_ds.dll", &held) ||
         !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-            reinterpret_cast<LPCWSTR>(&g_plugin), &held)) return false;
+            reinterpret_cast<LPCWSTR>(&g_plugin), &held))
+        return CueGateRejected(L"PIN FAILED " + std::to_wstring(GetLastError()));
     g_cueUiThread = GetCurrentThreadId();
     g_originalOpen = out->open;
     g_originalClose = out->close;
@@ -665,17 +692,24 @@ bool InstallCueOutputGate() {
         !SwapOutputCallback(out->write, g_originalWrite, &CueOutputWrite) ||
         !SwapOutputCallback(out->flush, g_originalFlush, &CueOutputFlush)) {
         RemoveCueOutputGate();
-        return false;
+        return CueGateRejected(L"CALLBACK CHANGED");
     }
     g_cueHookAuto.store(g_masterAuto);
     g_cueHookLive.store(true);
+    g_cueGateRetry = false;
+    g_cueGateReason = L"HOOK";
     return true;
 }
 
 void UpdateCueGateCaption() {
     if (!g_hwnd) return;
+    const ULONGLONG now = GetTickCount64();
+    if (g_cueGateRetry && now >= g_cueGateNextTry) {
+        g_cueGateNextTry = now + 1000;
+        InstallCueOutputGate();
+    }
     std::wstring title = L"WaveCue - Cue Silence ";
-    title += g_cueHookLive.load() ? L"[HOOK]" : L"[UNAVAILABLE]";
+    title += L"[" + g_cueGateReason + L"]";
     title += L" | Open " + std::to_wstring(g_gateOpens.load()) +
              L" | Armed " + std::to_wstring(g_gateArmed.load()) +
              L" | Muted " + std::to_wstring(g_gateMutedBytes.load()) +
@@ -2499,7 +2533,7 @@ static int PluginInit() {
     // Hook the official 5.x playback-status notification on the same UI thread.
     // This removes up to 170 ms of polling latency at the beginning of a song.
     g_winampSubclassInstalled = SetWindowSubclass(g_winamp, WinampEventProc, 1, 0) != FALSE;
-    InstallCueOutputGate();
+    // The general-purpose plugin can initialize before the output module.
     SelectPlaylistItem();
     PollWinamp();
     UpdateCueGateCaption();
