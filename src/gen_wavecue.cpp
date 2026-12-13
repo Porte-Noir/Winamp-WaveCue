@@ -499,7 +499,7 @@ std::wstring PlaylistPath(int index) {
 }
 
 
-// Experimental DirectSound input gate. SDK Out_Module v0x10 and v0x11
+// Early Cue-In: DirectSound output callbacks. SDK Out_Module v0x10 and v0x11
 // share the same 32-bit layout; v0x11 only changes description encoding.
 // Reference: https://github.com/alexfreud/winamp/blob/community/Src/Winamp/OUT.H
 // No executable code or files patched.
@@ -551,7 +551,6 @@ static_assert(offsetof(CueInputModule, play) == 56 &&
               offsetof(CueInputModule, seek) == 84, "Unexpected input ABI");
 struct CueDecoder {
     const wchar_t* dll;
-    const wchar_t* label;
     const wchar_t* ext1;
     const wchar_t* ext2;
     CueInputModule* input = nullptr;
@@ -559,25 +558,21 @@ struct CueDecoder {
     decltype(CueInputModule::seek) seek = nullptr;
 };
 CueDecoder g_cueDecoders[] = {
-    {L"in_flac.dll", L"FLAC", L".flac", nullptr},
-    {L"in_mp3.dll", L"MP3", L".mp3", nullptr},
-    {L"in_vorbis.dll", L"OGG", L".ogg", L".oga"},
-    {L"in_mp4.dll", L"M4A", L".m4a", nullptr},
-    {L"in_wave.dll", L"AIFF", L".aiff", L".aif"}
+    {L"in_flac.dll", L".flac", nullptr},
+    {L"in_mp3.dll", L".mp3", nullptr},
+    {L"in_vorbis.dll", L".ogg", L".oga"},
+    {L"in_mp4.dll", L".m4a", nullptr},
+    {L"in_wave.dll", L".aiff", L".aif"}
 };
 constexpr size_t kCueDecoderCount = sizeof(g_cueDecoders) / sizeof(g_cueDecoders[0]);
 // Pack decoder index + 1 and target milliseconds into one atomic request.
 // The audio thread consumes the whole request at Open, never a stale pair.
 std::atomic<uint64_t> g_earlyRequest{0};
 std::atomic<int> g_earlyExpectedFlush{-1}, g_earlyConfirmed{-1};
-std::atomic<int> g_earlyLastDecoder{-1};
-std::atomic<unsigned> g_earlyPlays{0}, g_earlyRequests{0}, g_earlyConfirms{0};
 std::wstring g_earlyCuePath; // UI thread only
 
 std::atomic<bool> g_cueHookLive{false};
 std::atomic<bool> g_cueHookAuto{false};
-std::atomic<unsigned> g_gateOpens{0}, g_gateArmed{0}, g_gateWorker{0},
-                      g_gateMutedBytes{0}, g_gateFlushes{0};
 // Upper 32 bits: generation; lower 31 bits: remaining byte budget;
 // bit 31: unsigned 8-bit PCM. CAS prevents stale writes consuming a new gate.
 std::atomic<uint64_t> g_gateState{0};
@@ -594,9 +589,7 @@ void SetCueGate(uint32_t budget = 0, bool unsignedPcm = false) {
 }
 
 int __cdecl CueOutputOpen(int rate, int channels, int bits, int buffer, int prebuffer) {
-    ++g_gateOpens;
     SetCueGate();
-    if (GetCurrentThreadId() != g_cueUiThread) ++g_gateWorker;
     const uint64_t request = g_earlyRequest.exchange(0);
     const uint32_t decoder = static_cast<uint32_t>(request >> 32);
     const int target = static_cast<int>(request & 0xffffffffu);
@@ -613,9 +606,6 @@ int __cdecl CueOutputOpen(int rate, int channels, int bits, int buffer, int preb
         const uint32_t budget = static_cast<uint32_t>(rate * channels * (bits / 8) * 5);
         SetCueGate(budget, bits == 8);
         g_earlyExpectedFlush.store(target);
-        ++g_gateArmed;
-        ++g_earlyRequests;
-        g_earlyLastDecoder.store(static_cast<int>(decoder - 1));
         seek(target);
     }
     return result;
@@ -635,23 +625,17 @@ int __cdecl CueOutputWrite(char* data, int len) {
     std::memcpy(copy, data, static_cast<size_t>(len));
     std::memset(copy, (old & kGateUnsigned) ? 0x80 : 0, muted);
     const int result = g_originalWrite(copy, len);
-    if (result == 0) {
-        g_gateMutedBytes.fetch_add(muted);
+    if (result == 0)
         g_gateState.compare_exchange_strong(old, old - muted);
-    }
     return result;
 }
 
 void __cdecl CueOutputFlush(int ms) {
-    if ((static_cast<uint32_t>(g_gateState.load()) & kGateBudget) != 0)
-        ++g_gateFlushes;
     // A seek creates a new output position. Preserve the actual cue audio.
     g_originalFlush(ms);
     const int expected = g_earlyExpectedFlush.exchange(-1);
-    if (expected > 0 && ms == expected) {
+    if (expected > 0 && ms == expected)
         g_earlyConfirmed.store(expected);
-        ++g_earlyConfirms;
-    }
     SetCueGate();
 }
 
@@ -673,7 +657,6 @@ bool SwapOutputCallback(F& slot, F expected, F replacement) {
 template<size_t I>
 int __cdecl CueDecoderPlay(const void* file) {
     auto& decoder = g_cueDecoders[I];
-    ++g_earlyPlays;
     g_earlyRequest.store(0);
     g_earlyExpectedFlush.store(-1);
     g_earlyConfirmed.store(-1);
@@ -729,15 +712,15 @@ template<size_t I>
 bool InstallDecoderCueHook() {
     auto& decoder = g_cueDecoders[I];
     if (decoder.input) return true;
-    HMODULE flac = GetModuleHandleW(decoder.dll);
-    if (!flac) return false;
+    HMODULE module = GetModuleHandleW(decoder.dll);
+    if (!module) return false;
     using Getter = CueInputModule* (__cdecl*)();
-    auto getter = reinterpret_cast<Getter>(GetProcAddress(flac, "winampGetInModule2"));
+    auto getter = reinterpret_cast<Getter>(GetProcAddress(module, "winampGetInModule2"));
     if (!getter) return false;
     auto* in = getter();
     MEMORY_BASIC_INFORMATION mem{};
     if (!in || !VirtualQuery(in, &mem, sizeof(mem)) || mem.State != MEM_COMMIT ||
-        mem.AllocationBase != flac ||
+        mem.AllocationBase != module ||
         (mem.Protect != PAGE_READWRITE && mem.Protect != PAGE_EXECUTE_READWRITE) ||
         reinterpret_cast<uintptr_t>(in) + sizeof(*in) >
             reinterpret_cast<uintptr_t>(mem.BaseAddress) + mem.RegionSize) return false;
@@ -746,12 +729,12 @@ bool InstallDecoderCueHook() {
     if ((low != 0x100 && low != 0x101) ||
         (flags != 0 && flags != 0x0f000000u &&
          flags != 0xf0000000u && flags != 0xff000000u) ||
-        in->mainWindow != g_winamp || in->dllInstance != flac ||
+        in->mainWindow != g_winamp || in->dllInstance != module ||
         !(in->outputFlags & 1)) return false;
-    auto valid = [flac](auto fn) {
+    auto valid = [module](auto fn) {
         MEMORY_BASIC_INFORMATION m{};
         if (!fn || !VirtualQuery(reinterpret_cast<LPCVOID>(fn), &m, sizeof(m)) ||
-            m.State != MEM_COMMIT || m.AllocationBase != flac) return false;
+            m.State != MEM_COMMIT || m.AllocationBase != module) return false;
         return m.Protect == PAGE_EXECUTE || m.Protect == PAGE_EXECUTE_READ ||
                m.Protect == PAGE_EXECUTE_READWRITE || m.Protect == PAGE_EXECUTE_WRITECOPY;
     };
@@ -784,8 +767,6 @@ void RemoveCueOutputGate() {
     RemoveDecoderCueHook<4>();
     g_earlyRequest.store(0);
     g_earlyExpectedFlush.store(-1);
-
-    g_cueHookLive.store(false);
     SetCueGate();
     if (!g_cueOut) return;
     SwapOutputCallback(g_cueOut->open, &CueOutputOpen, g_originalOpen);
@@ -795,13 +776,15 @@ void RemoveCueOutputGate() {
     g_cueOut = nullptr;
 }
 
-// UI-thread diagnostics. Retry only for pending output selection/loading.
-std::wstring g_cueGateReason = L"STARTUP";
+// UI-thread installation state; unsupported output selection is retried
+// in case the user switches back to DirectSound.
+enum class CueGateStatus { Waiting, Unavailable, Hook };
+CueGateStatus g_cueGateStatus = CueGateStatus::Waiting;
 bool g_cueGateRetry = true;
 ULONGLONG g_cueGateNextTry = 0;
 
-bool CueGateRejected(const std::wstring& reason, bool retry = false) {
-    g_cueGateReason = reason;
+bool CueGateRejected(CueGateStatus status = CueGateStatus::Unavailable, bool retry = false) {
+    g_cueGateStatus = status;
     g_cueGateRetry = retry;
     return false;
 }
@@ -811,40 +794,35 @@ bool InstallCueOutputGate() {
     const auto selected = reinterpret_cast<const char*>(
         SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETOUTPUTPLUGIN));
     if (!selected || reinterpret_cast<uintptr_t>(selected) <= 1 || !*selected)
-        return CueGateRejected(L"NO OUTPUT SELECTED", true);
+        return CueGateRejected(CueGateStatus::Waiting, true);
     const char* name = selected;
     for (const char* p = selected; *p; ++p)
         if (*p == '\\' || *p == '/') name = p + 1;
-    if (_stricmp(name, "out_ds.dll") != 0) {
-        std::wstring actual;
-        for (const char* p = name; *p && actual.size() < 48; ++p)
-            actual += static_cast<wchar_t>(static_cast<unsigned char>(*p));
-        return CueGateRejected(L"OUTPUT " + actual, true);
-    }
+    if (_stricmp(name, "out_ds.dll") != 0)
+        return CueGateRejected(CueGateStatus::Unavailable, true);
     HMODULE ds = GetModuleHandleW(L"out_ds.dll");
-    if (!ds) return CueGateRejected(L"WAITING FOR OUT_DS", true);
+    if (!ds) return CueGateRejected(CueGateStatus::Waiting, true);
     using Getter = CueOutputModule* (__cdecl*)();
     auto getter = reinterpret_cast<Getter>(GetProcAddress(ds, "winampGetOutModule"));
-    if (!getter) return CueGateRejected(L"NO EXPORT");
+    if (!getter) return CueGateRejected();
     auto* out = getter();
-    if (!out) return CueGateRejected(L"NULL MODULE", true);
+    if (!out) return CueGateRejected(CueGateStatus::Waiting, true);
     MEMORY_BASIC_INFORMATION mem{};
     if (!VirtualQuery(out, &mem, sizeof(mem)) || mem.State != MEM_COMMIT ||
         (mem.Protect != PAGE_READWRITE && mem.Protect != PAGE_EXECUTE_READWRITE) ||
         reinterpret_cast<uintptr_t>(out) + sizeof(*out) >
             reinterpret_cast<uintptr_t>(mem.BaseAddress) + mem.RegionSize)
-        return CueGateRejected(L"MEMORY " + std::to_wstring(mem.Protect));
+        return CueGateRejected();
     if (out->version != 0x10 && out->version != 0x11)
-        return CueGateRejected(L"ABI v" + std::to_wstring(out->version) +
-                               L" id " + std::to_wstring(out->id));
+        return CueGateRejected();
     // The SDK explicitly deprecates historic numeric module IDs. Validate
     // provenance instead: out_ds may delegate its module to in_wm.dll.
     HMODULE owner = reinterpret_cast<HMODULE>(mem.AllocationBase);
     HMODULE wm = GetModuleHandleW(L"in_wm.dll");
     if (owner != ds && (!wm || owner != wm))
-        return CueGateRejected(L"MODULE OWNER");
+        return CueGateRejected();
     if (out->mainWindow != g_winamp || out->dllInstance != ds)
-        return CueGateRejected(L"WAITING FOR MODULE INIT", true);
+        return CueGateRejected(CueGateStatus::Waiting, true);
     auto validCallback = [ds, wm](auto fn) {
         MEMORY_BASIC_INFORMATION code{};
         if (!fn || !VirtualQuery(reinterpret_cast<LPCVOID>(fn), &code, sizeof(code)) ||
@@ -856,7 +834,7 @@ bool InstallCueOutputGate() {
     };
     if (!validCallback(out->open) || !validCallback(out->close) ||
         !validCallback(out->write) || !validCallback(out->flush))
-        return CueGateRejected(L"CALLBACK OWNER");
+        return CueGateRejected();
     // Keep callbacks resident even if Winamp tries to unload a plugin while
     // a decoder has a callback in flight. Restart Winamp to remove this build.
     HMODULE held = nullptr;
@@ -864,7 +842,7 @@ bool InstallCueOutputGate() {
         (wm && !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"in_wm.dll", &held)) ||
         !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
             reinterpret_cast<LPCWSTR>(&g_plugin), &held))
-        return CueGateRejected(L"PIN FAILED " + std::to_wstring(GetLastError()));
+        return CueGateRejected();
     g_cueUiThread = GetCurrentThreadId();
     g_originalOpen = out->open;
     g_originalClose = out->close;
@@ -876,12 +854,12 @@ bool InstallCueOutputGate() {
         !SwapOutputCallback(out->write, g_originalWrite, &CueOutputWrite) ||
         !SwapOutputCallback(out->flush, g_originalFlush, &CueOutputFlush)) {
         RemoveCueOutputGate();
-        return CueGateRejected(L"CALLBACK CHANGED");
+        return CueGateRejected();
     }
     g_cueHookAuto.store(g_masterAuto && g_earlyInEnabled);
     g_cueHookLive.store(true);
     g_cueGateRetry = false;
-    g_cueGateReason = L"HOOK";
+    g_cueGateStatus = CueGateStatus::Hook;
     return true;
 }
 
@@ -895,7 +873,7 @@ void UpdateEarlyInDiagnostic() {
             if (decoder.input) { available = true; break; }
         if (available) status = L"HOOK";
         else status = L"WAITING";
-    } else if (g_cueGateRetry) status = L"WAITING";
+    } else if (g_cueGateStatus == CueGateStatus::Waiting) status = L"WAITING";
     std::wstring label = L"Diagnostics: ";
     label += status;
     wchar_t current[80]{};
@@ -2254,27 +2232,27 @@ void ShowPropertiesPage(int page) {
             L"Analyse automatiquement les nouveaux titres locaux.\r\n"
             L"Les fichiers deja en cache s'affichent immediatement.",
             237, 96, 415, 48);
-        AddPrefControl(SS_LEFT, L"STATIC", L"Playlist preloading", 218, 165, 420, 24);
-        AddPrefControl(SS_LEFT, L"STATIC",
-            L"Maximum : 30 titres locaux non analyses par lot.",
-            219, 197, 425, 24);
-        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Batch Load",
-            219, 237, 199, 29, ID_PREF_BATCH);
-        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Cancel",
-            429, 237, 100, 29, ID_PREF_BATCH_CANCEL);
-        g_batchProgressLabel = AddPrefControl(SS_LEFT, L"STATIC",
-            L"", 219, 283, 400, 24);
-        UpdatePropertiesProgress();
         HWND early = AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP, L"BUTTON",
-            L"Early Cue-In (DirectSound)", 219, 313, 425, 25, ID_PREF_EARLY_IN);
+            L"Early Cue-In (DirectSound)", 219, 155, 425, 25, ID_PREF_EARLY_IN);
         SendMessageW(early, BM_SETCHECK, g_earlyInEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
         AddPrefControl(SS_LEFT, L"STATIC",
             L"Applies IN before audio buffering for smoother crossfades.\r\n"
             L"Falls back to standard Auto IN when unavailable.",
-            237, 343, 415, 42);
+            237, 185, 415, 42);
         g_earlyInDiagnosticLabel = AddPrefControl(SS_LEFT, L"STATIC",
-            L"", 237, 392, 415, 24);
+            L"", 237, 234, 415, 24);
         UpdateEarlyInDiagnostic();
+        AddPrefControl(SS_LEFT, L"STATIC", L"Playlist preloading", 218, 268, 420, 24);
+        AddPrefControl(SS_LEFT, L"STATIC",
+            L"Maximum : 30 titres locaux non analyses par lot.",
+            219, 300, 425, 24);
+        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Batch Load",
+            219, 338, 199, 29, ID_PREF_BATCH);
+        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Cancel",
+            429, 338, 100, 29, ID_PREF_BATCH_CANCEL);
+        g_batchProgressLabel = AddPrefControl(SS_LEFT, L"STATIC",
+            L"", 219, 380, 400, 24);
+        UpdatePropertiesProgress();
     } else if (page == 1) {
         AddPrefControl(SS_LEFT, L"STATIC", L"Analysis Preferences",
             218, 20, 420, 24);
