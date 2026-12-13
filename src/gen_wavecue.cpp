@@ -529,9 +529,9 @@ decltype(CueOutputModule::close) g_originalClose = nullptr;
 decltype(CueOutputModule::write) g_originalWrite = nullptr;
 decltype(CueOutputModule::flush) g_originalFlush = nullptr;
 DWORD g_cueUiThread = 0;
-// FLAC pilot: get the actual filename from the decoder's Play callback.
+// Read the actual filename from each native decoder's Play callback.
 // The SDK IN2.H ANSI and Unicode variants share these Win32 offsets.
-struct CueFlacInput {
+struct CueInputModule {
     uint32_t version;
     char* description;
     HWND mainWindow;
@@ -544,14 +544,32 @@ struct CueFlacInput {
     void* beforeSeek[6];
     void (__cdecl *seek)(int);
 };
-static_assert(offsetof(CueFlacInput, play) == 56 &&
-              offsetof(CueFlacInput, seek) == 84, "Unexpected input ABI");
-CueFlacInput* g_flacInput = nullptr;
-decltype(CueFlacInput::play) g_flacPlay = nullptr;
-decltype(CueFlacInput::seek) g_flacSeek = nullptr;
-std::atomic<int> g_flacTarget{-1}, g_flacExpectedFlush{-1}, g_flacConfirmed{-1};
-std::atomic<unsigned> g_flacPlays{0}, g_flacRequests{0}, g_flacConfirms{0};
-std::wstring g_flacCuePath; // UI thread only
+static_assert(offsetof(CueInputModule, play) == 56 &&
+              offsetof(CueInputModule, seek) == 84, "Unexpected input ABI");
+struct CueDecoder {
+    const wchar_t* dll;
+    const wchar_t* label;
+    const wchar_t* ext1;
+    const wchar_t* ext2;
+    CueInputModule* input = nullptr;
+    decltype(CueInputModule::play) play = nullptr;
+    decltype(CueInputModule::seek) seek = nullptr;
+};
+CueDecoder g_cueDecoders[] = {
+    {L"in_flac.dll", L"FLAC", L".flac", nullptr},
+    {L"in_mp3.dll", L"MP3", L".mp3", nullptr},
+    {L"in_vorbis.dll", L"OGG", L".ogg", L".oga"},
+    {L"in_mp4.dll", L"M4A", L".m4a", nullptr},
+    {L"in_wave.dll", L"AIFF", L".aiff", L".aif"}
+};
+constexpr size_t kCueDecoderCount = sizeof(g_cueDecoders) / sizeof(g_cueDecoders[0]);
+// Pack decoder index + 1 and target milliseconds into one atomic request.
+// The audio thread consumes the whole request at Open, never a stale pair.
+std::atomic<uint64_t> g_earlyRequest{0};
+std::atomic<int> g_earlyExpectedFlush{-1}, g_earlyConfirmed{-1};
+std::atomic<int> g_earlyLastDecoder{-1};
+std::atomic<unsigned> g_earlyPlays{0}, g_earlyRequests{0}, g_earlyConfirms{0};
+std::wstring g_earlyCuePath; // UI thread only
 
 std::atomic<bool> g_cueHookLive{false};
 std::atomic<bool> g_cueHookAuto{false};
@@ -576,21 +594,26 @@ int __cdecl CueOutputOpen(int rate, int channels, int bits, int buffer, int preb
     ++g_gateOpens;
     SetCueGate();
     if (GetCurrentThreadId() != g_cueUiThread) ++g_gateWorker;
-    const int target = g_flacTarget.exchange(-1);
+    const uint64_t request = g_earlyRequest.exchange(0);
+    const uint32_t decoder = static_cast<uint32_t>(request >> 32);
+    const int target = static_cast<int>(request & 0xffffffffu);
+    const auto seek = decoder > 0 && decoder <= kCueDecoderCount
+        ? g_cueDecoders[decoder - 1].seek : nullptr;
     const int result = g_originalOpen(rate, channels, bits, buffer, prebuffer);
-    if (result >= 0 && target > 0 && g_flacSeek &&
+    if (result >= 0 && target > 0 && seek &&
         g_cueHookLive.load() && g_cueHookAuto.load() &&
         rate > 0 && rate <= 384000 && channels > 0 && channels <= 8 &&
         (bits == 8 || bits == 16 || bits == 24 || bits == 32)) {
-        // Nullsoft FLAC queues an APC for its decode thread. Request it
-        // before returning from Open, before the first decode-loop write.
-        // Guard against pre-cue writes, capped at 5 seconds of PCM.
+        // Each verified native decoder schedules its own seek (flag, event,
+        // or APC). Request before returning from Open. The bounded PCM
+        // guard also covers codecs that produce a block before seeking.
         const uint32_t budget = static_cast<uint32_t>(rate * channels * (bits / 8) * 5);
         SetCueGate(budget, bits == 8);
-        g_flacExpectedFlush.store(target);
+        g_earlyExpectedFlush.store(target);
         ++g_gateArmed;
-        ++g_flacRequests;
-        g_flacSeek(target);
+        ++g_earlyRequests;
+        g_earlyLastDecoder.store(static_cast<int>(decoder - 1));
+        seek(target);
     }
     return result;
 }
@@ -621,18 +644,18 @@ void __cdecl CueOutputFlush(int ms) {
         ++g_gateFlushes;
     // A seek creates a new output position. Preserve the actual cue audio.
     g_originalFlush(ms);
-    const int expected = g_flacExpectedFlush.exchange(-1);
+    const int expected = g_earlyExpectedFlush.exchange(-1);
     if (expected > 0 && ms == expected) {
-        g_flacConfirmed.store(expected);
-        ++g_flacConfirms;
+        g_earlyConfirmed.store(expected);
+        ++g_earlyConfirms;
     }
     SetCueGate();
 }
 
 void __cdecl CueOutputClose() {
-    g_flacTarget.store(-1);
-    g_flacExpectedFlush.store(-1);
-    g_flacConfirmed.store(-1);
+    g_earlyRequest.store(0);
+    g_earlyExpectedFlush.store(-1);
+    g_earlyConfirmed.store(-1);
     SetCueGate();
     g_originalClose();
 }
@@ -644,16 +667,18 @@ bool SwapOutputCallback(F& slot, F expected, F replacement) {
         reinterpret_cast<PVOID>(expected)) == reinterpret_cast<PVOID>(expected);
 }
 
-int __cdecl CueFlacPlay(const void* file) {
-    ++g_flacPlays;
-    g_flacTarget.store(-1);
-    g_flacExpectedFlush.store(-1);
-    g_flacConfirmed.store(-1);
+template<size_t I>
+int __cdecl CueDecoderPlay(const void* file) {
+    auto& decoder = g_cueDecoders[I];
+    ++g_earlyPlays;
+    g_earlyRequest.store(0);
+    g_earlyExpectedFlush.store(-1);
+    g_earlyConfirmed.store(-1);
     if (GetCurrentThreadId() == g_cueUiThread) {
-        g_flacCuePath.clear();
+        g_earlyCuePath.clear();
         if (file && g_cueHookLive.load() && g_cueHookAuto.load()) {
             std::wstring path;
-            if ((g_flacInput->version & 0x0f000000u) == 0x0f000000u) {
+            if ((decoder.input->version & 0x0f000000u) == 0x0f000000u) {
                 path = static_cast<const wchar_t*>(file);
             } else {
                 const auto* ansi = static_cast<const char*>(file);
@@ -664,37 +689,46 @@ int __cdecl CueFlacPlay(const void* file) {
                     path.pop_back();
                 }
             }
-            const bool flac = path.size() > 5 &&
-                _wcsicmp(path.c_str() + path.size() - 5, L".flac") == 0;
+            auto matches = [&path](const wchar_t* ext) {
+                if (!ext) return false;
+                const size_t n = wcslen(ext);
+                return path.size() > n &&
+                    _wcsicmp(path.c_str() + path.size() - n, ext) == 0;
+            };
+            const bool supported = matches(decoder.ext1) || matches(decoder.ext2) ||
+                (I == 4 && matches(L".aifc"));
             const bool switching = g_switchPendingMs >= 0 &&
                 _wcsicmp(path.c_str(), g_switchPendingPath.c_str()) == 0;
-            if (flac && !switching && path.find(L"://") == std::wstring::npos) {
+            if (supported && !switching && path.find(L"://") == std::wstring::npos) {
                 const DWORD attr = GetFileAttributesW(path.c_str());
                 if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
                     const Cues cues = LoadCues(path);
                     if (cues.auto_apply && cues.start_ms > 0 && cues.start_ms <= 2147483647LL) {
-                        g_flacCuePath = path;
-                        g_flacTarget.store(static_cast<int>(cues.start_ms));
+                        g_earlyCuePath = path;
+                        g_earlyRequest.store((uint64_t(I + 1) << 32) |
+                                             static_cast<uint32_t>(cues.start_ms));
                     }
                 }
             }
         }
     }
-    const int result = g_flacPlay(file);
+    const int result = decoder.play(file);
     if (result != 0) {
-        g_flacTarget.store(-1);
-        g_flacExpectedFlush.store(-1);
-        g_flacConfirmed.store(-1);
+        g_earlyRequest.store(0);
+        g_earlyExpectedFlush.store(-1);
+        g_earlyConfirmed.store(-1);
         SetCueGate();
     }
     return result;
 }
 
-bool InstallFlacCueHook() {
-    if (g_flacInput) return true;
-    HMODULE flac = GetModuleHandleW(L"in_flac.dll");
+template<size_t I>
+bool InstallDecoderCueHook() {
+    auto& decoder = g_cueDecoders[I];
+    if (decoder.input) return true;
+    HMODULE flac = GetModuleHandleW(decoder.dll);
     if (!flac) return false;
-    using Getter = CueFlacInput* (__cdecl*)();
+    using Getter = CueInputModule* (__cdecl*)();
     auto getter = reinterpret_cast<Getter>(GetProcAddress(flac, "winampGetInModule2"));
     if (!getter) return false;
     auto* in = getter();
@@ -720,23 +754,33 @@ bool InstallFlacCueHook() {
     };
     if (!valid(in->play) || !valid(in->seek)) return false;
     HMODULE held = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"in_flac.dll", &held)) return false;
-    g_flacPlay = in->play;
-    g_flacSeek = in->seek;
-    g_flacInput = in;
-    if (!SwapOutputCallback(in->play, g_flacPlay, &CueFlacPlay)) {
-        g_flacInput = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, decoder.dll, &held)) return false;
+    decoder.play = in->play;
+    decoder.seek = in->seek;
+    decoder.input = in;
+    if (!SwapOutputCallback(in->play, decoder.play, &CueDecoderPlay<I>)) {
+        decoder.input = nullptr;
         return false;
     }
     return true;
 }
 
+template<size_t I>
+void RemoveDecoderCueHook() {
+    auto& decoder = g_cueDecoders[I];
+    if (decoder.input)
+        SwapOutputCallback(decoder.input->play, &CueDecoderPlay<I>, decoder.play);
+}
+
 void RemoveCueOutputGate() {
     g_cueHookLive.store(false);
-    if (g_flacInput)
-        SwapOutputCallback(g_flacInput->play, &CueFlacPlay, g_flacPlay);
-    g_flacTarget.store(-1);
-    g_flacExpectedFlush.store(-1);
+    RemoveDecoderCueHook<0>();
+    RemoveDecoderCueHook<1>();
+    RemoveDecoderCueHook<2>();
+    RemoveDecoderCueHook<3>();
+    RemoveDecoderCueHook<4>();
+    g_earlyRequest.store(0);
+    g_earlyExpectedFlush.store(-1);
 
     g_cueHookLive.store(false);
     SetCueGate();
@@ -845,17 +889,29 @@ void UpdateCueGateCaption() {
         g_cueGateNextTry = now + 1000;
         InstallCueOutputGate();
     }
-    if (g_cueHookLive.load() && !g_flacInput) InstallFlacCueHook();
-    std::wstring title = L"WaveCue - Early FLAC IN ";
+    static ULONGLONG nextDecoderTry = 0;
+    if (g_cueHookLive.load() && now >= nextDecoderTry) {
+        nextDecoderTry = now + 1000;
+        InstallDecoderCueHook<0>();
+        InstallDecoderCueHook<1>();
+        InstallDecoderCueHook<2>();
+        InstallDecoderCueHook<3>();
+        InstallDecoderCueHook<4>();
+    }
+    std::wstring title = L"WaveCue - Early IN ";
     title += L"[" + g_cueGateReason + L"]";
     title += L" | Open " + std::to_wstring(g_gateOpens.load()) +
              L" | Armed " + std::to_wstring(g_gateArmed.load()) +
              L" | Muted " + std::to_wstring(g_gateMutedBytes.load()) +
              L" | Flush " + std::to_wstring(g_gateFlushes.load()) +
-             L" | FLAC " + std::wstring(g_flacInput ? L"HOOK" : L"WAIT") +
-             L" " + std::to_wstring(g_flacPlays.load()) +
-             L" | Seek " + std::to_wstring(g_flacRequests.load()) +
-             L" | OK " + std::to_wstring(g_flacConfirms.load());
+             L" | Seek " + std::to_wstring(g_earlyRequests.load()) +
+             L" | OK " + std::to_wstring(g_earlyConfirms.load());
+    const int last = g_earlyLastDecoder.load();
+    if (last >= 0 && static_cast<size_t>(last) < kCueDecoderCount)
+        title += L" | Last " + std::wstring(g_cueDecoders[last].label);
+    title += L" | Hooks:";
+    for (const auto& decoder : g_cueDecoders)
+        if (decoder.input) title += L" " + std::wstring(decoder.label);
     static std::wstring previous;
     if (title != previous) {
         SetWindowTextW(g_hwnd, title.c_str());
@@ -1198,8 +1254,8 @@ void PollWinamp() {
         // current playlist entry merely moved to another position.
         if (g_masterAuto && observedMs <= 2000 && g_playbackCues.auto_apply &&
             g_playbackCues.start_ms > 0) {
-            const bool alreadyConfirmed = g_flacConfirmed.load() == g_playbackCues.start_ms &&
-                _wcsicmp(playPath.c_str(), g_flacCuePath.c_str()) == 0;
+            const bool alreadyConfirmed = g_earlyConfirmed.load() == g_playbackCues.start_ms &&
+                _wcsicmp(playPath.c_str(), g_earlyCuePath.c_str()) == 0;
             if (!alreadyConfirmed)
                 SendMessageW(g_winamp, WM_WA_IPC,
                              static_cast<WPARAM>(g_playbackCues.start_ms), IPC_JUMPTOTIME);
@@ -1727,8 +1783,8 @@ void ActivateButton(int id) {
         g_masterAuto = !g_masterAuto;
         g_cueHookAuto.store(g_masterAuto);
         if (!g_masterAuto) {
-            g_flacTarget.store(-1);
-            g_flacExpectedFlush.store(-1);
+            g_earlyRequest.store(0);
+            g_earlyExpectedFlush.store(-1);
             SetCueGate();
         }
         SaveMasterAuto();
