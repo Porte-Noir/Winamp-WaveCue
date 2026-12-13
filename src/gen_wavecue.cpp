@@ -552,24 +552,15 @@ int __cdecl CueOutputOpen(int rate, int channels, int bits, int buffer, int preb
     ++g_gateOpens;
     SetCueGate();
     uint32_t budget = 0;
-    // Never send synchronous IPC from a decoder thread: Winamp may be
-    // waiting for it. Unsupported threading/format is deliberately fail-open.
-    if (g_cueHookLive.load() && g_cueHookAuto.load()) {
-        if (GetCurrentThreadId() != g_cueUiThread) {
-            ++g_gateWorker;
-        } else if (rate > 0 && rate <= 384000 && channels > 0 && channels <= 8 &&
-                   (bits == 8 || bits == 16 || bits == 24 || bits == 32)) {
-            const int index = static_cast<int>(
-                SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTPOS));
-            const auto path = PlaylistPath(index);
-            const bool switching = g_switchPendingMs >= 0 &&
-                _wcsicmp(path.c_str(), g_switchPendingPath.c_str()) == 0;
-            if (!path.empty() && !switching) {
-                const Cues cues = LoadCues(path);
-                if (cues.auto_apply && cues.start_ms > 0)
-                    budget = static_cast<uint32_t>(rate * channels * (bits / 8));
-            }
-        }
+    // Diagnostic experiment: mute the first 500 ms of every newly opened
+    // audio stream while the global WaveCue Auto switch is enabled.
+    // No Winamp IPC, marker lookup, locks or disk I/O on the decoder thread.
+    if (GetCurrentThreadId() != g_cueUiThread) ++g_gateWorker;
+    if (g_cueHookLive.load() && g_cueHookAuto.load() &&
+        rate > 0 && rate <= 384000 && channels > 0 && channels <= 8 &&
+        (bits == 8 || bits == 16 || bits == 24 || bits == 32)) {
+        const uint32_t frames = static_cast<uint32_t>(rate / 2);
+        budget = frames * static_cast<uint32_t>(channels * (bits / 8));
     }
     const int result = g_originalOpen(rate, channels, bits, buffer, prebuffer);
     if (result >= 0 && budget && g_cueHookLive.load() && g_cueHookAuto.load()) {
@@ -728,7 +719,7 @@ void UpdateCueGateCaption() {
         g_cueGateNextTry = now + 1000;
         InstallCueOutputGate();
     }
-    std::wstring title = L"WaveCue - Cue Silence ";
+    std::wstring title = L"WaveCue - Start Silence 500ms ";
     title += L"[" + g_cueGateReason + L"]";
     title += L" | Open " + std::to_wstring(g_gateOpens.load()) +
              L" | Armed " + std::to_wstring(g_gateArmed.load()) +
