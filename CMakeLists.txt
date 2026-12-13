@@ -36,7 +36,7 @@ target_compile_features(gen_wavecue PRIVATE cxx_std_17)
 target_compile_definitions(gen_wavecue PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX WINVER=0x0601 _WIN32_WINNT=0x0601)
 target_link_libraries(gen_wavecue PRIVATE mfplat mfreadwrite mfuuid ole32 shell32 gdi32 user32 comctl32 keyfinder wavecue_btrack)
 if(MSVC)
-  target_compile_options(gen_wavecue PRIVATE /W4 /EHsc /utf-8)
+  target_compile_options(gen_wavecue PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/EHsc;/utf-8>")
 endif()
 set_target_properties(gen_wavecue PROPERTIES PREFIX "" OUTPUT_NAME "gen_wavecue")
 
