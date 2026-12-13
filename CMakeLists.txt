@@ -30,7 +30,8 @@ target_include_directories(wavecue_btrack PUBLIC
 target_compile_definitions(wavecue_btrack PUBLIC USE_FFTW PRIVATE _USE_MATH_DEFINES)
 target_link_libraries(wavecue_btrack PUBLIC
   ${FFTW3_LIBRARY} ${LIBSAMPLERATE_LIBRARY})
-add_library(gen_wavecue SHARED src/gen_wavecue.cpp)
+enable_language(RC)
+add_library(gen_wavecue SHARED src/gen_wavecue.cpp src/wavecue_version.rc)
 target_compile_features(gen_wavecue PRIVATE cxx_std_17)
 target_compile_definitions(gen_wavecue PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX WINVER=0x0601 _WIN32_WINNT=0x0601)
 target_link_libraries(gen_wavecue PRIVATE mfplat mfreadwrite mfuuid ole32 shell32 gdi32 user32 comctl32 keyfinder wavecue_btrack)
