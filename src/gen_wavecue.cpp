@@ -98,6 +98,7 @@ constexpr int ID_PROPERTIES_CLOSE = 1101;
 constexpr int ID_PREF_GENERAL = 1201, ID_PREF_ANALYSIS = 1202, ID_PREF_ABOUT = 1203, ID_PREF_PLANNER = 1204, ID_PREF_PLANNER_OPEN = 1220, ID_PREF_LIBRARY = 1205, ID_PREF_LIBRARY_OPEN = 1221;
 constexpr int ID_PREF_BATCH = 1211, ID_PREF_BATCH_CANCEL = 1212, ID_PREF_AUTO = 1213;
 constexpr int ID_PREF_SHOW_BPM = 1214, ID_PREF_SHOW_KEY = 1215, ID_PREF_RMS_GAIN = 1216;
+constexpr int ID_PREF_EARLY_IN = 1217;
 constexpr int ID_PREF_INDEX_BROWSE=1231, ID_PREF_INDEX_START=1232, ID_PREF_INDEX_CANCEL=1233;
 constexpr int ID_PREF_INDEX_PATH=1234, ID_PREF_INDEX_MENU=1235,
               ID_PREF_INDEX_CLEAR=1236;
@@ -128,6 +129,8 @@ Cues g_cues;
 Cues g_playbackCues;
 bool g_skipSent = false;
 bool g_masterAuto = true; // Global safety override, independent of track cues.
+bool g_earlyInEnabled = true; // Independent, persistent early decoder cue-in option.
+HWND g_earlyInDiagnosticLabel = nullptr;
 bool g_streamDelayEnabled = false;
 int g_streamDelaySeconds = 10;
 bool g_delayDragging = false;
@@ -875,22 +878,40 @@ bool InstallCueOutputGate() {
         RemoveCueOutputGate();
         return CueGateRejected(L"CALLBACK CHANGED");
     }
-    g_cueHookAuto.store(g_masterAuto);
+    g_cueHookAuto.store(g_masterAuto && g_earlyInEnabled);
     g_cueHookLive.store(true);
     g_cueGateRetry = false;
     g_cueGateReason = L"HOOK";
     return true;
 }
 
-void UpdateCueGateCaption() {
+void UpdateEarlyInDiagnostic() {
+    if (!g_earlyInDiagnosticLabel || !IsWindow(g_earlyInDiagnosticLabel)) return;
+    const wchar_t* status = L"UNAVAILABLE";
+    if (!g_earlyInEnabled) status = L"DISABLED";
+    else if (g_cueHookLive.load()) {
+        bool available = false;
+        for (const auto& decoder : g_cueDecoders)
+            if (decoder.input) { available = true; break; }
+        if (available) status = L"HOOK";
+        else status = L"WAITING";
+    } else if (g_cueGateRetry) status = L"WAITING";
+    std::wstring label = L"Diagnostics: ";
+    label += status;
+    wchar_t current[80]{};
+    GetWindowTextW(g_earlyInDiagnosticLabel, current, 80);
+    if (label != current) SetWindowTextW(g_earlyInDiagnosticLabel, label.c_str());
+}
+
+void UpdateCueGateStatus() {
     if (!g_hwnd) return;
     const ULONGLONG now = GetTickCount64();
-    if (g_cueGateRetry && now >= g_cueGateNextTry) {
+    if (g_earlyInEnabled && g_cueGateRetry && now >= g_cueGateNextTry) {
         g_cueGateNextTry = now + 1000;
         InstallCueOutputGate();
     }
     static ULONGLONG nextDecoderTry = 0;
-    if (g_cueHookLive.load() && now >= nextDecoderTry) {
+    if (g_earlyInEnabled && g_cueHookLive.load() && now >= nextDecoderTry) {
         nextDecoderTry = now + 1000;
         InstallDecoderCueHook<0>();
         InstallDecoderCueHook<1>();
@@ -898,25 +919,7 @@ void UpdateCueGateCaption() {
         InstallDecoderCueHook<3>();
         InstallDecoderCueHook<4>();
     }
-    std::wstring title = L"WaveCue - Early IN ";
-    title += L"[" + g_cueGateReason + L"]";
-    title += L" | Open " + std::to_wstring(g_gateOpens.load()) +
-             L" | Armed " + std::to_wstring(g_gateArmed.load()) +
-             L" | Muted " + std::to_wstring(g_gateMutedBytes.load()) +
-             L" | Flush " + std::to_wstring(g_gateFlushes.load()) +
-             L" | Seek " + std::to_wstring(g_earlyRequests.load()) +
-             L" | OK " + std::to_wstring(g_earlyConfirms.load());
-    const int last = g_earlyLastDecoder.load();
-    if (last >= 0 && static_cast<size_t>(last) < kCueDecoderCount)
-        title += L" | Last " + std::wstring(g_cueDecoders[last].label);
-    title += L" | Hooks:";
-    for (const auto& decoder : g_cueDecoders)
-        if (decoder.input) title += L" " + std::wstring(decoder.label);
-    static std::wstring previous;
-    if (title != previous) {
-        SetWindowTextW(g_hwnd, title.c_str());
-        previous = std::move(title);
-    }
+    UpdateEarlyInDiagnostic();
 }
 
 void CancelAnalysis() {
@@ -1254,7 +1257,8 @@ void PollWinamp() {
         // current playlist entry merely moved to another position.
         if (g_masterAuto && observedMs <= 2000 && g_playbackCues.auto_apply &&
             g_playbackCues.start_ms > 0) {
-            const bool alreadyConfirmed = g_earlyConfirmed.load() == g_playbackCues.start_ms &&
+            const bool alreadyConfirmed = g_earlyInEnabled &&
+                g_earlyConfirmed.load() == g_playbackCues.start_ms &&
                 _wcsicmp(playPath.c_str(), g_earlyCuePath.c_str()) == 0;
             if (!alreadyConfirmed)
                 SendMessageW(g_winamp, WM_WA_IPC,
@@ -1781,7 +1785,7 @@ void ActivateButton(int id) {
         break;
     case BUTTON_MASTER_AUTO:
         g_masterAuto = !g_masterAuto;
-        g_cueHookAuto.store(g_masterAuto);
+        g_cueHookAuto.store(g_masterAuto && g_earlyInEnabled);
         if (!g_masterAuto) {
             g_earlyRequest.store(0);
             g_earlyExpectedFlush.store(-1);
@@ -1983,6 +1987,25 @@ void LoadAutoAnalyzePreference() {
     FILE* f = nullptr;
     if (_wfopen_s(&f, file.c_str(), L"rb") == 0 && f) {
         g_autoAnalyzeSelection = fgetc(f) == '1';
+        fclose(f);
+    }
+}
+
+void LoadEarlyInPreference() {
+    const std::wstring file = g_dataDir + L"\\early_cue_in.txt";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, file.c_str(), L"rb") == 0 && f) {
+        const int value = fgetc(f);
+        if (value == '0' || value == '1') g_earlyInEnabled = value == '1';
+        fclose(f);
+    }
+}
+
+void SaveEarlyInPreference() {
+    const std::wstring file = g_dataDir + L"\\early_cue_in.txt";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, file.c_str(), L"wb") == 0 && f) {
+        fputc(g_earlyInEnabled ? '1' : '0', f);
         fclose(f);
     }
 }
@@ -2216,6 +2239,7 @@ void ShowPropertiesPage(int page) {
     g_batchProgressLabel = nullptr;
     g_indexProgressLabel = nullptr;
     g_analysisMetricsLabel = nullptr;
+    g_earlyInDiagnosticLabel = nullptr;
 
     // Left navigation and recessed content panel follow classic Winamp.
     if (page == 0) {
@@ -2241,6 +2265,16 @@ void ShowPropertiesPage(int page) {
         g_batchProgressLabel = AddPrefControl(SS_LEFT, L"STATIC",
             L"", 219, 283, 400, 24);
         UpdatePropertiesProgress();
+        HWND early = AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP, L"BUTTON",
+            L"Early Cue-In (DirectSound)", 219, 313, 425, 25, ID_PREF_EARLY_IN);
+        SendMessageW(early, BM_SETCHECK, g_earlyInEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
+        AddPrefControl(SS_LEFT, L"STATIC",
+            L"Applies IN before audio buffering for smoother crossfades.\r\n"
+            L"Falls back to standard Auto IN when unavailable.",
+            237, 343, 415, 42);
+        g_earlyInDiagnosticLabel = AddPrefControl(SS_LEFT, L"STATIC",
+            L"", 237, 392, 415, 24);
+        UpdateEarlyInDiagnostic();
     } else if (page == 1) {
         AddPrefControl(SS_LEFT, L"STATIC", L"Analysis Preferences",
             218, 20, 420, 24);
@@ -2360,6 +2394,19 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
             return 0;
         }
+        if (id == ID_PREF_EARLY_IN && HIWORD(wparam) == BN_CLICKED) {
+            g_earlyInEnabled = SendMessageW(reinterpret_cast<HWND>(lparam),
+                BM_GETCHECK, 0, 0) == BST_CHECKED;
+            g_cueHookAuto.store(g_masterAuto && g_earlyInEnabled);
+            if (!g_earlyInEnabled) {
+                g_earlyRequest.store(0);
+                g_earlyExpectedFlush.store(-1);
+                SetCueGate();
+            }
+            SaveEarlyInPreference();
+            UpdateCueGateStatus();
+            return 0;
+        }
         if (id == ID_PREF_AUTO && HIWORD(wparam) == BN_CLICKED) {
             g_autoAnalyzeSelection =
                 SendMessageW(reinterpret_cast<HWND>(lparam), BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -2445,6 +2492,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_DESTROY:
         g_propertyPageControls.clear();
         g_batchProgressLabel = nullptr;
+        g_earlyInDiagnosticLabel = nullptr;
         if (g_propertiesHwnd == hwnd) g_propertiesHwnd = nullptr;
         return 0;
     default:
@@ -2554,7 +2602,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             const auto oldPlayhead = g_playheadMs;
             SelectPlaylistItem();
             PollWinamp();
-            UpdateCueGateCaption();
+            UpdateCueGateStatus();
             if (selectedBefore == g_selectedPath &&
                 (oldPlayhead != g_playheadMs || g_isLoading))
                 InvalidateRect(hwnd, &g_plot, FALSE);
@@ -2693,6 +2741,7 @@ static int PluginInit() {
     LoadMasterAuto();
     LoadStreamDelay();
     LoadAutoAnalyzePreference();
+    LoadEarlyInPreference();
     LoadAnalysisPreferences();
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
@@ -2740,7 +2789,7 @@ static int PluginInit() {
     // The general-purpose plugin can initialize before the output module.
     SelectPlaylistItem();
     PollWinamp();
-    UpdateCueGateCaption();
+    UpdateCueGateStatus();
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);
     return 0;
