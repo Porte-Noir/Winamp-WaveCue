@@ -749,34 +749,56 @@ LRESULT CALLBACK SpListKeyboard(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
     if(msg==WM_NCDESTROY) RemoveWindowSubclass(hwnd,SpListKeyboard,id);
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
+bool SpExportPathAvailable(const std::wstring& path) {
+    if(path.empty()) return false;
+    // Preserve stream URLs: their availability cannot be checked as a local file.
+    if(path.find(L"://")!=std::wstring::npos) return true;
+    const DWORD attributes=GetFileAttributesW(path.c_str());
+    return attributes!=INVALID_FILE_ATTRIBUTES &&
+           !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 void SpExportToWinamp(HWND hwnd) {
     if(!g_winamp || !IsWindow(g_winamp) || spRows.empty()) return;
     std::vector<std::wstring> paths;
+    size_t skipped=0;
     for(const auto& row:spRows) {
         if(row.type!=0) continue; // markers never become playlist entries
-        if(row.path.empty()) {
-            MessageBoxW(hwnd,L"Export cancelled: a track has no file path.",
-                        L"WaveCue - Export",MB_OK|MB_ICONWARNING);
-            return;
-        }
-        // Stream URLs are also valid playlist entries.
-        const bool url=row.path.find(L"://")!=std::wstring::npos;
-        if(!url && GetFileAttributesW(row.path.c_str())==INVALID_FILE_ATTRIBUTES) {
-            std::wstring error=L"Export cancelled: missing file:\n"+row.path;
-            MessageBoxW(hwnd,error.c_str(),L"WaveCue - Export",
-                        MB_OK|MB_ICONWARNING);
-            return;
+        if(!SpExportPathAvailable(row.path)) {
+            ++skipped;
+            continue;
         }
         paths.push_back(row.path);
     }
-    if(paths.empty()) return;
-    std::wstring prompt=L"Replace the current Winamp playlist with all "+
+    // Never clear Winamp if every planned track is missing.
+    if(paths.empty()) {
+        MessageBoxW(hwnd,L"No available tracks to export. The current Winamp playlist is unchanged.",
+                    L"WaveCue - Export",MB_OK|MB_ICONINFORMATION);
+        return;
+    }
+    std::wstring prompt=L"Replace the current Winamp playlist with "+
         std::to_wstring(paths.size())+
-        L" Planner tracks (including the reserve)?\n\n"
-        L"The current playlist will be cleared. This cannot be undone.";
+        L" available Planner tracks (including the reserve)?\n";
+    if(skipped)
+        prompt+=L"\nUnavailable tracks skipped: "+std::to_wstring(skipped)+L"\n";
+    prompt+=L"\nThe current playlist will be cleared. This cannot be undone.";
     if(MessageBoxW(hwnd,prompt.c_str(),L"Export to Winamp",
                    MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES) return;
+
+    // A file may have been moved while the confirmation dialog was open.
+    // Recheck the snapshot before replacing the live playlist.
+    const size_t before=paths.size();
+    paths.erase(std::remove_if(paths.begin(),paths.end(),
+        [](const std::wstring& path){ return !SpExportPathAvailable(path); }),
+        paths.end());
+    const size_t newlyMissing=before-paths.size();
+    if(paths.empty()) {
+        MessageBoxW(hwnd,L"No available tracks to export. The current Winamp playlist is unchanged.",
+                    L"WaveCue - Export",MB_OK|MB_ICONINFORMATION);
+        return;
+    }
     // These are Winamp's native playlist operations, not synthesized input.
+    // The planner rows, locks, reserve and undo history remain untouched.
     SendMessageW(g_winamp,WM_WA_IPC,0,101 /* IPC_DELETE */);
     struct EnqueueFileW { const wchar_t* filename;const wchar_t* title;int length; };
     for(const auto& path:paths) {
@@ -789,6 +811,10 @@ void SpExportToWinamp(HWND hwnd) {
         MessageBoxW(hwnd,L"Export completed with a different number of "
                         L"tracks than expected. Please inspect the Playlist Editor.",
                     L"WaveCue - Export",MB_OK|MB_ICONWARNING);
+    } else if(newlyMissing) {
+        const std::wstring note=L"Exported "+std::to_wstring(paths.size())+
+            L" tracks. Unavailable tracks skipped: "+std::to_wstring(skipped+newlyMissing)+L".";
+        MessageBoxW(hwnd,note.c_str(),L"WaveCue - Export",MB_OK|MB_ICONINFORMATION);
     }
     SpUpdateTrackNumber();
 }
