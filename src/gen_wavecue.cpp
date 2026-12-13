@@ -529,6 +529,30 @@ decltype(CueOutputModule::close) g_originalClose = nullptr;
 decltype(CueOutputModule::write) g_originalWrite = nullptr;
 decltype(CueOutputModule::flush) g_originalFlush = nullptr;
 DWORD g_cueUiThread = 0;
+// FLAC pilot: get the actual filename from the decoder's Play callback.
+// The SDK IN2.H ANSI and Unicode variants share these Win32 offsets.
+struct CueFlacInput {
+    uint32_t version;
+    char* description;
+    HWND mainWindow;
+    HINSTANCE dllInstance;
+    char* extensions;
+    int seekable;
+    int outputFlags;
+    void* beforePlay[7];
+    int (__cdecl *play)(const void*);
+    void* beforeSeek[6];
+    void (__cdecl *seek)(int);
+};
+static_assert(offsetof(CueFlacInput, play) == 56 &&
+              offsetof(CueFlacInput, seek) == 84, "Unexpected input ABI");
+CueFlacInput* g_flacInput = nullptr;
+decltype(CueFlacInput::play) g_flacPlay = nullptr;
+decltype(CueFlacInput::seek) g_flacSeek = nullptr;
+std::atomic<int> g_flacTarget{-1}, g_flacExpectedFlush{-1}, g_flacConfirmed{-1};
+std::atomic<unsigned> g_flacPlays{0}, g_flacRequests{0}, g_flacConfirms{0};
+std::wstring g_flacCuePath; // UI thread only
+
 std::atomic<bool> g_cueHookLive{false};
 std::atomic<bool> g_cueHookAuto{false};
 std::atomic<unsigned> g_gateOpens{0}, g_gateArmed{0}, g_gateWorker{0},
@@ -551,21 +575,22 @@ void SetCueGate(uint32_t budget = 0, bool unsignedPcm = false) {
 int __cdecl CueOutputOpen(int rate, int channels, int bits, int buffer, int prebuffer) {
     ++g_gateOpens;
     SetCueGate();
-    uint32_t budget = 0;
-    // Diagnostic experiment: mute the first 500 ms of every newly opened
-    // audio stream while the global WaveCue Auto switch is enabled.
-    // No Winamp IPC, marker lookup, locks or disk I/O on the decoder thread.
     if (GetCurrentThreadId() != g_cueUiThread) ++g_gateWorker;
-    if (g_cueHookLive.load() && g_cueHookAuto.load() &&
+    const int target = g_flacTarget.exchange(-1);
+    const int result = g_originalOpen(rate, channels, bits, buffer, prebuffer);
+    if (result >= 0 && target > 0 && g_flacSeek &&
+        g_cueHookLive.load() && g_cueHookAuto.load() &&
         rate > 0 && rate <= 384000 && channels > 0 && channels <= 8 &&
         (bits == 8 || bits == 16 || bits == 24 || bits == 32)) {
-        const uint32_t frames = static_cast<uint32_t>(rate / 2);
-        budget = frames * static_cast<uint32_t>(channels * (bits / 8));
-    }
-    const int result = g_originalOpen(rate, channels, bits, buffer, prebuffer);
-    if (result >= 0 && budget && g_cueHookLive.load() && g_cueHookAuto.load()) {
+        // Nullsoft FLAC queues an APC for its decode thread. Request it
+        // before returning from Open, before the first decode-loop write.
+        // Guard against pre-cue writes, capped at 5 seconds of PCM.
+        const uint32_t budget = static_cast<uint32_t>(rate * channels * (bits / 8) * 5);
         SetCueGate(budget, bits == 8);
+        g_flacExpectedFlush.store(target);
         ++g_gateArmed;
+        ++g_flacRequests;
+        g_flacSeek(target);
     }
     return result;
 }
@@ -596,10 +621,18 @@ void __cdecl CueOutputFlush(int ms) {
         ++g_gateFlushes;
     // A seek creates a new output position. Preserve the actual cue audio.
     g_originalFlush(ms);
+    const int expected = g_flacExpectedFlush.exchange(-1);
+    if (expected > 0 && ms == expected) {
+        g_flacConfirmed.store(expected);
+        ++g_flacConfirms;
+    }
     SetCueGate();
 }
 
 void __cdecl CueOutputClose() {
+    g_flacTarget.store(-1);
+    g_flacExpectedFlush.store(-1);
+    g_flacConfirmed.store(-1);
     SetCueGate();
     g_originalClose();
 }
@@ -611,7 +644,100 @@ bool SwapOutputCallback(F& slot, F expected, F replacement) {
         reinterpret_cast<PVOID>(expected)) == reinterpret_cast<PVOID>(expected);
 }
 
+int __cdecl CueFlacPlay(const void* file) {
+    ++g_flacPlays;
+    g_flacTarget.store(-1);
+    g_flacExpectedFlush.store(-1);
+    g_flacConfirmed.store(-1);
+    if (GetCurrentThreadId() == g_cueUiThread) {
+        g_flacCuePath.clear();
+        if (file && g_cueHookLive.load() && g_cueHookAuto.load()) {
+            std::wstring path;
+            if ((g_flacInput->version & 0x0f000000u) == 0x0f000000u) {
+                path = static_cast<const wchar_t*>(file);
+            } else {
+                const auto* ansi = static_cast<const char*>(file);
+                const int n = MultiByteToWideChar(CP_ACP, 0, ansi, -1, nullptr, 0);
+                if (n > 1) {
+                    path.resize(static_cast<size_t>(n));
+                    MultiByteToWideChar(CP_ACP, 0, ansi, -1, &path[0], n);
+                    path.pop_back();
+                }
+            }
+            const bool flac = path.size() > 5 &&
+                _wcsicmp(path.c_str() + path.size() - 5, L".flac") == 0;
+            const bool switching = g_switchPendingMs >= 0 &&
+                _wcsicmp(path.c_str(), g_switchPendingPath.c_str()) == 0;
+            if (flac && !switching && path.find(L"://") == std::wstring::npos) {
+                const DWORD attr = GetFileAttributesW(path.c_str());
+                if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                    const Cues cues = LoadCues(path);
+                    if (cues.auto_apply && cues.start_ms > 0 && cues.start_ms <= 2147483647LL) {
+                        g_flacCuePath = path;
+                        g_flacTarget.store(static_cast<int>(cues.start_ms));
+                    }
+                }
+            }
+        }
+    }
+    const int result = g_flacPlay(file);
+    if (result != 0) {
+        g_flacTarget.store(-1);
+        g_flacExpectedFlush.store(-1);
+        g_flacConfirmed.store(-1);
+        SetCueGate();
+    }
+    return result;
+}
+
+bool InstallFlacCueHook() {
+    if (g_flacInput) return true;
+    HMODULE flac = GetModuleHandleW(L"in_flac.dll");
+    if (!flac) return false;
+    using Getter = CueFlacInput* (__cdecl*)();
+    auto getter = reinterpret_cast<Getter>(GetProcAddress(flac, "winampGetInModule2"));
+    if (!getter) return false;
+    auto* in = getter();
+    MEMORY_BASIC_INFORMATION mem{};
+    if (!in || !VirtualQuery(in, &mem, sizeof(mem)) || mem.State != MEM_COMMIT ||
+        mem.AllocationBase != flac ||
+        (mem.Protect != PAGE_READWRITE && mem.Protect != PAGE_EXECUTE_READWRITE) ||
+        reinterpret_cast<uintptr_t>(in) + sizeof(*in) >
+            reinterpret_cast<uintptr_t>(mem.BaseAddress) + mem.RegionSize) return false;
+    const uint32_t low = in->version & 0x00ffffffu;
+    const uint32_t flags = in->version & 0xff000000u;
+    if ((low != 0x100 && low != 0x101) ||
+        (flags != 0 && flags != 0x0f000000u &&
+         flags != 0xf0000000u && flags != 0xff000000u) ||
+        in->mainWindow != g_winamp || in->dllInstance != flac ||
+        !(in->outputFlags & 1)) return false;
+    auto valid = [flac](auto fn) {
+        MEMORY_BASIC_INFORMATION m{};
+        if (!fn || !VirtualQuery(reinterpret_cast<LPCVOID>(fn), &m, sizeof(m)) ||
+            m.State != MEM_COMMIT || m.AllocationBase != flac) return false;
+        return m.Protect == PAGE_EXECUTE || m.Protect == PAGE_EXECUTE_READ ||
+               m.Protect == PAGE_EXECUTE_READWRITE || m.Protect == PAGE_EXECUTE_WRITECOPY;
+    };
+    if (!valid(in->play) || !valid(in->seek)) return false;
+    HMODULE held = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"in_flac.dll", &held)) return false;
+    g_flacPlay = in->play;
+    g_flacSeek = in->seek;
+    g_flacInput = in;
+    if (!SwapOutputCallback(in->play, g_flacPlay, &CueFlacPlay)) {
+        g_flacInput = nullptr;
+        return false;
+    }
+    return true;
+}
+
 void RemoveCueOutputGate() {
+    g_cueHookLive.store(false);
+    if (g_flacInput)
+        SwapOutputCallback(g_flacInput->play, &CueFlacPlay, g_flacPlay);
+    g_flacTarget.store(-1);
+    g_flacExpectedFlush.store(-1);
+
     g_cueHookLive.store(false);
     SetCueGate();
     if (!g_cueOut) return;
@@ -719,13 +845,17 @@ void UpdateCueGateCaption() {
         g_cueGateNextTry = now + 1000;
         InstallCueOutputGate();
     }
-    std::wstring title = L"WaveCue - Start Silence 500ms ";
+    if (g_cueHookLive.load() && !g_flacInput) InstallFlacCueHook();
+    std::wstring title = L"WaveCue - Early FLAC IN ";
     title += L"[" + g_cueGateReason + L"]";
     title += L" | Open " + std::to_wstring(g_gateOpens.load()) +
              L" | Armed " + std::to_wstring(g_gateArmed.load()) +
              L" | Muted " + std::to_wstring(g_gateMutedBytes.load()) +
              L" | Flush " + std::to_wstring(g_gateFlushes.load()) +
-             L" | Worker " + std::to_wstring(g_gateWorker.load());
+             L" | FLAC " + std::wstring(g_flacInput ? L"HOOK" : L"WAIT") +
+             L" " + std::to_wstring(g_flacPlays.load()) +
+             L" | Seek " + std::to_wstring(g_flacRequests.load()) +
+             L" | OK " + std::to_wstring(g_flacConfirms.load());
     static std::wstring previous;
     if (title != previous) {
         SetWindowTextW(g_hwnd, title.c_str());
@@ -1068,8 +1198,11 @@ void PollWinamp() {
         // current playlist entry merely moved to another position.
         if (g_masterAuto && observedMs <= 2000 && g_playbackCues.auto_apply &&
             g_playbackCues.start_ms > 0) {
-            SendMessageW(g_winamp, WM_WA_IPC,
-                         static_cast<WPARAM>(g_playbackCues.start_ms), IPC_JUMPTOTIME);
+            const bool alreadyConfirmed = g_flacConfirmed.load() == g_playbackCues.start_ms &&
+                _wcsicmp(playPath.c_str(), g_flacCuePath.c_str()) == 0;
+            if (!alreadyConfirmed)
+                SendMessageW(g_winamp, WM_WA_IPC,
+                             static_cast<WPARAM>(g_playbackCues.start_ms), IPC_JUMPTOTIME);
         }
     }
     g_wasStopped = (state == 0);
@@ -1593,7 +1726,11 @@ void ActivateButton(int id) {
     case BUTTON_MASTER_AUTO:
         g_masterAuto = !g_masterAuto;
         g_cueHookAuto.store(g_masterAuto);
-        if (!g_masterAuto) SetCueGate();
+        if (!g_masterAuto) {
+            g_flacTarget.store(-1);
+            g_flacExpectedFlush.store(-1);
+            SetCueGate();
+        }
         SaveMasterAuto();
         // Toggling the master switch in mid-song must never rewind or
         // immediately skip because the playhead passed OUT while disabled.
