@@ -64,7 +64,7 @@ inline int64_t clamp_ms(int64_t ms, int64_t duration_ms) {
 }
 
 // A manual playlist estimate models one sequential pass from the start.
- // OUT is an audible-position trigger, not the end of the outgoing fade.
+// OUT is an audible-position trigger, not the end of the outgoing fade.
 struct PlaylistTiming {
     int64_t full_ms = 0;     // duration after an active, valid IN
     int64_t played_ms = 0;   // duration up to an active, valid OUT (or EOF)
@@ -78,10 +78,18 @@ inline PlaylistTiming playlist_timing(int64_t duration, const Cues& cues, bool m
     return {duration - start, end - start};
 }
 
-// DirectSound fadeouts are bounded by the amount of buffered audio. The
-// configured buffer is an upper bound, not a delay to add per song.
-inline int64_t buffered_fade(int64_t fade_ms, int64_t buffer_ms) {
-    return std::max<int64_t>(0, std::min(fade_ms, buffer_ms));
+struct PlaylistFades {
+    int64_t natural_ms = 0;
+    int64_t stop_ms = 0;
+};
+
+// Estimate scheduled transitions using the configured end-of-song fade.
+// The user's rendered mix confirms that it can exceed the nominal buffer.
+// Only the residual stop fade after an OUT on the final track is bounded
+// by the buffer. Actual live output timing can vary with the decoder.
+inline PlaylistFades playlist_fades(int64_t natural_ms, int64_t stop_ms, int64_t buffer_ms) {
+    return {std::max<int64_t>(0, natural_ms),
+            std::max<int64_t>(0, std::min(stop_ms, buffer_ms))};
 }
 
 inline int64_t playlist_total_ms(const std::vector<PlaylistTiming>& tracks,

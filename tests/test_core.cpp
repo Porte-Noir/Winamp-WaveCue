@@ -30,15 +30,20 @@ int main() {
     CHECK(cropped.full_ms == 90000 && cropped.played_ms == 60000);
     CHECK(playlist_timing(100000, cut, false).played_ms == 100000);
     CHECK(playlist_timing(50000, cut, true).played_ms == 50000); // stale cue
-    const auto fade = buffered_fade(12000, 5555);
-    CHECK(fade == 5555 && buffered_fade(0, 5555) == 0);
+    // A scheduled crossfade can exceed the nominal output buffer. The
+    // buffer only limits the residual manual-stop fade.
+    const auto fades = playlist_fades(12000, 5555, 5555);
+    const auto fade = fades.natural_ms;
+    CHECK(fade == 12000 && fades.stop_ms == 5555);
+    CHECK(playlist_fades(0, 0, 5555).natural_ms == 0);
+    CHECK(playlist_fades(12000, 8000, 5555).stop_ms == 5555);
     CHECK(playlist_total_ms({}, fade, 5555) == 0);
     CHECK(playlist_total_ms({full}, fade, 5555) == 120000);
-    CHECK(playlist_total_ms({full, full}, fade, 5555) == 234445);
+    CHECK(playlist_total_ms({full, full}, fade, 5555) == 228000);
     CHECK(playlist_total_ms({cropped, full}, fade, 5555) == 180000);
-    CHECK(playlist_total_ms({full, cropped}, fade, 5555) == 180000);
+    CHECK(playlist_total_ms({full, cropped}, fade, 5555) == 173555);
     CHECK(playlist_total_ms({cropped}, fade, 5555) == 65555);
-    CHECK(playlist_total_ms({{120000, 118000}, full}, fade, 5555) == 234445);
+    CHECK(playlist_total_ms({{120000, 118000}, full}, fade, 5555) == 228000);
     CHECK(playlist_total_ms({{120000, 118000}}, fade, 5555) == 120000);
     cut.auto_apply = false;
     CHECK(playlist_timing(100000, cut, true).played_ms == 100000);

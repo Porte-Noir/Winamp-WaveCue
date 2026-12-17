@@ -587,9 +587,10 @@ void ReadClockFades(PlaylistClockJob& job) {
     const auto natural = ClockDsFade(ini, L"cfg_fade_stop");
     const auto stop = ClockDsFade(ini, L"cfg_fade_pause");
     if (buffer < 0 || natural < 0 || stop < 0) return;
+    const auto fades = wavecue::playlist_fades(natural, stop, buffer);
     job.fadeKnown = true;
-    job.naturalFade = wavecue::buffered_fade(natural, buffer);
-    job.stopFade = wavecue::buffered_fade(stop, buffer);
+    job.naturalFade = fades.natural_ms;
+    job.stopFade = fades.stop_ms;
 }
 
 int64_t ClockTrackDuration(const std::wstring& path, const FileStamp& stamp) {
@@ -642,7 +643,7 @@ void FinishPlaylistClock(HWND hwnd) {
     if (job->missing) g_status += L", " + std::to_wstring(job->missing) + L" introuvable(s)";
     if (job->unknown) g_status += L", " + std::to_wstring(job->unknown) + L" duree(s) inconnue(s)";
     if (!job->fadeKnown) g_status += L" | transitions non determinees";
-    else g_status += L" | fondu limite: " + TimeLabel(job->naturalFade) + L" / " +
+    else g_status += L" | fondu fin / stop : " + TimeLabel(job->naturalFade) + L" / " +
         TimeLabel(job->stopFade);
     InvalidateRect(hwnd, nullptr, FALSE);
 }
