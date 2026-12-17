@@ -32,6 +32,7 @@
 #include <utility>
 #include <vector>
 #include "core.hpp"
+#include "planner_search.hpp"
 #include "harmonic_probe.hpp"
 #include "BTrack.h"
 #define DR_FLAC_IMPLEMENTATION

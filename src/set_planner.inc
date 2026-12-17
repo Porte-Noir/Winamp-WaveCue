@@ -27,8 +27,10 @@ int SpNumber(const std::wstring& k) {
     const long n=wcstol(k.c_str(),&end,10);
     return end!=k.c_str() && n>=1 && n<=12 ? (int)n : -1;
 }
-int SpAdvance(int number,int shift) {
-    return ((number-1+shift%12+12)%12)+1;
+wavecue::planner::Key SpKey(const PlannerRow* row) {
+    return row && !row->key.empty()
+        ? wavecue::planner::Key{SpNumber(row->key),row->key.back()}
+        : wavecue::planner::Key{};
 }
 int SpSelectedFirst() {
     return spList ? ListView_GetNextItem(spList,-1,LVNI_SELECTED) : -1;
@@ -62,58 +64,13 @@ int SpHarmonicQuality(int index) {
         --p;
     }
     if(p<0) return -1;
-    const int previous=SpNumber(spRows[p].key);
-    const int goal=SpAdvance(previous,jump);
-    const bool sameLetter=spRows[p].key.back()==spRows[index].key.back();
-    // Explicit placeholders and automatic +2/+7/-2 transitions are valid.
-    // Keep the letter (A/B) distinction, unless the explicit marker guides
-    // the change, in which case its numeric target is the intention.
-    if(jump!=0 && cur==goal && sameLetter) return 2;
-    if(jump==0 && sameLetter) {
-        if(cur==previous || cur==SpAdvance(previous,1) ||
-           cur==SpAdvance(previous,-1) || cur==SpAdvance(previous,2) ||
-           cur==SpAdvance(previous,7) || cur==SpAdvance(previous,-2))
-            return 2;
-    }
-    if(jump==0 && cur==previous) return 2; // relative major/minor
-    // Same numerical harmonic movement with a different A/B mode is
-    // musically usable, but less secure: yellow rather than red.
-    if(jump==0 && !sameLetter &&
-       (cur==SpAdvance(previous,1) ||
-        cur==SpAdvance(previous,-1) ||
-        cur==SpAdvance(previous,2) ||
-        cur==SpAdvance(previous,7) ||
-        cur==SpAdvance(previous,-2))) return 1;
-    const int distance=std::min((cur-goal+12)%12,(goal-cur+12)%12);
-    return distance<=1 ? 1 : 0;
+    return wavecue::planner::harmonic_quality(SpKey(&spRows[p]),SpKey(&spRows[index]),jump);
 }
 // A good harmonic transition with excessive tempo separation is yellow,
 // not green. Red harmonic transitions remain red regardless of BPM.
 // Compare measured tempos first, then half/double interpretations.
 // Prefer the original whenever its gap is inside the soft compatibility
 // window. Otherwise accept a musically equivalent half/double pulse.
-int SpEffectiveTempoGap(int a,int b,int* adjustment=nullptr) {
-    if(adjustment) *adjustment=0;
-    if(a<=0 || b<=0) return 0;
-    const int direct=abs(a-b);
-    if(direct<=20) return direct;
-    struct Match { int gap;int rank; };
-    Match best{direct,0};
-    const int aa[]={a,a/2,a*2};
-    const int bb[]={b,b/2,b*2};
-    // Check destination first: original, half, double; then source.
-    const int order[][2]={{0,1},{0,2},{1,0},{2,0},
-                          {1,1},{1,2},{2,1},{2,2}};
-    for(int k=0;k<8;++k) {
-        const int x=order[k][0],y=order[k][1];
-        if(aa[x]<=0 || bb[y]<=0) continue;
-        const int diff=abs(aa[x]-bb[y]);
-        if(diff<=20 && (best.gap>20 || diff+3*(x+y)<best.gap+3*best.rank))
-            best={diff,x+y};
-    }
-    if(adjustment) *adjustment=best.rank;
-    return best.gap;
-}
 int SpQuality(int index) {
     const int harmonic=SpHarmonicQuality(index);
     if(harmonic!=2 || spRows[index].bpm<=0) return harmonic;
@@ -129,23 +86,8 @@ int SpQuality(int index) {
         if(!previousTempo && prior.bpm>0) previousTempo=&prior;
         if(previousKey && previousTempo) break;
     }
-    // Half/double tempo compatibility is useful for sorting, but the
-    // original BPM values still describe an audible rhythmic risk.
-    // Warn in yellow whenever a correction was actually needed, even +7.
-    if(previousTempo) {
-        int adjustment=0;
-        const int difference=SpEffectiveTempoGap(
-            previousTempo->bpm,spRows[index].bpm,&adjustment);
-        if(adjustment>0) return 1;
-        // +7 is an intentional energy change: exempt a direct wide
-        // tempo jump, but never conceal an inferred half/double tempo.
-        if(previousKey && !previousKey->key.empty() &&
-           SpNumber(spRows[index].key)==SpAdvance(
-               SpNumber(previousKey->key),7))
-            return harmonic;
-        if(difference>20) return 1;
-    }
-    return harmonic;
+    return wavecue::planner::tempo_quality(harmonic,SpKey(previousKey),
+        previousTempo?previousTempo->bpm:-1,SpKey(&spRows[index]),spRows[index].bpm);
 }
 std::wstring SpBreakStatus(int index) {
     if(index<0 || index>=(int)spRows.size() || spRows[index].type!=1)
@@ -160,10 +102,8 @@ std::wstring SpBreakStatus(int index) {
        spRows[prior].type!=0 || spRows[next].type!=0 ||
        SpNumber(spRows[prior].key)<0 || SpNumber(spRows[next].key)<0)
         return L"BREAK --";
-    return spRows[prior].key.back()==spRows[next].key.back() &&
-           SpNumber(spRows[next].key)==SpAdvance(
-             SpNumber(spRows[prior].key),spRows[index].jump)
-           ? L"BREAK OK" : L"BREAK !";
+    return wavecue::planner::break_matches(SpKey(&spRows[prior]),SpKey(&spRows[next]),spRows[index].jump)
+        ? L"BREAK OK" : L"BREAK !";
 }
 void SpUpdateTrackNumber();
 void SpRender(int focus=-1,bool followMove=false) {
@@ -412,42 +352,12 @@ void SpInsert(int type,int jump=0) {
 // modifies Winamp's playlist or audio playback.
 // Intentionally biased automatic mixing cost; do not unify with SpHarmonicQuality.
 int SpTransitionCost(const PlannerRow* from,const PlannerRow& to) {
-    if(!from || SpNumber(from->key)<0 || SpNumber(to.key)<0) return 0;
-    const int prior=SpNumber(from->key), next=SpNumber(to.key);
-    const bool sameLetter=from->key.back()==to.key.back();
-    // Priority: same key, relative A/B, +1, +2, +7, -2, then imperfect transitions.
-    if(sameLetter && next==prior) return 0;
-    if(next==prior) return 6; // relative minor/major: 10A <-> 10B
-    if(sameLetter && next==SpAdvance(prior,1)) return 12;
-    if(sameLetter && next==SpAdvance(prior,2)) return 26;
-    if(sameLetter && next==SpAdvance(prior,7)) return 40;
-    if(sameLetter && next==SpAdvance(prior,-2)) return 54;
-    // A/B mismatch on an otherwise useful harmonic move is valid,
-    // but carries a higher cost than the same-letter equivalent.
-    if(!sameLetter && next==SpAdvance(prior,1)) return 72;
-    if(!sameLetter && next==SpAdvance(prior,2)) return 86;
-    if(!sameLetter && next==SpAdvance(prior,7)) return 92;
-    if(!sameLetter && next==SpAdvance(prior,-2)) return 104;
-    if(!sameLetter && next==SpAdvance(prior,-1)) return 116;
-    return 145;
+    return wavecue::planner::transition_cost(SpKey(from),SpKey(&to));
 }
-constexpr int SP_BPM_SOFT_LIMIT=15;
-constexpr int SP_BPM_WARNING_LIMIT=20;
 int SpTempoCost(const PlannerRow* from,const PlannerRow& to,
                 const PlannerRow* harmonicFrom=nullptr) {
-    if(!from || from->bpm<=0 || to.bpm<=0) return 0;
-    int adjustment=0;
-    const int difference=SpEffectiveTempoGap(from->bpm,to.bpm,&adjustment);
-    const PlannerRow* keyFrom=harmonicFrom?harmonicFrom:from;
-    // Keep the existing +7 energy-break exception if even the best
-    // half/double interpretation remains wide.
-    if(SpNumber(keyFrom->key)>0 && SpNumber(to.key)>0 &&
-       SpNumber(to.key)==SpAdvance(SpNumber(keyFrom->key),7))
-        return (difference<=SP_BPM_WARNING_LIMIT?difference/5:5)+adjustment*3;
-    if(difference<=SP_BPM_SOFT_LIMIT) return difference/5+adjustment*3;
-    if(difference<=SP_BPM_WARNING_LIMIT)
-        return 3+(difference-SP_BPM_SOFT_LIMIT)*2+adjustment*3;
-    return 13+std::min(160,(difference-SP_BPM_WARNING_LIMIT)*4);
+    return wavecue::planner::tempo_cost(from?from->bpm:-1,to.bpm,
+        SpKey(harmonicFrom?harmonicFrom:from),SpKey(&to));
 }
 // Fixed boundaries are never crossed. Unanalysed tracks can be skipped
 // when determining the harmonic reference, as in SpQuality.
@@ -483,24 +393,12 @@ SpBreakConstraint SpBreakBeforeRun(int firstSlot) {
     return {anchor,shift};
 }
 bool SpBreakMatches(const PlannerRow& before,const PlannerRow& next,int shift) {
-    const int a=SpNumber(before.key),b=SpNumber(next.key);
-    return a>0 && b>0 && before.key.back()==next.key.back() &&
-           b==SpAdvance(a,shift);
+    return wavecue::planner::break_matches(SpKey(&before),SpKey(&next),shift);
 }
 // Goofy is a separate planning preference. It never changes the
 // harmonic-color evaluation, BPM matching, or manual break rules.
 int SpGoofyTransitionCost(int previous,int current,int repetitions) {
-    if(previous<1 || current<1) return 0;
-    if(previous==current) {
-        if(repetitions>=3) return 1200; // never four unless unavoidable
-        if(repetitions==2) return 240;  // strongly discourage a third
-        return 18; // prefer +1 slightly over an identical number
-    }
-    if(repetitions>=2 && (current==SpAdvance(previous,2) ||
-                          current==SpAdvance(previous,7)))
-        return -68; // force +2/+7 ahead of +1 after two repeats
-    if(current==SpAdvance(previous,1)) return -12;
-    return 0;
+    return wavecue::planner::goofy_cost(previous,current,repetitions);
 }
 int SpPriorRepeatCount(int firstSlot,int number) {
     if(number<1) return 0;
@@ -519,6 +417,7 @@ struct SpBeamNode {
     std::vector<int> path;
     std::vector<unsigned char> used;
     int score=0;
+    int red=0, yellow=0;
     int orderScore=0;
     int last=-1;
     int lastNumber=-1;
@@ -603,6 +502,13 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                 const int cost=SpTransitionCost(previous,pool[j])+
                                SpTempoCost(tempoPrevious,pool[j],previous);
                 candidate.score+=cost+playful;
+                const int jump=forced.anchor && node.path.empty()?forced.jump:0;
+                const int quality=wavecue::planner::tempo_quality(
+                    wavecue::planner::harmonic_quality(SpKey(previous),SpKey(&pool[j]),jump),
+                    jump?wavecue::planner::Key{}:SpKey(previous),
+                    tempoPrevious?tempoPrevious->bpm:-1,SpKey(&pool[j]),pool[j].bpm);
+                candidate.red+=quality==0;
+                candidate.yellow+=quality==1;
                 // Stable order for equally good sequences.
                 candidate.orderScore+=abs(j-depth);
                 // On the final track, evaluate the fixed exit track as well.
@@ -615,6 +521,11 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                         if(SpNumber(tail.key)>0) {exitFrom=&tail;break;}
                     }
                     if(exitFrom) {
+                        const int quality=wavecue::planner::tempo_quality(
+                            wavecue::planner::harmonic_quality(SpKey(exitFrom),SpKey(after)),
+                            SpKey(exitFrom),exitFrom->bpm,SpKey(after),after->bpm);
+                        candidate.red+=quality==0;
+                        candidate.yellow+=quality==1;
                         candidate.score+=SpTransitionCost(exitFrom,*after)*2+
                                          SpTempoCost(exitFrom,*after);
                     }
@@ -622,9 +533,11 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                 next.push_back(std::move(candidate));
             }
         }
-        // Prefer total musical cost, with original position as a final tie.
+        // Prefer visible transition quality, then the musical cost and original position.
         std::stable_sort(next.begin(),next.end(),[](const SpBeamNode& a,
                                                      const SpBeamNode& b) {
+            if(a.red!=b.red) return a.red<b.red;
+            if(a.yellow!=b.yellow) return a.yellow<b.yellow;
             if(a.score!=b.score) return a.score<b.score;
             return a.orderScore<b.orderScore;
         });
@@ -637,6 +550,28 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
     for(int id:beam.front().path) result.push_back(pool[id]);
     return result;
 }
+std::vector<wavecue::planner::Song> SpCompactRows(const std::vector<PlannerRow>& rows) {
+    std::vector<wavecue::planner::Song> compact;compact.reserve(rows.size());
+    for(const auto& row:rows) compact.push_back({SpKey(&row),row.bpm,row.type,row.jump});
+    return compact;
+}
+void SpRefineAcrossLocks(const std::vector<PlannerRow>& original,const std::vector<bool>& selection) {
+    if(original.size()!=spRows.size()) return;
+    const auto before=SpCompactRows(original), seed=SpCompactRows(spRows);
+    const auto protectedBreaks=wavecue::planner::protected_breaks(before);
+    std::vector<unsigned char> movable(spRows.size(),0);
+    for(size_t i=0;i<original.size() && original[i].type!=2;++i)
+        movable[i]=original[i].type==0 && !original[i].locked && selection[i];
+    const size_t budget=std::min<size_t>(16000,std::max<size_t>(100,3000000/std::max<size_t>(1,original.size())));
+    auto fromBeam=wavecue::planner::refine_order(seed,movable,protectedBreaks,spGoofy,budget);
+    auto fromOriginal=wavecue::planner::refine_order(before,movable,protectedBreaks,spGoofy,budget);
+    const bool useOriginal=fromOriginal.score<fromBeam.score;
+    const auto& source=useOriginal?original:spRows;
+    const auto& order=useOriginal?fromOriginal.order:fromBeam.order;
+    std::vector<PlannerRow> result;result.reserve(source.size());
+    for(int i:order) result.push_back(source[i]);
+    spRows=std::move(result);
+}
 void SpSort(bool selectionOnly) {
     if(spRows.empty()) return;
     std::vector<bool> selection(spRows.size(),!selectionOnly);
@@ -646,27 +581,23 @@ void SpSort(bool selectionOnly) {
             if(i<(int)selection.size()) selection[i]=true;
     }
     SpSnapshot();
-    // Locked rows, breaks, and End of Playlist are hard boundaries.
-    // No existing locked position or manual break can move during sorting.
-    int start=0,reference=1;
+    // Seed the search with the existing local beam pass. Fixed positions
+    // remain intact; later refinement may exchange songs across locks.
+    int start=0;
     while(start<(int)spRows.size()) {
         if(spRows[start].type==2) break; // reserve is not sorted
         if(spRows[start].type==1) {
-            reference=SpAdvance(reference,spRows[start].jump);
             ++start;continue;
         }
         if(spRows[start].locked) {
-            if(SpNumber(spRows[start].key)>0)
-                reference=SpNumber(spRows[start].key);
             ++start;continue;
         }
         int finish=start;
         while(finish<(int)spRows.size() && spRows[finish].type==0 &&
               !spRows[finish].locked) ++finish;
         std::vector<int> slots;
-        std::vector<PlannerRow> pool;
         for(int i=start;i<finish;++i) if(selection[i]) {
-            slots.push_back(i);pool.push_back(spRows[i]);
+            slots.push_back(i);
         }
         // Each contiguous selection is optimized separately. Unselected
         // tracks within the same unlocked section stay fixed and become
@@ -702,11 +633,9 @@ void SpSort(bool selectionOnly) {
                 spRows[slots[j]]=optimized[j-cursor];
             cursor=last;
         }
-        for(int i=start;i<finish;++i)
-            if(SpNumber(spRows[i].key)>0)
-                reference=SpNumber(spRows[i].key);
         start=finish;
     }
+    SpRefineAcrossLocks(spUndo,selection);
     if(!selectionOnly) {
         // When the final active section has no fixed anchors after it,
         // unscanned tracks at its tail become the reserve. This cannot shift

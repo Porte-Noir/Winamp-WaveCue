@@ -1,4 +1,5 @@
 #include "../src/core.hpp"
+#include "../src/planner_search.hpp"
 #include <cstdlib>
 #define CHECK(expr) do { if (!(expr)) { std::cerr << "Failed: " #expr << " at line " << __LINE__ << '\n'; return EXIT_FAILURE; } } while (false)
 #include <iostream>
@@ -58,5 +59,49 @@ int main() {
     CHECK(playlist_total_ms({full, {}, full}, fade, 5555) == 240000);
     CHECK(playlist_total_ms({{1000, 1000}, {2000, 2000}}, fade, 5555) == 2000);
     CHECK(playlist_total_ms({full, full}, 0, 0) == 240000);
+
+    // The visible transition rules and optimizer share the same scoring.
+    {
+        using namespace wavecue::planner;
+        CHECK(harmonic_quality({2,L'A'},{1,L'A'})==2);
+        CHECK(harmonic_quality({1,L'A'},{7,L'A'})==0);
+        CHECK(tempo_quality(2,{1,L'A'},86,{2,L'A'},172)==1);
+        CHECK(tempo_quality(2,{1,L'A'},120,{8,L'A'},165)==2);
+        // Every unlocked song is isolated between fixed slots. Solving
+        // this requires exchanging songs across locks, not sorting runs.
+        std::vector<Song> songs={
+            {{8,L'A'},120},{{1,L'A'},120},{{2,L'A'},120},
+            {{8,L'A'},120},{{9,L'A'},120}};
+        std::vector<unsigned char> movable={1,0,1,0,1};
+        const auto protect=protected_breaks(songs);
+        const auto original=score_order(songs,identity(songs.size()),protect,false);
+        CHECK(original.red==2);
+        const auto result=refine_order(songs,movable,protect,false,5000);
+        CHECK(result.score.red==0);
+        CHECK(result.order[1]==1 && result.order[3]==3);
+        auto sorted=result.order;
+        std::sort(sorted.begin(),sorted.end());
+        CHECK(sorted==identity(songs.size()));
+
+        // Explicit break and reserve stay fixed. A previously satisfied
+        // break must remain satisfied; unselected slots stay unchanged.
+        songs={{{8,L'A'},120},{{1,L'A'},120},{{2,L'A'},120},
+               {{8,L'A'},120},{{9,L'A'},120},{{},-1,1,2},
+               {{11,L'A'},120},{{2,L'A'},120},{{10,L'A'},120},
+               {{},-1,2,0},{{3,L'A'},120}};
+        movable={1,0,1,0,1,0,1,1,0,0,1};
+        const auto p=protected_breaks(songs);
+        CHECK(p[5]==1);
+        const auto r=refine_order(songs,movable,p,false,5000);
+        CHECK(r.score.protectedBroken==0);
+        CHECK(r.order[1]==1 && r.order[3]==3 && r.order[5]==5);
+        CHECK(r.order[8]==8 && r.order[9]==9 && r.order[10]==10);
+        for(int i=0;i<5;++i) CHECK(r.order[i]<5);
+        for(int i=6;i<9;++i) CHECK(r.order[i]>=6 && r.order[i]<9);
+        CHECK(!(score_order(songs,identity(songs.size()),p,false)<r.score));
+        // Incompatible consecutive locked songs cannot be repaired.
+        const auto fixed=refine_order(songs,std::vector<unsigned char>(songs.size(),0),p,true,5000);
+        CHECK(fixed.order==identity(songs.size()));
+    }
     std::cout << "Tests du noyau reussis.\n";
 }
