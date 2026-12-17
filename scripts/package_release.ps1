@@ -1,25 +1,37 @@
 param(
   [Parameter(Mandatory = $true)]
-  [string]$BuildCommit
+  [string]$BuildCommit,
+  [Parameter(Mandatory = $true)]
+  [ValidatePattern('^v\d+\.\d+\.\d+-rc\d+$')]
+  [string]$Version
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$version = 'v1.0.0-rc1'
 $dist = Join-Path (Get-Location) 'dist'
-$stage = Join-Path $env:RUNNER_TEMP 'wavecue-rc1-stage'
+$stage = Join-Path $env:RUNNER_TEMP "wavecue-$Version-stage"
 $binaryRoot = Join-Path $stage "WaveCue-$version-win32"
 $sourceRoot = Join-Path $stage "WaveCue-$version-source"
 $vcpkg = $env:VCPKG_INSTALLATION_ROOT
 
 if (-not $vcpkg -or -not (Test-Path $vcpkg)) { throw 'vcpkg installation is missing' }
 if (-not (Test-Path 'build/Release/gen_wavecue.dll')) { throw 'Release DLL is missing' }
+$actualCommit = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $actualCommit -ne $BuildCommit) { throw 'Source checkout does not match build commit' }
+$dll = Get-Item 'build/Release/gen_wavecue.dll'
+$binaryHash = (Get-FileHash -Algorithm SHA256 $dll.FullName).Hash.ToLowerInvariant()
+$recordedHash = ((Get-Content 'build/Release/SHA256SUMS.txt' -Raw).Trim() -split '\s+')[0]
+if ($binaryHash -ne $recordedHash) { throw 'DLL SHA-256 does not match build record' }
+if ($dll.VersionInfo.FileVersion -ne $Version.Substring(1)) { throw 'DLL version does not match release version' }
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $dist,$binaryRoot,$sourceRoot | Out-Null
 
 # The end user only needs one DLL and these text documents.
 Copy-Item 'build/Release/gen_wavecue.dll' $binaryRoot
+Copy-Item 'build/Release/BUILD-INFO.txt' $binaryRoot
+Copy-Item 'build/Release/SHA256SUMS.txt' (Join-Path $binaryRoot 'DLL-SHA256SUMS.txt')
+Copy-Item 'docs/RELEASE_NOTES_RC2.md' $binaryRoot
 Copy-Item 'INSTALL.md' $binaryRoot
 Copy-Item 'THIRD_PARTY_NOTICES.md' $binaryRoot
 Copy-Item 'LICENSE' (Join-Path $binaryRoot 'LICENSE.txt')
@@ -37,6 +49,7 @@ copyright and the GNU GPLv3 license terms.
 Matching complete source: WaveCue-$version-source.zip, available alongside
 this ZIP on the same GitHub release page.
 Source commit: $BuildCommit
+See BUILD-INFO.txt for the DLL's actual Authenticode signing status and SHA-256.
 "@ | Set-Content -Path (Join-Path $binaryRoot 'START_HERE.txt') -Encoding UTF8
 
 # Build a complete source bundle, including the dependencies that CI fetched.
@@ -88,8 +101,9 @@ WaveCue source commit: $BuildCommit
 GitHub Actions runner: windows-2022
 Toolchain: Visual Studio 2022, x86 CMake build
 vcpkg source revision: $vcpkgCommit
-FFTW3: 3.3.11 (x86-windows-static, source and port patches included)
-libsamplerate: 0.2.2#1 (x86-windows-static, source and port patches included)
+Static vcpkg packages (actual installed versions):
+$(( & "$vcpkg/vcpkg.exe" list | Where-Object { $_ -match '^(fftw3|libsamplerate):x86-windows-static' } ) -join "`n")
+(source and port patches included)
 libKeyFinder: 941e517ebf853c2153a8b9d6efcc0c729199aa0b
 BTrack: 9d6127618a5679e9caa74c594b88f1d74f0e035f (patched by workflow)
 dr_flac: 4ffbded724cc3e3d2838eebca70858bf5984385a

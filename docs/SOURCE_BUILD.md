@@ -1,15 +1,15 @@
 # Building WaveCue and the Corresponding Source
 
-The official RC1 download offers **two adjacent packages**:
+The official RC2 download offers **two adjacent packages**:
 
-- WaveCue-v1.0.0-rc1-win32.zip — DLL and user-facing license and installation files
-- WaveCue-v1.0.0-rc1-source.zip — corresponding sources, upstream dependencies, build recipes and patches
+- WaveCue-v1.0.0-rc2-win32.zip — DLL and user-facing license and installation files
+- WaveCue-v1.0.0-rc2-source.zip — corresponding sources, upstream dependencies, build recipes and patches
 
 The *corresponding-source ZIP* is required because the source archives generated automatically by GitHub omit the third-party code that the build fetches. The source ZIP contains the actual WaveCue source commit and these third-party sources:
 
 - dr_flac and stb_vorbis at pinned revisions
 - libKeyFinder and BTrack at pinned revisions, including the MSVC BTrack source modifications
-- FFTW3 3.3.11 and libsamplerate 0.2.2 from vcpkg's unpacked source trees
+- FFTW3 and libsamplerate from vcpkg's unpacked source trees (actual installed versions recorded in SOURCE_MANIFEST.txt)
 - the vcpkg port recipes and patches, CMake file, workflow and source manifest
 
 ## Compilation

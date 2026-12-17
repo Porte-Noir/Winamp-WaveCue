@@ -2,9 +2,9 @@
 
 **Modernize classic Winamp with waveform displays, cue points, BPM and key analysis, DJ set planning, and a searchable music catalogue — without replacing your music player.**
 
-WaveCue is a free, open-source **General Purpose plugin for classic 32-bit Winamp 5.x** on Windows. For listeners looking for a Winamp modernization, enhancement or DJ extension, it adds two waveform views, persistent In/Out cues, BPM and musical-key detection, an integrated **Set Planner**, and (in the current beta) a **Wave Catalogue**.
+WaveCue is a free, open-source **General Purpose plugin for classic 32-bit Winamp 5.x** on Windows. For listeners looking for a Winamp modernization, enhancement or DJ extension, it adds two waveform views, persistent In/Out cues, BPM and musical-key detection, an integrated **Set Planner**, and a **Wave Catalogue**.
 
-**v1.0.0-rc1 is a prerelease.** This README also describes the newer Wave Catalogue available on the `beta` branch; the current release download may not include it yet. WaveCue is an independent community extension, not affiliated with Winamp.
+**v1.0.0-rc2 is the second public prerelease**, including Wave Catalogue and the latest validated Set Planner and playback improvements. WaveCue is an independent community extension, not affiliated with Winamp.
 
 ## Screenshots
 
@@ -22,7 +22,7 @@ WaveCue is a free, open-source **General Purpose plugin for classic 32-bit Winam
 
 ## Download and install
 
-1. Download **WaveCue-v1.0.0-rc1-win32.zip** under [GitHub Releases](../../releases). Choose this ZIP, not the automatically generated source ZIP.
+1. Download **WaveCue-v1.0.0-rc2-win32.zip** under [GitHub Releases](../../releases). Choose this ZIP, not the automatically generated source ZIP.
 2. Close Winamp completely.
 3. Extract **gen_wavecue.dll** to the Winamp Plugins folder (commonly C:\Program Files (x86)\Winamp\Plugins\), replacing an older WaveCue DLL if necessary.
 4. Restart Winamp. Find the plugin under **Options > Preferences > Plug-ins > General Purpose**.
@@ -41,6 +41,9 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 - Persistent In/Out points, Auto In/Out and protected Seek mode
 - Track preview, BPM analysis and musical keys in Camelot notation
 - Visual streaming-delay indication
+- On-demand playlist duration estimate using saved cue points and compatible DirectSound crossfade/buffer settings
+- Optional Early Cue-In for compatible local decoder and DirectSound combinations
+- Playback waveform loading remains independent of rapid selection changes
 
 ## Set Planner features
 
@@ -48,9 +51,11 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 - Sort all or selected tracks by harmonic transitions
 - Color-coded transitions, BPM and Camelot key display
 - Track locks, harmonic breaks, manual ordering, undo
-- Explicit **Export to Winamp** when the set is ready
+- Global harmonic refinement across locked tracks and break markers while preserving their positions and valid jumps; red transitions are prioritized
+- Explicit **Export to Winamp** when the set is ready, skipping missing local files
+- Track numbers exclude planner-only markers
 
-## Wave Catalogue features (beta)
+## Wave Catalogue features
 
 Wave Catalogue is a lightweight local music search tool for DJ set preparation. It lets you find tracks by musical key and tempo across selected music folders, then add matching tracks directly to Set Planner without changing the current Winamp playlist or playback.
 

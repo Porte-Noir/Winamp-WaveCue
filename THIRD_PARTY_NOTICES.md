@@ -2,12 +2,12 @@
 
 WaveCue's downloadable DLL statically links libraries under GNU GPL, so the **combined executable is distributed under GPL version 3**. The original MIT license grant for the WaveCue-authored source remains in LICENSES/MIT-WaveCue-original.txt. The full GPLv3 license is in LICENSE.
 
-| Software | Version pinned for RC1 | License | Source |
+| Software | Version / source revision | License | Source |
 |---|---|---|---|
 | libKeyFinder | 941e517ebf853c2153a8b9d6efcc0c729199aa0b | GPL-3.0-or-later | https://github.com/mixxxdj/libkeyfinder |
 | BTrack | 9d6127618a5679e9caa74c594b88f1d74f0e035f | GPLv3 | https://github.com/adamstark/BTrack |
-| FFTW3 | 3.3.11 (vcpkg static x86) | GPL-2.0-or-later | https://fftw.org/ |
-| libsamplerate | 0.2.2 (vcpkg static x86) | BSD 2-Clause | https://github.com/libsndfile/libsamplerate |
+| FFTW3 | 3.3.11 (vcpkg static x86; see source manifest) | GPL-2.0-or-later | https://fftw.org/ |
+| libsamplerate | 0.2.2 (vcpkg static x86; see source manifest) | BSD 2-Clause | https://github.com/libsndfile/libsamplerate |
 | dr_flac | 4ffbded724cc3e3d2838eebca70858bf5984385a | Public domain / MIT-0 | https://github.com/mackron/dr_libs |
 | stb_vorbis | 1ee679ca2ef753a528db5ba6801e1067b40481b8 | Public domain / MIT | https://github.com/nothings/stb |
 
