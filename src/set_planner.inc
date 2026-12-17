@@ -121,7 +121,7 @@ void SpRender(int focus=-1,bool followMove=false) {
     if(rowHeight<=0) rowHeight=20;
     SendMessageW(spList,WM_SETREDRAW,FALSE,0);
     ListView_DeleteAllItems(spList);
-    int i=0;
+    int i=0, trackNumber=0;
     for(const auto& row:spRows) {
         std::wstring title=row.type==2 ? L"=== END OF PLAYLIST / RESERVE BELOW ===" :
             row.type==1 ? (L"=== HARMONIC BREAK "+std::wstring(row.jump>0?L"+":L"")+
@@ -129,7 +129,9 @@ void SpRender(int focus=-1,bool followMove=false) {
         LVITEMW item{};
         item.mask=LVIF_TEXT; item.iItem=i; item.pszText=const_cast<wchar_t*>(title.c_str());
         ListView_InsertItem(spList,&item);
-        std::wstring n=std::to_wstring(i+1);
+        // Count real playlist entries only; planner-only markers have no track number.
+        // Keep the ListView index separate for editing, selection and sorting.
+        std::wstring n=row.type==0?std::to_wstring(++trackNumber):L"";
         ListView_SetItemText(spList,i,1,const_cast<wchar_t*>(n.c_str()));
         std::wstring bpm=row.bpm>0?std::to_wstring(row.bpm):L"--";
         ListView_SetItemText(spList,i,2,const_cast<wchar_t*>(bpm.c_str()));
