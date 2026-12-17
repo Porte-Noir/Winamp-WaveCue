@@ -96,12 +96,47 @@ int main() {
         CHECK(r.score.protectedBroken==0);
         CHECK(r.order[1]==1 && r.order[3]==3 && r.order[5]==5);
         CHECK(r.order[8]==8 && r.order[9]==9 && r.order[10]==10);
-        for(int i=0;i<5;++i) CHECK(r.order[i]<5);
-        for(int i=6;i<9;++i) CHECK(r.order[i]>=6 && r.order[i]<9);
         CHECK(!(score_order(songs,identity(songs.size()),p,false)<r.score));
         // Incompatible consecutive locked songs cannot be repaired.
         const auto fixed=refine_order(songs,std::vector<unsigned char>(songs.size(),0),p,true,5000);
         CHECK(fixed.order==identity(songs.size()));
+
+        // The exact required song is on the other side of each marker.
+        // With the old section walls, the marker could never be satisfied.
+        for(int jump:{2,-2,7,-7}) {
+            const int target=advance(1,jump);
+            songs={{{target,L'A'},120},{{1,L'A'},120},{{},-1,1,jump},
+                   {{4,L'A'},120},{{4,L'A'},120},{{},-1,2,0},
+                   {{target,L'A'},120}};
+            movable={1,0,0,1,0,0,1};
+            const auto markerProtection=protected_breaks(songs);
+            CHECK(markerProtection[2]==0);
+            const auto solved=refine_order(songs,movable,markerProtection,false,5000);
+            CHECK(satisfied_break(songs,solved.order,2));
+            CHECK(solved.score.broken==0);
+            CHECK(solved.order[0]==3 && solved.order[3]==0);
+            CHECK(solved.order[1]==1 && solved.order[2]==2);
+            CHECK(solved.order[4]==4 && solved.order[5]==5 && solved.order[6]==6);
+            // Sort Selection may not borrow from unselected positions.
+            movable[0]=0;
+            const auto selected=refine_order(songs,movable,markerProtection,false,5000);
+            CHECK(selected.order==identity(songs.size()));
+        }
+
+        // A valid +7 with two movable endpoints. Replacing either endpoint
+        // alone breaks it; both must migrate together to improve the mix.
+        songs={{{7,L'A'},120},{{4,L'A'},120},{{4,L'A'},120},
+               {{7,L'A'},120},{{},-1,1,7},{{2,L'A'},120},
+               {{7,L'A'},120},{{11,L'A'},120},{{2,L'A'},120}};
+        movable={0,1,0,1,0,1,0,1,0};
+        const auto pairProtection=protected_breaks(songs);
+        CHECK(pairProtection[4]==1);
+        CHECK(score_order(songs,identity(songs.size()),pairProtection,false).red==5);
+        const auto paired=refine_order(songs,movable,pairProtection,false,5000);
+        CHECK(paired.score.protectedBroken==0 && paired.score.red==1);
+        CHECK(satisfied_break(songs,paired.order,4));
+        CHECK(paired.order[0]==0 && paired.order[2]==2 && paired.order[4]==4);
+        CHECK(paired.order[6]==6 && paired.order[8]==8);
     }
     std::cout << "Tests du noyau reussis.\n";
 }

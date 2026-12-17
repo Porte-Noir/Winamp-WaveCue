@@ -136,13 +136,21 @@ inline std::vector<int> identity(size_t n) {
 }
 
 // Exactly the adjacent analysed tracks used by the visible BREAK status.
-inline bool satisfied_break(const std::vector<Song>& songs,const std::vector<int>& order,size_t i) {
-    if (i == 0 || i+1 >= order.size() || songs[order[i]].type != 1) return false;
+inline std::pair<int,int> break_neighbors(const std::vector<Song>& songs,
+                                           const std::vector<int>& order,size_t i) {
+    if (i == 0 || i+1 >= order.size() || songs[order[i]].type != 1) return {-1,-1};
     size_t p=i-1, q=i+1;
     while (p>0 && songs[order[p]].type==0 && !known(songs[order[p]].key)) --p;
     while (q<order.size() && songs[order[q]].type==0 && !known(songs[order[q]].key)) ++q;
-    if (q>=order.size() || songs[order[p]].type!=0 || songs[order[q]].type!=0) return false;
-    return break_matches(songs[order[p]].key,songs[order[q]].key,songs[order[i]].jump);
+    if (q>=order.size() || songs[order[p]].type!=0 || songs[order[q]].type!=0 ||
+        !known(songs[order[p]].key) || !known(songs[order[q]].key)) return {-1,-1};
+    return {static_cast<int>(p),static_cast<int>(q)};
+}
+
+inline bool satisfied_break(const std::vector<Song>& songs,const std::vector<int>& order,size_t i) {
+    const auto endpoints=break_neighbors(songs,order,i);
+    return endpoints.first>=0 && break_matches(songs[order[endpoints.first]].key,
+        songs[order[endpoints.second]].key,songs[order[i]].jump);
 }
 
 inline std::vector<unsigned char> protected_breaks(const std::vector<Song>& songs) {
@@ -192,20 +200,24 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
     return result;
 }
 
-// Locks and unselected rows are fixed slots, not walls. Explicit breaks
-// and the reserve are the only boundaries between exchangeable groups.
-// Unanalysed songs stay where the original beam pass put them.
-inline std::vector<std::vector<int>> movable_groups(const std::vector<Song>& songs,
-                                                     const std::vector<unsigned char>& movable) {
-    std::vector<std::vector<int>> groups(1);
+// Locks, unselected rows and explicit break markers are all fixed
+// positions, not walls. Only End of Playlist excludes songs from the
+// active exchange pool. Existing valid break directives are protected
+// by the first component of Score on every candidate.
+inline std::vector<int> movable_slots(const std::vector<Song>& songs,
+                                       const std::vector<unsigned char>& movable) {
+    std::vector<int> slots;
     for (size_t i=0;i<songs.size();++i) {
         if (songs[i].type==2) break;
-        if (songs[i].type==1) {
-            if (!groups.back().empty()) groups.emplace_back();
-        } else if (i<movable.size() && movable[i] && known(songs[i].key))
-            groups.back().push_back(static_cast<int>(i));
+        if (songs[i].type==0 && i<movable.size() && movable[i] && known(songs[i].key))
+            slots.push_back(static_cast<int>(i));
     }
-    return groups;
+    return slots;
+}
+
+inline int key_bucket(Key key) {
+    if (!known(key) || (key.mode!=L'A' && key.mode!=L'B')) return -1;
+    return key.number-1+(key.mode==L'B'?12:0);
 }
 
 struct RefinedOrder {
@@ -222,7 +234,19 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
                                  bool goofy, size_t budget) {
     auto order=identity(songs.size());
     Score current=score_order(songs,order,protect,goofy);
-    const auto groups=movable_groups(songs,movable);
+    const auto slots=movable_slots(songs,movable);
+    std::vector<unsigned char> available(songs.size(),0);
+    for (int slot:slots) available[slot]=1;
+    // Endpoints are fixed analysed positions for this refinement; only
+    // the songs occupying them change.
+    struct Break { int before, after, jump; };
+    std::vector<Break> breaks;
+    for (size_t i=0;i<songs.size() && songs[i].type!=2;++i) {
+        if (songs[i].type!=1) continue;
+        const auto p=break_neighbors(songs,order,i);
+        if (p.first>=0 && available[p.first] && available[p.second])
+            breaks.push_back({p.first,p.second,songs[i].jump});
+    }
     for (int pass=0;pass<12 && budget>0;++pass) {
         auto best=order;
         Score bestScore=current;
@@ -233,49 +257,74 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
             const auto score=score_order(songs,candidate,protect,goofy);
             if (score<bestScore) { bestScore=score; best=candidate; }
         };
-        // Try every pair first. Even an anchor surrounded by single
-        // unlocked slots can now borrow a song from anywhere in its group.
-        for (const auto& g:groups) {
-            for (size_t i=0;i<g.size() && budget;++i) {
-                for (size_t j=i+1;j<g.size() && budget;++j) {
-                    std::swap(candidate[g[i]],candidate[g[j]]);
-                    evaluate();
-                    std::swap(candidate[g[i]],candidate[g[j]]);
+        // A satisfied jump can require replacing BOTH neighbours at once.
+        // Testing only one at a time would temporarily break the marker,
+        // preventing the optimizer from finding another valid pair.
+        // Reserve a bounded share of the work for coordinated exchanges.
+        if (!breaks.empty() && (current.red>0 || current.broken>0 || current.yellow>0)) {
+            std::vector<int> buckets[24];
+            for (int slot:slots) {
+                const int bucket=key_bucket(songs[order[slot]].key);
+                if (bucket>=0) buckets[bucket].push_back(slot);
+            }
+            size_t pairBudget=std::min(budget,std::max<size_t>(1,budget/4));
+            for (const auto& marker:breaks) {
+                for (int p:slots) {
+                    if (!pairBudget || !budget) break;
+                    if (p==marker.before || p==marker.after) continue;
+                    const Key left=songs[order[p]].key;
+                    const int target=key_bucket({advance(left.number,marker.jump),left.mode});
+                    if (target<0) continue;
+                    for (int q:buckets[target]) {
+                        if (!pairBudget || !budget) break;
+                        if (q==p || q==marker.before || q==marker.after) continue;
+                        std::swap(candidate[marker.before],candidate[p]);
+                        std::swap(candidate[marker.after],candidate[q]);
+                        evaluate();
+                        --pairBudget;
+                        std::swap(candidate[marker.after],candidate[q]);
+                        std::swap(candidate[marker.before],candidate[p]);
+                    }
                 }
+                if (!pairBudget || !budget) break;
+            }
+        }
+        // Try exchanges across all fixed positions, including break markers.
+        for (size_t i=0;i<slots.size() && budget;++i) {
+            for (size_t j=i+1;j<slots.size() && budget;++j) {
+                std::swap(candidate[slots[i]],candidate[slots[j]]);
+                evaluate();
+                std::swap(candidate[slots[i]],candidate[slots[j]]);
             }
         }
         // Multi-slot relocation: only movable positions participate.
         if ((bestScore.red>0 || bestScore.broken>0) && budget) {
-            for (const auto& g:groups) {
-                for (size_t i=0;i<g.size() && budget;++i) {
-                    candidate=order;
-                    for (size_t j=i+1;j<g.size() && budget;++j) {
-                        std::swap(candidate[g[j-1]],candidate[g[j]]);
-                        if (j>i+1) evaluate();
-                    }
-                    candidate=order;
-                    for (size_t j=i;j>0 && budget;--j) {
-                        std::swap(candidate[g[j]],candidate[g[j-1]]);
-                        if (j<i) evaluate();
-                    }
+            for (size_t i=0;i<slots.size() && budget;++i) {
+                candidate=order;
+                for (size_t j=i+1;j<slots.size() && budget;++j) {
+                    std::swap(candidate[slots[j-1]],candidate[slots[j]]);
+                    if (j>i+1) evaluate();
+                }
+                candidate=order;
+                for (size_t j=i;j>0 && budget;--j) {
+                    std::swap(candidate[slots[j]],candidate[slots[j-1]]);
+                    if (j<i) evaluate();
                 }
             }
             candidate=order;
         }
         // If trapped at a red/break local minimum, try three-way cycles.
         if (!(bestScore<current) && (current.red>0 || current.broken>0) && budget) {
-            for (const auto& g:groups) {
-                for (size_t i=0;i<g.size() && budget;++i) {
-                    for (size_t j=i+1;j<g.size() && budget;++j) {
-                        for (size_t k=j+1;k<g.size() && budget;++k) {
-                            const int a=g[i], b=g[j], c=g[k];
-                            const int av=order[a], bv=order[b], cv=order[c];
-                            candidate[a]=bv;candidate[b]=cv;candidate[c]=av;
-                            evaluate();
-                            candidate[a]=cv;candidate[b]=av;candidate[c]=bv;
-                            evaluate();
-                            candidate[a]=av;candidate[b]=bv;candidate[c]=cv;
-                        }
+            for (size_t i=0;i<slots.size() && budget;++i) {
+                for (size_t j=i+1;j<slots.size() && budget;++j) {
+                    for (size_t k=j+1;k<slots.size() && budget;++k) {
+                        const int a=slots[i], b=slots[j], c=slots[k];
+                        const int av=order[a], bv=order[b], cv=order[c];
+                        candidate[a]=bv;candidate[b]=cv;candidate[c]=av;
+                        evaluate();
+                        candidate[a]=cv;candidate[b]=av;candidate[c]=bv;
+                        evaluate();
+                        candidate[a]=av;candidate[b]=bv;candidate[c]=cv;
                     }
                 }
             }
