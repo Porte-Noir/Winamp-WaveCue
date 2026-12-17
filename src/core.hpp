@@ -63,6 +63,19 @@ inline int64_t clamp_ms(int64_t ms, int64_t duration_ms) {
     return std::clamp<int64_t>(ms, 0, std::max<int64_t>(0, duration_ms));
 }
 
+// Waveform ownership: selection changes may cancel only Selected jobs.
+// A shared selection waits for the independent Playing job.
+enum class WaveQueue { None, Selected, Playing };
+
+inline WaveQueue next_wave_queue(bool selected_pending, bool playing_pending) {
+    if (playing_pending) return WaveQueue::Playing;
+    return selected_pending ? WaveQueue::Selected : WaveQueue::None;
+}
+
+inline WaveQueue selected_wave_owner(bool same_path, bool playing_loading) {
+    return same_path && playing_loading ? WaveQueue::Playing : WaveQueue::Selected;
+}
+
 // A manual playlist estimate models one sequential pass from the start.
 // OUT is an audible-position trigger, not the end of the outgoing fade.
 struct PlaylistTiming {

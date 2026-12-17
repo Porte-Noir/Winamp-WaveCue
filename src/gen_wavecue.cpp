@@ -154,7 +154,8 @@ std::wstring g_switchPendingPath;
 int64_t g_switchPendingMs = -1;
 ULONGLONG g_switchPendingUntil = 0;
 bool g_wasStopped = true;
-bool g_isLoading = false;
+wavecue::WaveQueue g_selectedLoad = wavecue::WaveQueue::None; // UI thread only
+bool SelectedLoading() { return g_selectedLoad != wavecue::WaveQueue::None; }
 std::wstring g_status = L"Selectionnez un morceau dans la playlist de Winamp.";
 
 struct WaveData {
@@ -412,10 +413,12 @@ void WorkerMain() {
             g_taskWake.wait(lk, [] { return g_workerStop || g_pendingTask != nullptr ||
                 g_pendingPlayingTask != nullptr || !g_batchTasks.empty() || !g_indexTasks.empty(); });
             if (g_workerStop) break;
-            if (g_pendingTask) {
-                task = *g_pendingTask; g_pendingTask.reset();
-            } else if (g_pendingPlayingTask) {
+            const auto foreground = wavecue::next_wave_queue(
+                !!g_pendingTask, !!g_pendingPlayingTask);
+            if (foreground == wavecue::WaveQueue::Playing) {
                 task = *g_pendingPlayingTask; g_pendingPlayingTask.reset();
+            } else if (foreground == wavecue::WaveQueue::Selected) {
+                task = *g_pendingTask; g_pendingTask.reset();
             } else if (!g_batchTasks.empty()) {
                 task = g_batchTasks.front(); g_batchTasks.pop_front();
             } else {
@@ -1118,7 +1121,7 @@ void CancelAnalysis() {
     std::lock_guard<std::mutex> lk(g_taskMutex);
     g_pendingTask.reset();
     g_completed.reset();
-    g_isLoading = false;
+    g_selectedLoad = wavecue::WaveQueue::None;
     g_progress = 0;
 }
 
@@ -1141,6 +1144,8 @@ void SyncSelectedWaveToPlaying() {
     if (!g_wave || g_selectedPath.empty() || g_playingPath.empty() ||
         _wcsicmp(g_selectedPath.c_str(), g_playingPath.c_str()) != 0) return;
     g_playingWave = g_wave;
+    g_playingMetaKey = g_wave->harmonicKey;
+    g_playingMetaBpm = g_wave->bpm;
     if (g_hwnd) InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
 }
 
@@ -1197,13 +1202,15 @@ void ChangeSelected(int index, const std::wstring& path) {
 
 void RequestLoad() {
     if (g_selectedPath.empty()) return;
+    // Drop only old selection work. A playing-owned decode is independent.
+    CancelAnalysis();
     FileStamp stamp{};
     if (!ReadFileStamp(g_selectedPath, stamp)) {
         g_status = L"Fichier local introuvable (les streams ne sont pas pris en charge).";
         InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
     }
-    Task task{g_selectedPath, stamp, ++g_generation};
+    Task task{g_selectedPath, stamp, g_generation.load()};
     ApplyAnalysisChoices(task);
     ReadTrackMetadata(task,g_selectedMetaKey,g_selectedMetaBpm);
     if (auto cached = LoadCache(task)) {
@@ -1213,7 +1220,7 @@ void RequestLoad() {
         if (ready) {
             g_lastAnalysisMetrics = AnalysisMetrics(*g_wave, task);
             UpdateAnalysisMetricsLabel();
-            g_isLoading = false;
+            g_selectedLoad = wavecue::WaveQueue::None;
             g_status = L"Waveform et tonalite lues depuis le cache.";
             RefreshButtonLayout();
             InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -1223,10 +1230,11 @@ void RequestLoad() {
         g_status = L"Waveform en cache. Detection harmonique experimentale...";
     } else g_wave.reset();
     g_progress = 0;
-    g_isLoading = true;
-    // Actually Playing is already decoding this exact file: reuse its
-    // completed waveform instead of queueing a second full decode.
-    if(g_playingLoading && _wcsicmp(g_playingPath.c_str(),g_selectedPath.c_str())==0) {
+    // Share a playing-owned job, without giving the selection permission to
+    // cancel it. Otherwise submit a normal, cancellable selection request.
+    g_selectedLoad = wavecue::selected_wave_owner(
+        _wcsicmp(g_playingPath.c_str(), g_selectedPath.c_str()) == 0, g_playingLoading);
+    if (g_selectedLoad == wavecue::WaveQueue::Playing) {
         g_status=L"Waveform en cours de chargement (Actually Playing)...";
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return;
@@ -1251,27 +1259,29 @@ void AcceptWorkerResult() {
     if (playingDone && playingDone->task.generation == g_playGeneration.load() &&
         _wcsicmp(playingDone->task.path.c_str(), g_playingPath.c_str()) == 0) {
         g_playingLoading = false;
-        g_playingWave = std::move(playingDone->wave);
-        if(g_playingWave) {
-            g_playingMetaKey=g_playingWave->harmonicKey;
-            g_playingMetaBpm=g_playingWave->bpm;
-        }
-        if (g_playingWave &&
-            _wcsicmp(g_playingPath.c_str(),g_selectedPath.c_str())==0 &&
-            g_isLoading) {
-            g_wave=g_playingWave;
-            g_isLoading=false;
-            g_selectedMetaKey=g_wave->harmonicKey;
-            g_selectedMetaBpm=g_wave->bpm;
-            g_status=L"Waveform prete (partagee avec Actually Playing).";
-            SyncSelectedWaveToPlaying();
-            RefreshButtonLayout();
-            InvalidateRect(g_hwnd,&g_plot,FALSE);
-        }
-        if (g_playingWave) {
+        const bool success = !!playingDone->wave;
+        if (success) {
+            g_playingWave = std::move(playingDone->wave);
+            g_playingMetaKey = g_playingWave->harmonicKey;
+            g_playingMetaBpm = g_playingWave->bpm;
             g_lastAnalysisMetrics = AnalysisMetrics(*g_playingWave, playingDone->task);
             UpdateAnalysisMetricsLabel();
         }
+        // Finish a shared selection on success OR failure, but never touch a
+        // different selection that has since queued its own analysis.
+        if (g_selectedLoad == wavecue::WaveQueue::Playing &&
+            _wcsicmp(g_playingPath.c_str(), g_selectedPath.c_str()) == 0) {
+            g_selectedLoad = wavecue::WaveQueue::None;
+            if (g_playingWave) {
+                g_wave = g_playingWave;
+                g_selectedMetaKey = g_wave->harmonicKey;
+                g_selectedMetaBpm = g_wave->bpm;
+            }
+            g_status = success ? L"Waveform prete (partagee avec Actually Playing)." :
+                (playingDone->error.empty() ? L"Impossible d'analyser ce fichier." : playingDone->error);
+            InvalidateRect(g_hwnd, &g_plot, FALSE);
+        }
+        RefreshButtonLayout();
         InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
     }
     std::unique_ptr<Result> done;
@@ -1280,7 +1290,7 @@ void AcceptWorkerResult() {
         done = std::move(g_completed);
     }
     if (!done || !TaskCurrent(done->task) || done->task.path != g_selectedPath) return;
-    g_isLoading = false;
+    g_selectedLoad = wavecue::WaveQueue::None;
     g_wave = std::move(done->wave);
     if (g_wave) {
         g_selectedMetaKey=g_wave->harmonicKey;
@@ -1289,15 +1299,6 @@ void AcceptWorkerResult() {
         UpdateAnalysisMetricsLabel();
     }
     SyncSelectedWaveToPlaying();
-    if(g_wave && _wcsicmp(g_selectedPath.c_str(),g_playingPath.c_str())==0) {
-        // A pending Playing request for this path can use this exact object.
-        g_playingWave=g_wave;
-        g_playingLoading=false;
-        std::lock_guard<std::mutex> lk(g_taskMutex);
-        if(g_pendingPlayingTask && _wcsicmp(g_pendingPlayingTask->path.c_str(),
-                                            g_selectedPath.c_str())==0)
-            g_pendingPlayingTask.reset();
-    }
     RefreshButtonLayout();
     g_status = g_wave ? L"Waveform prete. " + g_lastAnalysisMetrics
                       : (done->error.empty() ? L"Impossible d'analyser ce fichier." : done->error);
@@ -1325,6 +1326,7 @@ bool IsInPlot(POINT pt) {
 }
 
 void ResetPlayingWave() {
+    const bool resumeSelection = g_selectedLoad == wavecue::WaveQueue::Playing;
     ++g_playGeneration;
     g_playingWave.reset();
     g_playingLoading = false;
@@ -1332,6 +1334,12 @@ void ResetPlayingWave() {
         std::lock_guard<std::mutex> lk(g_taskMutex);
         g_pendingPlayingTask.reset();
         g_completedPlaying.reset();
+    }
+    // Playback moved away before the shared waveform finished. The selected
+    // file is still wanted; give it its own independent job instead.
+    if (resumeSelection) {
+        g_selectedLoad = wavecue::WaveQueue::None;
+        if (!g_selectedPath.empty()) RequestLoad();
     }
 }
 
@@ -1355,10 +1363,15 @@ void RequestPlayingLoad() {
         InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
         if (AnalysisComplete(*g_playingWave, task)) return;
     }
-    // Selected Track may already be decoding this exact file.
-    // Its completed waveform will be shared with Actually Playing.
-    if (g_isLoading && _wcsicmp(path.c_str(), g_selectedPath.c_str()) == 0)
-        return;
+    // If this playing file is currently owned by Selected Track, transfer
+    // the request to Playing. Browsing then cancels only the selection's
+    // interest, not the actual playing waveform job.
+    if (SelectedLoading() && _wcsicmp(path.c_str(), g_selectedPath.c_str()) == 0) {
+        CancelAnalysis();
+        g_selectedLoad = wavecue::WaveQueue::Playing;
+        g_status = L"Waveform en cours de chargement (Actually Playing)...";
+        InvalidateRect(g_hwnd, &g_plot, FALSE);
+    }
     g_playingLoading = true;
     {
         std::lock_guard<std::mutex> lk(g_taskMutex);
@@ -1761,8 +1774,10 @@ void DrawWave(HDC dc) {
     }
     Line(dc, inner.left, cy, inner.right, cy, RGB(35, 38, 45));
     if (!g_wave || g_wave->rms.empty()) {
-        std::wstring msg = g_isLoading
-            ? L"ANALYSE EN COURS : " + std::to_wstring(g_progress.load()) + L" %"
+        std::wstring msg = SelectedLoading()
+            ? (g_selectedLoad == wavecue::WaveQueue::Playing
+                ? L"ANALYSE DU MORCEAU EN LECTURE..."
+                : L"ANALYSE EN COURS : " + std::to_wstring(g_progress.load()) + L" %")
             : (g_status.find(L"Echec") != std::wstring::npos ||
                g_status.find(L"Erreur") != std::wstring::npos ||
                g_status.find(L"indisponible") != std::wstring::npos ||
@@ -1771,7 +1786,7 @@ void DrawWave(HDC dc) {
                g_status.find(L"Aucune") != std::wstring::npos)
                   ? g_status : L"WAVEFORM NON CHARGEE";
         Text(dc, msg, inner, MUTED, DT_CENTER | DT_WORDBREAK | DT_VCENTER, g_bigFont);
-        if (g_isLoading) {
+        if (g_selectedLoad == wavecue::WaveQueue::Selected) {
             RECT bar{inner.left + 20, cy + 45, inner.right - 20, cy + 51};
             RectFill(dc, bar, BORDER);
             bar.right = bar.left + (bar.right - bar.left) * g_progress.load() / 100;
@@ -1853,12 +1868,12 @@ void DrawPlayingWave(HDC dc) {
     auto oldWave = g_wave;
     auto oldCues = g_cues;
     auto oldSelectedPath = g_selectedPath;
-    bool oldLoading = g_isLoading;
+    const auto oldLoading = g_selectedLoad;
     g_plot = g_playingPlot;
     g_wave = g_playingWave;
     g_cues = g_playbackCues;
     g_selectedPath = g_playingPath;
-    g_isLoading = false;
+    g_selectedLoad = wavecue::WaveQueue::None;
     DrawWave(dc);
     if (g_streamDelayEnabled) {
         if (g_delayedPlayhead >= 0 && g_wave && g_wave->duration_ms > 0) {
@@ -1887,7 +1902,7 @@ void DrawPlayingWave(HDC dc) {
     g_wave = oldWave;
     g_cues = oldCues;
     g_selectedPath = oldSelectedPath;
-    g_isLoading = oldLoading;
+    g_selectedLoad = oldLoading;
 }
 
 void Paint(HWND hwnd) {
@@ -2842,7 +2857,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             PollWinamp();
             UpdateCueGateStatus();
             if (selectedBefore == g_selectedPath &&
-                (oldPlayhead != g_playheadMs || g_isLoading))
+                (oldPlayhead != g_playheadMs || SelectedLoading()))
                 InvalidateRect(hwnd, &g_plot, FALSE);
             if (oldPlayhead != g_playheadMs)
                 InvalidateRect(hwnd, &g_playingPlot, FALSE);

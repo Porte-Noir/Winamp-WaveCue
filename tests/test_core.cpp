@@ -4,6 +4,14 @@
 #include <iostream>
 int main() {
     using namespace wavecue;
+    // Playback owns its analysis even when both panels want the same file.
+    CHECK(next_wave_queue(false, false) == WaveQueue::None);
+    CHECK(next_wave_queue(true, false) == WaveQueue::Selected);
+    CHECK(next_wave_queue(false, true) == WaveQueue::Playing);
+    CHECK(next_wave_queue(true, true) == WaveQueue::Playing);
+    CHECK(selected_wave_owner(true, true) == WaveQueue::Playing);
+    CHECK(selected_wave_owner(false, true) == WaveQueue::Selected);
+    CHECK(selected_wave_owner(true, false) == WaveQueue::Selected);
     Cues c;
     CHECK(add_mark(c, 2000, 30000));
     CHECK(add_mark(c, 1000, 30000));
