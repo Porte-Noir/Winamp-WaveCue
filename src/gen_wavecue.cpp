@@ -66,6 +66,11 @@
 #define IPC_CB_MISC 603
 #define IPC_CB_MISC_STATUS 2
 #define IPC_GETOUTPUTPLUGIN 625
+#define IPC_GETINIFILE 334
+#define IPC_GETINIFILEW 1334
+#define IPC_GET_EXTENDED_FILE_INFO 290
+#define IPC_GET_EXTENDED_FILE_INFOW 3026
+#define TIMER_PLAYLIST_TOTAL 12
 
 struct winampGeneralPurposePlugin {
     int version;
@@ -234,7 +239,22 @@ int g_hover = 0;
 constexpr int BUTTON_LOAD = 1, BUTTON_SEEK = 2, BUTTON_START = 3,
               BUTTON_END = 4, BUTTON_DELETE = 5, BUTTON_AUTO = 6,
               BUTTON_PLAYING_AUTO = 7, BUTTON_PLAYING_LOAD = 8, BUTTON_MASTER_AUTO = 9,
-              BUTTON_STREAM_DELAY = 10, BUTTON_SWITCH = 11;
+              BUTTON_STREAM_DELAY = 10, BUTTON_SWITCH = 11, BUTTON_PLAYLIST_TOTAL = 12;
+
+// All playlist-clock state is on the UI thread; no permanent scan or audio hook.
+struct PlaylistClockJob {
+    std::vector<std::wstring> paths;
+    std::vector<wavecue::PlaylistTiming> timings;
+    size_t next = 0;
+    size_t known = 0, missing = 0, unknown = 0;
+    bool masterAuto = true, fadeKnown = false;
+    int64_t naturalFade = 0, stopFade = 0;
+};
+std::unique_ptr<PlaylistClockJob> g_playlistClock;
+int64_t g_playlistTotal = -1;
+bool g_playlistPartial = false, g_playlistClockInTick = false;
+RECT g_playlistClockLabel{}, g_playlistClockValue{};
+bool g_playlistClockCompact = false;
 
 std::wstring FileLabel(const std::wstring& path) {
     size_t pos = path.find_last_of(L"\\/");
@@ -498,6 +518,198 @@ std::wstring PlaylistPath(int index) {
     return wide;
 }
 
+
+
+// Winamp SDK IPC_GET_EXTENDED_FILE_INFO[W], length is in milliseconds.
+struct PlaylistLengthInfoW {
+    const wchar_t* filename;
+    const wchar_t* metadata;
+    wchar_t* ret;
+    size_t retlen;
+};
+struct PlaylistLengthInfoA {
+    const char* filename;
+    const char* metadata;
+    char* ret;
+    size_t retlen;
+};
+constexpr int64_t kMaxClockTrackMs = 31LL * 24 * 60 * 60 * 1000;
+
+int64_t ParseClockNumber(const wchar_t* text, int64_t maximum) {
+    wchar_t* end = nullptr;
+    const int64_t n = std::wcstoll(text, &end, 10);
+    if (end == text) return -1;
+    while (*end && std::iswspace(*end)) ++end;
+    return *end || n < 0 || n > maximum ? -1 : n;
+}
+
+std::wstring ClockIniPath() {
+    const auto wide = SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETINIFILEW);
+    if (wide > 1) return reinterpret_cast<const wchar_t*>(wide);
+    const auto narrow = SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETINIFILE);
+    if (narrow <= 1) return {};
+    const auto* path = reinterpret_cast<const char*>(narrow);
+    const int count = MultiByteToWideChar(CP_ACP, 0, path, -1, nullptr, 0);
+    if (count <= 1) return {};
+    std::wstring result(static_cast<size_t>(count), L'\0');
+    MultiByteToWideChar(CP_ACP, 0, path, -1, &result[0], count);
+    result.pop_back();
+    return result;
+}
+
+int64_t ClockDsOption(const std::wstring& ini, const std::wstring& key) {
+    wchar_t buf[32]{};
+    GetPrivateProfileStringW(L"out_ds", key.c_str(), L"", buf, 32, ini.c_str());
+    return ParseClockNumber(buf, 600000);
+}
+
+int64_t ClockDsFade(const std::wstring& ini, const std::wstring& key) {
+    const auto on = ClockDsOption(ini, key + L".on");
+    if (on == 0) return 0;
+    if (on != 1) return -1;
+    const auto useDefault = ClockDsOption(ini, key + L".usedef");
+    if (useDefault == 1) return ClockDsOption(ini, L"cfg_def_fade");
+    if (useDefault == 0) return ClockDsOption(ini, key + L".time");
+    return -1;
+}
+
+void ReadClockFades(PlaylistClockJob& job) {
+    const auto selected = SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETOUTPUTPLUGIN);
+    if (selected <= 1) return;
+    const char* name = reinterpret_cast<const char*>(selected);
+    const char* base = name;
+    for (const char* p = name; *p; ++p)
+        if (*p == '\\' || *p == '/') base = p + 1;
+    if (_stricmp(base, "out_ds.dll") != 0) return;
+    const auto ini = ClockIniPath();
+    if (ini.empty()) return;
+    const auto buffer = ClockDsOption(ini, L"cfg_buf_ms");
+    const auto natural = ClockDsFade(ini, L"cfg_fade_stop");
+    const auto stop = ClockDsFade(ini, L"cfg_fade_pause");
+    if (buffer < 0 || natural < 0 || stop < 0) return;
+    job.fadeKnown = true;
+    job.naturalFade = wavecue::buffered_fade(natural, buffer);
+    job.stopFade = wavecue::buffered_fade(stop, buffer);
+}
+
+int64_t ClockTrackDuration(const std::wstring& path, const FileStamp& stamp) {
+    const int64_t cached = ReadCachedDuration(path, stamp);
+    if (cached > 0) return cached;
+    wchar_t value[64]{};
+    PlaylistLengthInfoW info{path.c_str(), L"length", value, 64};
+    if (SendMessageW(g_winamp, WM_WA_IPC, reinterpret_cast<WPARAM>(&info),
+                     IPC_GET_EXTENDED_FILE_INFOW) == 1) {
+        value[63] = 0;
+        const auto n = ParseClockNumber(value, kMaxClockTrackMs);
+        if (n > 0) return n;
+    }
+    // Old Winamp 5 builds/decoders may only implement the ANSI query.
+    BOOL lossy = FALSE;
+    const int len = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, path.c_str(),
+        -1, nullptr, 0, nullptr, &lossy);
+    if (len <= 1 || lossy) return -1;
+    std::string narrow(static_cast<size_t>(len), '\0');
+    if (!WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, path.c_str(),
+        -1, &narrow[0], len, nullptr, &lossy) || lossy) return -1;
+    char result[64]{};
+    PlaylistLengthInfoA oldInfo{narrow.c_str(), "length", result, 64};
+    if (SendMessageW(g_winamp, WM_WA_IPC, reinterpret_cast<WPARAM>(&oldInfo),
+                     IPC_GET_EXTENDED_FILE_INFO) != 1) return -1;
+    result[63] = 0;
+    wchar_t converted[64]{};
+    if (!MultiByteToWideChar(CP_ACP, 0, result, -1, converted, 64)) return -1;
+    const auto n = ParseClockNumber(converted, kMaxClockTrackMs);
+    return n > 0 ? n : -1;
+}
+
+std::wstring PlaylistClockText() {
+    if (g_playlistClock) return L"CALCULATING...";
+    if (g_playlistTotal < 0) return L"--:--:--";
+    const uint64_t sec = static_cast<uint64_t>(g_playlistTotal + 500) / 1000;
+    wchar_t buf[32]{};
+    swprintf_s(buf, 32, L"~%02llu:%02llu:%02llu", sec / 3600, (sec / 60) % 60, sec % 60);
+    return buf;
+}
+
+void FinishPlaylistClock(HWND hwnd) {
+    KillTimer(hwnd, TIMER_PLAYLIST_TOTAL);
+    auto job = std::move(g_playlistClock);
+    if (!job) return;
+    g_playlistPartial = job->unknown > 0 || job->missing > 0 || !job->fadeKnown;
+    g_playlistTotal = (job->known || job->paths.empty()) ?
+        wavecue::playlist_total_ms(job->timings, job->naturalFade, job->stopFade) : -1;
+    g_status = L"Playlist estimee : " + std::to_wstring(job->known) + L" titre(s)";
+    if (job->missing) g_status += L", " + std::to_wstring(job->missing) + L" introuvable(s)";
+    if (job->unknown) g_status += L", " + std::to_wstring(job->unknown) + L" duree(s) inconnue(s)";
+    if (!job->fadeKnown) g_status += L" | transitions non determinees";
+    else g_status += L" | fondu limite: " + TimeLabel(job->naturalFade) + L" / " +
+        TimeLabel(job->stopFade);
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void TickPlaylistClock(HWND hwnd) {
+    if (!g_playlistClock || g_playlistClockInTick) return;
+    g_playlistClockInTick = true;
+    auto& job = *g_playlistClock;
+    const ULONGLONG start = GetTickCount64();
+    // Yield between batches so the existing Winamp/Cue polling remains live.
+    for (int count = 0; count < 4 && job.next < job.paths.size(); ++count) {
+        const auto& path = job.paths[job.next++];
+        FileStamp stamp{};
+        if (path.find(L"://") != std::wstring::npos ||
+            (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\')) {
+            // Avoid internet/UNC queries during a simple local playlist scan.
+            ++job.unknown;
+            job.timings.push_back({});
+        } else if (path.empty() || !ReadFileStamp(path, stamp)) {
+            ++job.missing;
+        } else {
+            const auto duration = ClockTrackDuration(path, stamp);
+            if (duration > 0) {
+                job.timings.push_back(wavecue::playlist_timing(duration, LoadCues(path), job.masterAuto));
+                ++job.known;
+            } else {
+                job.timings.push_back({});
+                ++job.unknown;
+            }
+        }
+        if (GetTickCount64() - start >= 12) break;
+    }
+    g_playlistClockInTick = false;
+    if (job.next == job.paths.size()) FinishPlaylistClock(hwnd);
+}
+
+void StartPlaylistClock(HWND hwnd) {
+    if (!g_winamp || !IsWindow(g_winamp) || g_playlistClockInTick) return;
+    KillTimer(hwnd, TIMER_PLAYLIST_TOTAL);
+    auto job = std::make_unique<PlaylistClockJob>();
+    job->masterAuto = g_masterAuto;
+    ReadClockFades(*job);
+    const int count = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTLENGTH));
+    if (count < 0) {
+        g_playlistClock.reset();
+        g_playlistTotal = -1;
+        g_status = L"Playlist indisponible.";
+        return;
+    }
+    // Snapshot the order, including repeated titles. The result stays static
+    // until the next click, even if Winamp's playlist is later edited.
+    job->paths.reserve(static_cast<size_t>(count));
+    job->timings.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) job->paths.push_back(PlaylistPath(i));
+    g_playlistClock = std::move(job);
+    g_playlistTotal = -1;
+    g_playlistPartial = false;
+    if (count == 0) {
+        FinishPlaylistClock(hwnd);
+    } else if (!SetTimer(hwnd, TIMER_PLAYLIST_TOTAL, 20, nullptr)) {
+        g_playlistClock.reset();
+        g_status = L"Calcul du temps indisponible.";
+    } else {
+        g_status = L"Calcul de la playlist (durees et reperes uniquement)...";
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
 
 // Early Cue-In: DirectSound output callbacks. SDK Out_Module v0x10 and v0x11
 // share the same 32-bit layout; v0x11 only changes description encoding.
@@ -1363,11 +1575,23 @@ void Layout(int width, int height) {
                 ? !g_selectedPath.empty() : !g_selectedPath.empty() && !!g_wave});
         x += b.w + 7;
     }
+
+    const int clockLeft = right - 28;
+    g_buttons.push_back({BUTTON_PLAYLIST_TOTAL, {clockLeft, 281, right, 309}, L"", true});
+    g_playlistClockCompact = clockLeft - x < 135;
+    if (g_playlistClockCompact) {
+        g_playlistClockLabel = {right - 215, 249, right, 278};
+        g_playlistClockValue = g_playlistClockLabel;
+    } else {
+        g_playlistClockLabel = {clockLeft - 135, 249, right, 278};
+        g_playlistClockValue = {clockLeft - 135, 281, clockLeft - 7, 309};
+    }
     g_plot = {left, 322, right, std::max(426, height - 82)};
 }
 
 bool ButtonActive(const Button& b) {
-    return (b.id == BUTTON_MASTER_AUTO && g_masterAuto) ||
+    return (b.id == BUTTON_PLAYLIST_TOTAL && g_playlistClock) ||
+        (b.id == BUTTON_MASTER_AUTO && g_masterAuto) ||
         (b.id == BUTTON_STREAM_DELAY && g_streamDelayEnabled) ||
         (b.id == BUTTON_SEEK && g_mode == ModeSeek) ||
         (b.id == BUTTON_SWITCH && g_mode == ModeSwitch) ||
@@ -1427,8 +1651,26 @@ void DrawButtons(HDC dc) {
         Line(dc, b.bounds.right - 1, b.bounds.bottom - 1, b.bounds.left, b.bounds.bottom - 1, dark);
         RECT label = b.bounds;
         if (pressed) OffsetRect(&label, 1, 1);
-        Text(dc, b.text, label, !b.enabled ? RGB(94, 93, 113) :
-             pressed ? LCD : TEXT, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+        if (b.id == BUTTON_PLAYLIST_TOTAL) {
+            // GDI stopwatch icon: no external asset, font or new dependency.
+            const int cx = (label.left + label.right) / 2;
+            const int cy = (label.top + label.bottom) / 2 + 1;
+            const COLORREF ink = pressed ? LCD : TEXT;
+            HPEN pen = CreatePen(PS_SOLID, 1, ink);
+            HGDIOBJ oldPen = SelectObject(dc, pen);
+            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+            Ellipse(dc, cx - 7, cy - 7, cx + 8, cy + 8);
+            MoveToEx(dc, cx, cy, nullptr); LineTo(dc, cx, cy - 5);
+            MoveToEx(dc, cx, cy, nullptr); LineTo(dc, cx + 4, cy + 2);
+            SelectObject(dc, oldBrush);
+            SelectObject(dc, oldPen);
+            DeleteObject(pen);
+            Line(dc, cx - 2, cy - 10, cx + 3, cy - 10, ink);
+            Line(dc, cx, cy - 10, cx, cy - 7, ink);
+        } else {
+            Text(dc, b.text, label, !b.enabled ? RGB(94, 93, 113) :
+                 pressed ? LCD : TEXT, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+        }
     }
 }
 
@@ -1671,10 +1913,22 @@ void Paint(HWND hwnd) {
     Line(dc, 22, 242, w - 22, 242, BORDER);
     RECT selectedLabel{22, 249, 174, 278};
     Text(dc, L"SELECTED TRACK", selectedLabel, SECTION_YELLOW, DT_SINGLELINE | DT_VCENTER);
-    RECT selectedFile{176, 249, w - 22, 278};
+    RECT selectedFile{176, 249, std::max(177L, g_playlistClockLabel.left - 8), 278};
     Text(dc, g_selectedPath.empty() ? L"Aucun morceau selectionne" : FileLabel(g_selectedPath),
          selectedFile, LCD, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     DrawButtons(dc);
+    const std::wstring clockValue = PlaylistClockText();
+    const COLORREF clockColor = g_playlistPartial ? SECTION_YELLOW : LCD;
+    const std::wstring clockTitle = g_playlistPartial ? L"PARTIAL TOTAL" : L"PLAYLIST TOTAL";
+    if (g_playlistClockCompact) {
+        Text(dc, clockTitle + L"  " + clockValue, g_playlistClockLabel, clockColor,
+             DT_SINGLELINE | DT_RIGHT | DT_VCENTER | DT_END_ELLIPSIS);
+    } else {
+        Text(dc, clockTitle, g_playlistClockLabel, MUTED, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+        Text(dc, clockValue, g_playlistClockValue, clockColor,
+             DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+             g_playlistClock ? g_font : g_bigFont);
+    }
     DrawDelaySlider(dc);
     DrawWave(dc);
     RECT status{22, h - 53, w - 22, h - 31};
@@ -1752,6 +2006,7 @@ bool MoveMarker(int64_t ms) {
 
 void ActivateButton(int id) {
     switch (id) {
+    case BUTTON_PLAYLIST_TOTAL: StartPlaylistClock(g_hwnd); break;
     case BUTTON_STREAM_DELAY:
         g_streamDelayEnabled = !g_streamDelayEnabled;
         UpdateDelayedPlayhead();
@@ -2575,6 +2830,10 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_TIMER:
+        if (wparam == TIMER_PLAYLIST_TOTAL) {
+            TickPlaylistClock(hwnd);
+            return 0;
+        }
         if (wparam == TIMER_POLL) {
             const std::wstring selectedBefore = g_selectedPath;
             const auto oldPlayhead = g_playheadMs;
@@ -2693,6 +2952,8 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_POLL);
+        KillTimer(hwnd, TIMER_PLAYLIST_TOTAL);
+        g_playlistClock.reset();
         return 0;
     default:
         break;

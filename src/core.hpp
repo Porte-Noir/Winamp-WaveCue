@@ -63,4 +63,49 @@ inline int64_t clamp_ms(int64_t ms, int64_t duration_ms) {
     return std::clamp<int64_t>(ms, 0, std::max<int64_t>(0, duration_ms));
 }
 
+// A manual playlist estimate models one sequential pass from the start.
+ // OUT is an audible-position trigger, not the end of the outgoing fade.
+struct PlaylistTiming {
+    int64_t full_ms = 0;     // duration after an active, valid IN
+    int64_t played_ms = 0;   // duration up to an active, valid OUT (or EOF)
+};
+
+inline PlaylistTiming playlist_timing(int64_t duration, const Cues& cues, bool master_auto) {
+    if (duration <= 0) return {};
+    const bool apply = master_auto && cues.auto_apply && valid_range(cues, duration);
+    const int64_t start = apply && cues.start_ms >= 0 ? cues.start_ms : 0;
+    const int64_t end = apply && cues.end_ms >= 0 ? cues.end_ms : duration;
+    return {duration - start, end - start};
+}
+
+// DirectSound fadeouts are bounded by the amount of buffered audio. The
+// configured buffer is an upper bound, not a delay to add per song.
+inline int64_t buffered_fade(int64_t fade_ms, int64_t buffer_ms) {
+    return std::max<int64_t>(0, std::min(fade_ms, buffer_ms));
+}
+
+inline int64_t playlist_total_ms(const std::vector<PlaylistTiming>& tracks,
+                                int64_t natural_fade_ms, int64_t stop_fade_ms) {
+    int64_t total = 0;
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        const auto& t = tracks[i];
+        if (t.full_ms <= 0) continue; // unknown duration: no invented overlap
+        int64_t contribution = t.played_ms;
+        if (i + 1 < tracks.size()) {
+            const auto& next = tracks[i + 1];
+            const int64_t overlap = std::max<int64_t>(0, std::min(
+                {natural_fade_ms, t.full_ms, next.played_ms}));
+            // The first of natural crossfade and OUT wins. Never subtract a
+            // second fade from a cue that already triggers the next track.
+            contribution = std::min(contribution, t.full_ms - overlap);
+        } else {
+            // With no successor, any buffered stop fade may still be heard.
+            contribution += std::max<int64_t>(0, std::min(
+                stop_fade_ms, t.full_ms - t.played_ms));
+        }
+        total += contribution;
+    }
+    return total;
+}
+
 } // namespace wavecue

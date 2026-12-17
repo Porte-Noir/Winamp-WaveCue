@@ -186,6 +186,22 @@ void WriteTrackMetadata(const Task& task,int key,int bpm) {
         DeleteFileW(temporary.c_str());
 }
 
+
+// Only a verified header is needed for the playlist clock; never load the
+// peak/RMS arrays or start a waveform-analysis job.
+int64_t ReadCachedDuration(const std::wstring& path, const FileStamp& stamp) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, CachePath(path).c_str(), L"rb") != 0 || !f) return -1;
+    CacheHeader hdr{};
+    const bool ok = fread(&hdr, sizeof hdr, 1, f) == 1 &&
+        hdr.magic == CACHE_MAGIC && hdr.version == RMS_CACHE_VERSION &&
+        hdr.file_size == stamp.size && hdr.last_write == stamp.modified &&
+        hdr.interval_ms == 50 && hdr.peak_count > 0 && hdr.peak_count <= 1000000 &&
+        hdr.duration_ms > 0 && hdr.duration_ms <= 31ULL * 24 * 60 * 60 * 1000;
+    fclose(f);
+    return ok ? static_cast<int64_t>(hdr.duration_ms) : -1;
+}
+
 std::shared_ptr<WaveData> LoadCache(const Task& task) {
     FILE* f = nullptr;
     if (_wfopen_s(&f, CachePath(task.path).c_str(), L"rb") != 0 || !f) return {};
