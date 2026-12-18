@@ -1,3 +1,4 @@
+#include "../src/preview_audio.hpp"
 #include "../src/core.hpp"
 #include "../src/planner_search.hpp"
 #include <cstdlib>
@@ -5,6 +6,15 @@
 #include <iostream>
 int main() {
     using namespace wavecue;
+    CHECK(!preview::can_open(L"song.flac",L""));
+    CHECK(!preview::can_open(L"https://example.com/song",L"headset"));
+    CHECK(preview::can_open(L"song.flac",L"headset"));
+    CHECK(preview::scale(-32768,25)==-8192);
+    CHECK(preview::scale(32767,120)==32767);
+    CHECK(preview::scale(2000,0)==0);
+    CHECK(preview::position(5000,48000,4800,48000)==5900);
+    CHECK(preview::skip_frames(2000,15000000,44100)==22050);
+    CHECK(preview::skip_frames(2000,21000000,44100)==0);
     // Playback owns its analysis even when both panels want the same file.
     CHECK(next_wave_queue(false, false) == WaveQueue::None);
     CHECK(next_wave_queue(true, false) == WaveQueue::Selected);

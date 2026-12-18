@@ -31,6 +31,15 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <chrono>
+#include <cstring>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <initguid.h>
+#include <functiondiscoverykeys_devpkey.h>
+#undef INITGUID
+#include <wrl/client.h>
+#include "preview_audio.hpp"
 #include "core.hpp"
 #include "planner_search.hpp"
 #include "harmonic_probe.hpp"
@@ -226,7 +235,7 @@ constexpr COLORREF START = RGB(127, 220, 105);
 constexpr COLORREF END = RGB(234, 112, 126);
 
 RECT g_plot = {34, 130, 1040, 435};
-enum Mode { ModeNone, ModeSeek, ModeStart, ModeEnd, ModeDelete, ModeSwitch };
+enum Mode { ModeNone, ModeSeek, ModeStart, ModeEnd, ModeDelete, ModeSwitch, ModePreview };
 Mode g_mode = ModeNone;
 enum Marker { MarkerNone, MarkerCue, MarkerStart, MarkerEnd };
 Marker g_marker = MarkerNone;
@@ -241,7 +250,7 @@ int g_hover = 0;
 constexpr int BUTTON_LOAD = 1, BUTTON_SEEK = 2, BUTTON_START = 3,
               BUTTON_END = 4, BUTTON_DELETE = 5, BUTTON_AUTO = 6,
               BUTTON_PLAYING_AUTO = 7, BUTTON_PLAYING_LOAD = 8, BUTTON_MASTER_AUTO = 9,
-              BUTTON_STREAM_DELAY = 10, BUTTON_SWITCH = 11, BUTTON_PLAYLIST_TOTAL = 12;
+              BUTTON_STREAM_DELAY = 10, BUTTON_SWITCH = 11, BUTTON_PLAYLIST_TOTAL = 12, BUTTON_PREVIEW = 13;
 
 // All playlist-clock state is on the UI thread; no permanent scan or audio hook.
 struct PlaylistClockJob {
@@ -385,6 +394,42 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 }
 
 #include "audio_decode.inc"
+#include "preview_engine.inc"
+
+constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242;
+audition::Player previewPlayer;
+std::wstring previewEndpoint;
+std::vector<audition::Endpoint> previewDevices;
+void ShowPropertiesWindow();
+void ShowPropertiesPage(int page);
+void StopPreview() {
+    previewPlayer.stop();
+    if(g_mode==ModePreview) g_mode=ModeNone;
+}
+void SavePreview() {
+    const auto file=g_dataDir+L"\\preview.ini";
+    if(!WritePrivateProfileStringW(L"Preview",L"Endpoint",previewEndpoint.c_str(),file.c_str()) ||
+       !WritePrivateProfileStringW(L"Preview",L"Volume",std::to_wstring(previewPlayer.volume.load()).c_str(),file.c_str()))
+        g_status=L"PREVIEW : sauvegarde des preferences impossible.";
+}
+void LoadPreview() {
+    const auto file=g_dataDir+L"\\preview.ini";
+    wchar_t id[1024]{};
+    GetPrivateProfileStringW(L"Preview",L"Endpoint",L"",id,1024,file.c_str());
+    previewEndpoint=id;
+    previewPlayer.volume=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"Volume",25,file.c_str()),0,100);
+}
+void PollPreview(HWND hwnd) {
+    if(g_mode!=ModePreview) return;
+    const auto state=previewPlayer.status.load();
+    if(state==audition::Result::Idle) return;
+    if(state==audition::Result::Playing) {InvalidateRect(hwnd,&g_plot,FALSE);return;}
+    StopPreview();
+    g_status=state==audition::Result::Finished?L"PREVIEW : fin du titre.":
+        state==audition::Result::OutputError?L"PREVIEW : sortie indisponible. Verifiez Audio Preview.":
+        L"PREVIEW : lecture impossible. Verifiez le fichier ou le format.";
+    InvalidateRect(hwnd,nullptr,FALSE);
+}
 
 // Caller must hold g_taskMutex. Retry preempted work only within its original job.
 bool RetryInterruptedTaskLocked(const Task& task) {
@@ -1152,6 +1197,7 @@ void SyncSelectedWaveToPlaying() {
 
 void ChangeSelected(int index, const std::wstring& path) {
     if (g_selectedIndex == index && g_selectedPath == path) return;
+    StopPreview();
     CancelAnalysis();
     g_selectedIndex = index;
     g_selectedPath = path;
@@ -1581,14 +1627,16 @@ void Layout(int width, int height) {
     const struct { int id, w; const wchar_t* label; } specs[] = {
         {BUTTON_LOAD, 163, L"LOAD WAVEFORM"}, {BUTTON_SWITCH, 72, L"SWITCH"},
         {BUTTON_START, 82, L"SET IN"}, {BUTTON_END, 82, L"SET OUT"},
-        {BUTTON_DELETE, 80, L"DELETE"}, {BUTTON_AUTO, 125, L"AUTO IN/OUT"},
+        {BUTTON_DELETE, 80, L"DELETE"}, {BUTTON_PREVIEW, 89, L"PREVIEW"},
+        {BUTTON_AUTO, 125, L"AUTO IN/OUT"},
     };
     int x = left;
     for (const auto& b : specs) {
-        g_buttons.push_back({b.id, {x, 281, x + b.w, 309},
-            b.label, (b.id == BUTTON_LOAD || b.id == BUTTON_AUTO)
+        const int bw=b.w-(width<830?(b.id==BUTTON_LOAD?38:b.id==BUTTON_AUTO?21:5):0);
+        g_buttons.push_back({b.id, {x, 281, x + bw, 309},
+            (width<830 && b.id==BUTTON_LOAD)?L"LOAD WAVE":b.label, (b.id == BUTTON_LOAD || b.id == BUTTON_AUTO)
                 ? !g_selectedPath.empty() : !g_selectedPath.empty() && !!g_wave});
-        x += b.w + 7;
+        x += bw + 7;
     }
 
     const int clockLeft = right - 28;
@@ -1612,6 +1660,7 @@ bool ButtonActive(const Button& b) {
         (b.id == BUTTON_SWITCH && g_mode == ModeSwitch) ||
         (b.id == BUTTON_START && g_mode == ModeStart) ||
         (b.id == BUTTON_END && g_mode == ModeEnd) ||
+        (b.id == BUTTON_PREVIEW && g_mode == ModePreview) ||
         (b.id == BUTTON_DELETE && g_mode == ModeDelete) ||
         (b.id == BUTTON_AUTO && g_cues.auto_apply) ||
         (b.id == BUTTON_PLAYING_AUTO && g_playbackCues.auto_apply);
@@ -1948,10 +1997,16 @@ void Paint(HWND hwnd) {
     }
     DrawDelaySlider(dc);
     DrawWave(dc);
+    const auto previewMs=previewPlayer.positionMs.load();
+    if(g_mode==ModePreview && g_wave && previewMs>=0) {
+        const int x=XAt(previewMs);
+        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(255,163,48),2);
+    }
     RECT status{22, h - 53, w - 22, h - 31};
     Text(dc, g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     RECT tip{22, h - 29, w - 22, h - 7};
-    std::wstring hint = g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
+    std::wstring hint = g_mode == ModePreview ? L"PREVIEW : cliquez dans SELECTED TRACK pour ecouter. PREVIEW ou Echap pour arreter."
+        : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
         : g_mode == ModeSwitch ? L"SWITCH : cliquez sur SELECTED TRACK pour lancer ce morceau a cet instant."
         : g_mode == ModeStart ? L"Cliquez sur la waveform pour placer IN."
         : g_mode == ModeEnd ? L"Cliquez sur la waveform pour placer OUT."
@@ -2022,7 +2077,23 @@ bool MoveMarker(int64_t ms) {
 }
 
 void ActivateButton(int id) {
+    if(g_mode==ModePreview && (id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK ||
+        id==BUTTON_START || id==BUTTON_END || id==BUTTON_DELETE)) StopPreview();
     switch (id) {
+    case BUTTON_PREVIEW:
+        if(g_mode==ModePreview) {
+            StopPreview();g_status=L"PREVIEW : arrete.";
+        } else if(previewEndpoint.empty()) {
+            g_status=L"PREVIEW : choisissez une sortie casque dans Audio Preview.";
+            g_propertiesPage=5;
+            if(g_propertiesHwnd && IsWindow(g_propertiesHwnd)) ShowPropertiesPage(5);
+            ShowPropertiesWindow();
+        } else {
+            ClearMarker();
+            g_mode=ModePreview;
+            g_status=L"PREVIEW : cliquez dans la waveform du titre selectionne.";
+        }
+        break;
     case BUTTON_PLAYLIST_TOTAL: StartPlaylistClock(g_hwnd); break;
     case BUTTON_STREAM_DELAY:
         g_streamDelayEnabled = !g_streamDelayEnabled;
@@ -2144,6 +2215,12 @@ void ClickPlot(POINT pt) {
     // SEEK is armed for the playing panel only.
     if (g_mode == ModeSeek) return;
     const int64_t ms = MsAt(pt.x);
+    if(g_mode==ModePreview) {
+        previewPlayer.start(g_selectedPath,previewEndpoint,ms);
+        g_status=L"PREVIEW : "+TimeLabel(ms);
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
     bool ok = true;
     if (g_mode == ModeDelete) {
         if (MarkAtX(pt.x)) RemoveMarker();
@@ -2588,6 +2665,38 @@ void ShowPropertiesPage(int page) {
         g_indexProgressLabel=AddPrefControl(SS_LEFT,L"STATIC",L"",
             219,304,425,30);
         WlIndexStatus();
+    } else if(page==5) {
+        AddPrefControl(SS_LEFT,L"STATIC",L"Audio Preview",218,20,420,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Headphone output (WASAPI)",219,66,420,24);
+        HWND outputs=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,L"COMBOBOX",L"",
+            219,94,421,235,ID_PREVIEW_DEVICE);
+        previewDevices=audition::devices();
+        SendMessageW(outputs,CB_ADDSTRING,0,(LPARAM)L"Disabled - select an output");
+        int selected=0;
+        for(size_t i=0;i<previewDevices.size();++i) {
+            const auto& dev=previewDevices[i];
+            const LRESULT idx=SendMessageW(outputs,CB_ADDSTRING,0,(LPARAM)dev.name.c_str());
+            if(idx<0) continue;
+            SendMessageW(outputs,CB_SETITEMDATA,idx,i);
+            if(dev.id==previewEndpoint) selected=int(idx);
+        }
+        SendMessageW(outputs,CB_SETCURSEL,selected,0);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Preview volume",219,150,420,24);
+        HWND volume=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,L"COMBOBOX",L"",
+            219,177,130,230,ID_PREVIEW_VOLUME);
+        for(int i=0;i<=100;i+=5) {
+            const auto label=std::to_wstring(i)+L" %";
+            SendMessageW(volume,CB_ADDSTRING,0,(LPARAM)label.c_str());
+        }
+        SendMessageW(volume,CB_SETCURSEL,previewPlayer.volume.load()/5,0);
+        AddPrefControl(SS_LEFT,L"STATIC",
+            L"Choose a different output from your live Winamp mix.\r\n"
+            L"PREVIEW then click the selected waveform to listen.\r\n"
+            L"Click again to seek. PREVIEW or Esc stops playback.\r\n"
+            L"If the output is unavailable, preview stops.",
+            219,237,425,115);
+        if(!selected && !previewEndpoint.empty())
+            AddPrefControl(SS_LEFT,L"STATIC",L"Saved output disconnected or unavailable.",219,355,423,40);
     } else {
         AddPrefControl(SS_LEFT, L"STATIC", L"WaveCue - About",
             218, 20, 420, 24);
@@ -2613,6 +2722,21 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         if (id == ID_PROPERTIES_CLOSE) { DestroyWindow(hwnd); return 0; }
+        if(id==ID_PREVIEW_PAGE) {ShowPropertiesPage(5);return 0;}
+        if((id==ID_PREVIEW_DEVICE || id==ID_PREVIEW_VOLUME) && HIWORD(wparam)==CBN_SELCHANGE) {
+            HWND combo=reinterpret_cast<HWND>(lparam);
+            const LRESULT idx=SendMessageW(combo,CB_GETCURSEL,0,0);
+            if(idx<0) return 0;
+            if(id==ID_PREVIEW_VOLUME) previewPlayer.volume=std::clamp<int>(int(idx)*5,0,100);
+            else {
+                StopPreview();
+                const auto key=SendMessageW(combo,CB_GETITEMDATA,idx,0);
+                previewEndpoint=idx>0 && key>=0 && size_t(key)<previewDevices.size()?
+                    previewDevices[size_t(key)].id:std::wstring{};
+                g_status=previewEndpoint.empty()?L"PREVIEW : desactive.":L"PREVIEW : sortie enregistree.";
+            }
+            SavePreview();InvalidateRect(g_hwnd,nullptr,FALSE);return 0;
+        }
         if (id == ID_PREF_GENERAL) { ShowPropertiesPage(0); return 0; }
         if (id == ID_PREF_ANALYSIS) { ShowPropertiesPage(1); return 0; }
         if (id == ID_PREF_ABOUT) { ShowPropertiesPage(3); return 0; }
@@ -2676,10 +2800,10 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             g_propertiesPage == 0 ? ID_PREF_GENERAL :
             g_propertiesPage == 1 ? ID_PREF_ANALYSIS :
             g_propertiesPage == 2 ? ID_PREF_PLANNER :
-            g_propertiesPage == 4 ? ID_PREF_LIBRARY : ID_PREF_ABOUT);
+            g_propertiesPage == 4 ? ID_PREF_LIBRARY : g_propertiesPage==5 ? ID_PREVIEW_PAGE : ID_PREF_ABOUT);
         const bool nav = item->CtlID == ID_PREF_GENERAL ||
             item->CtlID == ID_PREF_ANALYSIS || item->CtlID == ID_PREF_PLANNER ||
-             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREF_ABOUT;
+             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREVIEW_PAGE || item->CtlID == ID_PREF_ABOUT;
         const bool pressed = (item->itemState & ODS_SELECTED) != 0;
         HBRUSH background = CreateSolidBrush(
             pressed ? RGB(53, 76, 53) : selected && nav ? RGB(53, 76, 53) :
@@ -2781,13 +2905,15 @@ void ShowPropertiesWindow() {
         {L"Analysis", ID_PREF_ANALYSIS},
         {L"Set Planner", ID_PREF_PLANNER},
         {L"Wave Catalogue", ID_PREF_LIBRARY},
+        {L"Audio Preview", ID_PREVIEW_PAGE},
         {L"About WaveCue", ID_PREF_ABOUT}
     };
-    for (int i = 0; i < 5; ++i) {
-        HWND button = CreateWindowExW(0, L"BUTTON", tabs[i].title,
+    for (const auto& tab : tabs) {
+        const int i=static_cast<int>(&tab-tabs);
+        HWND button = CreateWindowExW(0, L"BUTTON", tab.title,
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             17, 39 + i * 35, 168, 29, dialog,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(tabs[i].id)),
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(tab.id)),
             g_plugin.hDllInstance, nullptr);
         if (button && g_font)
             SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
@@ -2857,6 +2983,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             SelectPlaylistItem();
             PollWinamp();
             UpdateCueGateStatus();
+            PollPreview(hwnd);
             if (selectedBefore == g_selectedPath &&
                 (oldPlayhead != g_playheadMs || SelectedLoading()))
                 InvalidateRect(hwnd, &g_plot, FALSE);
@@ -2947,10 +3074,12 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     }
     case WM_KEYDOWN:
         if (wparam == VK_ESCAPE) {
+            if(g_mode==ModePreview) {StopPreview();g_status=L"PREVIEW : arrete.";}
             g_mode = ModeNone;
             ClearMarker();
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (wparam == VK_DELETE) {
+            if(g_mode==ModePreview) StopPreview();
             if (g_marker != MarkerNone) RemoveMarker();
             else {
                 g_mode = ModeDelete;
@@ -2965,9 +3094,11 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_ERASEBKGND:
         return 1;
     case WM_CLOSE:
+        StopPreview();
         ShowWindow(hwnd, SW_HIDE);
         return 0;
     case WM_DESTROY:
+        StopPreview();
         KillTimer(hwnd, TIMER_POLL);
         KillTimer(hwnd, TIMER_PLAYLIST_TOTAL);
         g_playlistClock.reset();
@@ -2999,6 +3130,7 @@ static int PluginInit() {
     LoadAutoAnalyzePreference();
     LoadEarlyInPreference();
     LoadAnalysisPreferences();
+    LoadPreview();
     WNDCLASSEXW cls{};
     cls.cbSize = sizeof(cls);
     cls.lpfnWndProc = WaveWndProc;
@@ -3058,6 +3190,7 @@ static void PluginConfig() {
 }
 
 static void PluginQuit() {
+    previewPlayer.shutdown();
     RemoveCueOutputGate();
     if (g_winampSubclassInstalled && g_winamp && IsWindow(g_winamp)) {
         RemoveWindowSubclass(g_winamp, WinampEventProc, 1);
