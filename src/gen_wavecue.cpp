@@ -1630,14 +1630,14 @@ void Layout(int width, int height) {
         {BUTTON_DELETE, 80, L"DELETE"},
         {BUTTON_AUTO, 125, L"AUTO IN/OUT"},
     };
-    const bool compactButtons = width < 840;
+    const bool compactButtons = width < 858;
     int x = left;
     for (const auto& b : specs) {
-        const int bw=b.w-(compactButtons?(b.id==BUTTON_LOAD?55:b.id==BUTTON_AUTO?21:7):0);
+        const int bw=b.w-(compactButtons?(b.id==BUTTON_LOAD?(width<758?58:55):b.id==BUTTON_AUTO?21:7):0);
         g_buttons.push_back({b.id, {x, 281, x + bw, 309},
             (compactButtons && b.id==BUTTON_LOAD)?L"LOAD WAVE":b.label, (b.id == BUTTON_LOAD || b.id == BUTTON_AUTO)
                 ? !g_selectedPath.empty() : !g_selectedPath.empty() && !!g_wave});
-        x += bw + 7;
+        x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
     }
 
     // Keep the duration beside its stopwatch, with PREVIEW to their left.
@@ -1645,9 +1645,10 @@ void Layout(int width, int height) {
     const int readoutRight = clockLeft - 7;
     const int readoutLeft = readoutRight - 135;
     // x includes the normal seven-pixel gap after AUTO IN/OUT.
-    g_playlistClockCompact = readoutLeft - 20 - 89 < x + 17;
+    constexpr int previewWidth = 107;
+    g_playlistClockCompact = readoutLeft - 20 - previewWidth < x + 17;
     const int previewRight = g_playlistClockCompact ? clockLeft - 16 : readoutLeft - 20;
-    const int previewLeft = previewRight - 89;
+    const int previewLeft = previewRight - previewWidth;
     g_buttons.push_back({BUTTON_PREVIEW, {previewLeft, 281, previewRight, 309},
         L"PREVIEW", !g_selectedPath.empty() && !!g_wave});
     g_buttons.push_back({BUTTON_PLAYLIST_TOTAL, {clockLeft, 281, right, 309}, L"", true});
@@ -1742,9 +1743,33 @@ void DrawButtons(HDC dc) {
             DeleteObject(pen);
             Line(dc, cx - 2, cy - 10, cx + 3, cy - 10, ink);
             Line(dc, cx, cy - 10, cx, cy - 7, ink);
+        } else if (b.id == BUTTON_PREVIEW) {
+            // Center the caption and GDI headphones together in the same hit target.
+            const COLORREF ink = !b.enabled ? RGB(94,93,113) : pressed ? RGB(20,18,24) : TEXT;
+            constexpr int iconWidth = 15, gap = 7;
+            SIZE size{};
+            HGDIOBJ oldFont = SelectObject(dc, g_font);
+            GetTextExtentPoint32W(dc, b.text, lstrlenW(b.text), &size);
+            SelectObject(dc, oldFont);
+            const int left = (label.left + label.right - size.cx - gap - iconWidth) / 2;
+            RECT caption{left, label.top, left + size.cx + 1, label.bottom};
+            Text(dc, b.text, caption, ink, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
+            const int cx = left + size.cx + gap + 7;
+            const int cy = (label.top + label.bottom) / 2;
+            HPEN pen = CreatePen(PS_SOLID, 1, ink);
+            HGDIOBJ oldPen = SelectObject(dc, pen);
+            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+            const POINT band[] = {{cx-7,cy+4},{cx-7,cy-1},{cx-6,cy-4},
+                {cx-4,cy-6},{cx-2,cy-7},{cx+2,cy-7},{cx+4,cy-6},
+                {cx+6,cy-4},{cx+7,cy-1},{cx+7,cy+4}};
+            Polyline(dc, band, 10);
+            RoundRect(dc, cx-7, cy, cx-2, cy+7, 3, 3);
+            RoundRect(dc, cx+3, cy, cx+8, cy+7, 3, 3);
+            SelectObject(dc, oldBrush);
+            SelectObject(dc, oldPen);
+            DeleteObject(pen);
         } else {
             Text(dc, b.text, label, !b.enabled ? RGB(94, 93, 113) :
-                 pressed && b.id == BUTTON_PREVIEW ? RGB(20,18,24) :
                  pressed ? LCD : TEXT, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
         }
     }
