@@ -33,9 +33,11 @@ int main(){
                   "\x44\xAC\0\0\x88\x58\x01\0\x02\0\x10\0" "data\x88\x58\x01\0";
     static_assert(sizeof(header)==45);
     wchar_t path[MAX_PATH]{};
-    VERIFY(GetFullPathNameW(L"preview-test.wav",MAX_PATH,path,nullptr)<MAX_PATH);
+    const DWORD length=GetFullPathNameW(L"preview-test.wav",MAX_PATH,path,nullptr);
+    VERIFY(length>0 && length<MAX_PATH);
     FILE* f=nullptr;
-    VERIFY(_wfopen_s(&f,path,L"wb")==0 && f);
+    const auto fileError=_wfopen_s(&f,path,L"wb");
+    VERIFY(!fileError && f);
     fwrite(header,1,44,f);
     for(int i=0;i<44100;++i){int16_t v=i<22050?1000:2000;fwrite(&v,2,1,f);}
     fclose(f);
@@ -52,8 +54,10 @@ int main(){
         }
         VERIFY(decoder.ended && frames>=17638 && frames<=17642);
         audition::Output out;
-        VERIFY(!out.open(L"",44100,1));
-        VERIFY(!out.open(L"WaveCue-invalid-endpoint",44100,1));
+        const bool openedEmpty=out.open(L"",44100,1);
+        VERIFY(!openedEmpty);
+        const bool openedInvalid=out.open(L"WaveCue-invalid-endpoint",44100,1);
+        VERIFY(!openedInvalid);
         audition::Player player;
         for(int i=0;i<15;++i) player.start(path,L"WaveCue-invalid-endpoint",i*10);
         for(int i=0;i<500 && player.status==audition::Result::Playing;++i) Sleep(10);
