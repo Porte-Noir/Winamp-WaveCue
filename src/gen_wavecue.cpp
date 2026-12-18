@@ -1627,27 +1627,34 @@ void Layout(int width, int height) {
     const struct { int id, w; const wchar_t* label; } specs[] = {
         {BUTTON_LOAD, 163, L"LOAD WAVEFORM"}, {BUTTON_SWITCH, 72, L"SWITCH"},
         {BUTTON_START, 82, L"SET IN"}, {BUTTON_END, 82, L"SET OUT"},
-        {BUTTON_DELETE, 80, L"DELETE"}, {BUTTON_PREVIEW, 89, L"PREVIEW"},
+        {BUTTON_DELETE, 80, L"DELETE"},
         {BUTTON_AUTO, 125, L"AUTO IN/OUT"},
     };
+    const bool compactButtons = width < 840;
     int x = left;
     for (const auto& b : specs) {
-        const int bw=b.w-(width<830?(b.id==BUTTON_LOAD?38:b.id==BUTTON_AUTO?21:5):0);
+        const int bw=b.w-(compactButtons?(b.id==BUTTON_LOAD?55:b.id==BUTTON_AUTO?21:7):0);
         g_buttons.push_back({b.id, {x, 281, x + bw, 309},
-            (width<830 && b.id==BUTTON_LOAD)?L"LOAD WAVE":b.label, (b.id == BUTTON_LOAD || b.id == BUTTON_AUTO)
+            (compactButtons && b.id==BUTTON_LOAD)?L"LOAD WAVE":b.label, (b.id == BUTTON_LOAD || b.id == BUTTON_AUTO)
                 ? !g_selectedPath.empty() : !g_selectedPath.empty() && !!g_wave});
         x += bw + 7;
     }
 
+    // Anchor preview independently of the clock readout and editing controls.
     const int clockLeft = right - 28;
+    const int previewRight = clockLeft - 16;
+    const int previewLeft = previewRight - 89;
+    g_buttons.push_back({BUTTON_PREVIEW, {previewLeft, 281, previewRight, 309},
+        L"PREVIEW", !g_selectedPath.empty() && !!g_wave});
     g_buttons.push_back({BUTTON_PLAYLIST_TOTAL, {clockLeft, 281, right, 309}, L"", true});
-    g_playlistClockCompact = clockLeft - x < 135;
+    const int readoutRight = previewLeft - 20;
+    g_playlistClockCompact = readoutRight - x < 135;
     if (g_playlistClockCompact) {
         g_playlistClockLabel = {right - 215, 249, right, 278};
         g_playlistClockValue = g_playlistClockLabel;
     } else {
-        g_playlistClockLabel = {clockLeft - 135, 249, right, 278};
-        g_playlistClockValue = {clockLeft - 135, 281, clockLeft - 7, 309};
+        g_playlistClockLabel = {readoutRight - 135, 249, readoutRight, 278};
+        g_playlistClockValue = {readoutRight - 135, 281, readoutRight, 309};
     }
     g_plot = {left, 322, right, std::max(426, height - 82)};
 }
@@ -1665,8 +1672,10 @@ bool ButtonActive(const Button& b) {
         (b.id == BUTTON_AUTO && g_cues.auto_apply) ||
         (b.id == BUTTON_PLAYING_AUTO && g_playbackCues.auto_apply);
 }
+constexpr COLORREF PREVIEW_ORANGE = RGB(255,163,48);
 COLORREF ButtonColor(const Button& b) {
     if (!b.enabled) return RGB(29, 29, 40);
+    if (b.id == BUTTON_PREVIEW && ButtonActive(b)) return PREVIEW_ORANGE;
     if (ButtonActive(b)) return RGB(53, 76, 53);
     return b.id == g_hover ? RGB(75, 70, 90) : RGB(53, 51, 68);
 }
@@ -1733,6 +1742,7 @@ void DrawButtons(HDC dc) {
             Line(dc, cx, cy - 10, cx, cy - 7, ink);
         } else {
             Text(dc, b.text, label, !b.enabled ? RGB(94, 93, 113) :
+                 pressed && b.id == BUTTON_PREVIEW ? RGB(20,18,24) :
                  pressed ? LCD : TEXT, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
         }
     }
@@ -2000,7 +2010,7 @@ void Paint(HWND hwnd) {
     const auto previewMs=previewPlayer.positionMs.load();
     if(g_mode==ModePreview && g_wave && previewMs>=0) {
         const int x=XAt(previewMs);
-        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(255,163,48),2);
+        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,PREVIEW_ORANGE,2);
     }
     RECT status{22, h - 53, w - 22, h - 31};
     Text(dc, g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
