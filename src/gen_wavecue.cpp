@@ -1640,21 +1640,23 @@ void Layout(int width, int height) {
         x += bw + 7;
     }
 
-    // Anchor preview independently of the clock readout and editing controls.
+    // Keep the duration beside its stopwatch, with PREVIEW to their left.
     const int clockLeft = right - 28;
-    const int previewRight = clockLeft - 16;
+    const int readoutRight = clockLeft - 7;
+    const int readoutLeft = readoutRight - 135;
+    // x includes the normal seven-pixel gap after AUTO IN/OUT.
+    g_playlistClockCompact = readoutLeft - 20 - 89 < x + 17;
+    const int previewRight = g_playlistClockCompact ? clockLeft - 16 : readoutLeft - 20;
     const int previewLeft = previewRight - 89;
     g_buttons.push_back({BUTTON_PREVIEW, {previewLeft, 281, previewRight, 309},
         L"PREVIEW", !g_selectedPath.empty() && !!g_wave});
     g_buttons.push_back({BUTTON_PLAYLIST_TOTAL, {clockLeft, 281, right, 309}, L"", true});
-    const int readoutRight = previewLeft - 20;
-    g_playlistClockCompact = readoutRight - x < 135;
     if (g_playlistClockCompact) {
         g_playlistClockLabel = {right - 215, 249, right, 278};
         g_playlistClockValue = g_playlistClockLabel;
     } else {
-        g_playlistClockLabel = {readoutRight - 135, 249, readoutRight, 278};
-        g_playlistClockValue = {readoutRight - 135, 281, readoutRight, 309};
+        g_playlistClockLabel = {readoutLeft, 249, readoutRight, 278};
+        g_playlistClockValue = {readoutLeft, 281, readoutRight, 309};
     }
     g_plot = {left, 322, right, std::max(426, height - 82)};
 }
