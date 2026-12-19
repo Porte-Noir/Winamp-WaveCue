@@ -398,8 +398,10 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 
 constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
 bool invertPreviewWheel=false;
-constexpr int wheelSteps[]={250,500,1000,2000,5000,10000,15000,30000};
-int wheelIndex=3, wheelRemainder=0;
+constexpr int legacyWheelSteps[]={250,500,1000,2000,5000,10000,15000,30000};
+constexpr int wheelSteps[]={250,500,1000,1500,2000,2500,3000,3500,4000,4500,5000,10000,15000,30000};
+constexpr int wheelLast=int(sizeof(wheelSteps)/sizeof(wheelSteps[0]))-1;
+int wheelIndex=4, wheelRemainder=0;
 int64_t wheelTarget=-1;
 DWORD lastWheelTick=0;
 constexpr UINT_PTR wheelTimer=13;
@@ -421,7 +423,7 @@ void StopPreview() {
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
     if(!WritePrivateProfileStringW(L"Preview",L"InvertWheel",invertPreviewWheel?L"1":L"0",file.c_str()) ||
-       !WritePrivateProfileStringW(L"Preview",L"WheelIndex",std::to_wstring(wheelIndex).c_str(),file.c_str()) ||
+       !WritePrivateProfileStringW(L"Preview",L"WheelStepMs",std::to_wstring(wheelSteps[wheelIndex]).c_str(),file.c_str()) ||
        !WritePrivateProfileStringW(L"Preview",L"Endpoint",previewEndpoint.c_str(),file.c_str()) ||
        !WritePrivateProfileStringW(L"Preview",L"Volume",std::to_wstring(previewPlayer.volume.load()).c_str(),file.c_str()))
         g_status=L"PREVIEW : sauvegarde des preferences impossible.";
@@ -432,7 +434,9 @@ void LoadPreview() {
     GetPrivateProfileStringW(L"Preview",L"Endpoint",L"",id,1024,file.c_str());
     previewEndpoint=id;
     invertPreviewWheel=GetPrivateProfileIntW(L"Preview",L"InvertWheel",0,file.c_str())!=0;
-    wheelIndex=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"WheelIndex",3,file.c_str()),0,7);
+    const int legacyIndex=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"WheelIndex",3,file.c_str()),0,7);
+    const int savedStep=GetPrivateProfileIntW(L"Preview",L"WheelStepMs",legacyWheelSteps[legacyIndex],file.c_str());
+    for(int i=0;i<=wheelLast;++i) if(wheelSteps[i]==savedStep) {wheelIndex=i;break;}
     previewPlayer.volume=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"Volume",25,file.c_str()),0,100);
 }
 void PollPreview(HWND hwnd) {
@@ -2774,7 +2778,7 @@ void ShowPropertiesPage(int page) {
         HWND wheel=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,L"COMBOBOX",L"",
             389,177,180,230,ID_WHEEL_STEP);
         for(int step:wheelSteps) {
-            auto label=step<1000?std::to_wstring(step)+L" ms":std::to_wstring(step/1000)+L" s";
+            auto label=step<1000?std::to_wstring(step)+L" ms":std::to_wstring(step/1000)+(step%1000?L".5 s":L" s");
             SendMessageW(wheel,CB_ADDSTRING,0,(LPARAM)label.c_str());
         }
         SendMessageW(wheel,CB_SETCURSEL,wheelIndex,0);
@@ -2832,7 +2836,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             HWND combo=reinterpret_cast<HWND>(lparam);
             const LRESULT idx=SendMessageW(combo,CB_GETCURSEL,0,0);
             if(idx<0) return 0;
-            if(id==ID_WHEEL_STEP) wheelIndex=std::clamp<int>(int(idx),0,7);
+            if(id==ID_WHEEL_STEP) wheelIndex=std::clamp<int>(int(idx),0,wheelLast);
             else if(id==ID_PREVIEW_VOLUME) previewPlayer.volume=std::clamp<int>(int(idx)*5,0,100);
             else {
                 StopPreview();
