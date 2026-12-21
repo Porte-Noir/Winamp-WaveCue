@@ -417,7 +417,7 @@ void ScrollPlaylistEditor(WPARAM wp) {
     for(int i=0;i<std::abs(ticks);++i)
         PostMessageW(playlistWindow,WM_COMMAND,command,0);
 }
-int mouseFineTicks=3, mouseRampMs=220;
+int mouseFineTicks=3, mouseRampMs=220, mouseFastMs=14, mouseSlowMs=46;
 bool accelerateWheel=false, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
 DWORD cursorTimeout=5000;
@@ -475,6 +475,8 @@ void LoadPreview() {
     protectWheelVolume=setting(L"ProtectWheelVolume",1,0,1)!=0;
     mouseFineTicks=setting(L"MouseFineTicks",3,1,12);
     mouseRampMs=setting(L"MouseRampMs",220,100,1000);
+    mouseFastMs=setting(L"MouseFastMs",14,1,mouseRampMs-2);
+    mouseSlowMs=setting(L"MouseSlowMs",46,mouseFastMs+1,mouseRampMs-1);
     rampMs=setting(L"RampMs",400,100,1000);
     invertPreviewWheel=GetPrivateProfileIntW(L"Preview",L"InvertWheel",0,file.c_str())!=0;
     const int legacyIndex=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"WheelIndex",3,file.c_str()),0,7);
@@ -2158,7 +2160,13 @@ void Paint(HWND hwnd) {
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,g_mode==ModePreview?RGB(32,118,255):RGB(76,255,126),3);
     }
     RECT status{22, h - 53, w - 296, h - 31};
-    Text(dc, showCursor ? L"NAV > "+TimeLabel(navigation.position)+L"   "+g_status : g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+    std::wstring gesture;
+    if(showCursor && !lastJog && accelerateWheel && navigation.notches>1) {
+        gesture=L"   "+std::to_wstring(navigation.notches)+L" crans   ";
+        if(navigation.batched) gesture+=L"~";
+        gesture+=std::to_wstring(navigation.meanInterval())+L" ms/cran";
+    }
+    Text(dc, showCursor ? L"NAV > "+TimeLabel(navigation.position)+gesture+L"   "+g_status : g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     RECT tip{22, h - 29, w - 296, h - 7};
     std::wstring hint = g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
         : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
@@ -2895,7 +2903,7 @@ void ShowPropertiesPage(int page) {
         }
         SendMessageW(volume,CB_SETCURSEL,previewPlayer.volume.load()/5,0);
         HWND accel=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Accelerate wheel by notch count",219,245,425,25,ID_ACCEL);
+            L"Accelerate wheel by speed and notch count",219,245,425,25,ID_ACCEL);
         SendMessageW(accel,BM_SETCHECK,accelerateWheel?BST_CHECKED:BST_UNCHECKED,0);
         HWND apiBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
             L"Enable local control API (experimental)",219,272,425,25,ID_CONTROL);
@@ -3217,6 +3225,8 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             return 0;
         }
         if(g_dragging) return 0;
+        const DWORD wheelTime=message==WM_WAVE_HOVER_WHEEL?
+            static_cast<DWORD>(GetMessageTime()):GetTickCount();
         SelectPlaylistItem();
         if(g_mode!=ModePreview && g_mode!=ModeNone) return 0;
         const bool shifted=(wparam & MK_SHIFT)!=0;
@@ -3242,7 +3252,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                 return 0;
             }
         }
-        if(!NavigateSelected(steps,false) && startPreview) StopPreview();
+        if(!NavigateSelected(steps,false,wheelTime) && startPreview) StopPreview();
         return 0;
     }
     case WM_TIMER:

@@ -3,7 +3,7 @@ bool CursorVisible() {
     return navigation.active(GetTickCount(),cursorTimeout);
 }
 
-bool NavigateSelected(int steps, bool jog) {
+bool NavigateSelected(int steps, bool jog, DWORD wheelTime=0) {
     if(!steps || !g_wave || PlotDuration()<=0 || g_dragging ||
        (g_mode!=ModeNone && g_mode!=ModePreview)) return false;
     const bool listen=g_mode==ModePreview;
@@ -13,8 +13,9 @@ bool NavigateSelected(int steps, bool jog) {
     const auto now=GetTickCount();
     if(jog!=lastJog) navigation.direction=0;
     lastJog=jog;
-    navigation.move(steps,now,origin,PlotDuration(),(jog || accelerateWheel)?0:wheelSteps[wheelIndex],
-                    minStep,maxStep,jog?rampMs:mouseRampMs,cursorTimeout,jog?0:mouseFineTicks);
+    navigation.move(steps,jog?now:wheelTime,origin,PlotDuration(),(jog || accelerateWheel)?0:wheelSteps[wheelIndex],
+                    minStep,maxStep,jog?rampMs:mouseRampMs,cursorTimeout,jog?0:mouseFineTicks,
+                    mouseFastMs,mouseSlowMs);
     if(listen) {
         wheelTarget=navigation.position;
         lastWheelTick=now;

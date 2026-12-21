@@ -34,13 +34,20 @@ closed, optional preview.ini overrides under [Navigation] are TimeoutMs
 (5000, range 1000-60000), MinStepMs (250), MaxStepMs (15000, ceiling 30000),
 and RampMs (jog only, 400, range 100-1000). Accelerated mouse input uses
 MouseRampMs (220, range 100-1000) and MouseFineTicks (3, range 1-12).
-With acceleration enabled, mouse travel depends on consecutive notches
-in one direction. A pause of at least MouseRampMs, reversal or source
-change starts a fresh gesture. The first MouseFineTicks use MinStepMs.
-The next steps are 1250, 3000, 5000, 8000 and 12000 ms, then MaxStepMs
-until reset. All steps respect the configured minimum and maximum.
-Default cumulative distances at 3, 4, 6 and 8 notches are 0.75, 2, 10
-and 30 seconds. Fixed mode keeps the saved distance per notch.
+The first three notches stay at 250 ms by default. Speed is estimated
+over up to three recent intervals. MouseFastMs (14) and MouseSlowMs (46)
+are provisional calibration points. The extra displacement grows linearly
+between them. A slow interval brakes immediately. At full speed the next
+steps are 5, 9.75, 14.5 and 15 seconds, capped at MaxStepMs. Six notches
+at intervals of 10, 30 and 50 ms cover 30, 15.75 and 1.5 seconds respectively.
+A pause of MouseRampMs or a reversal resets the gesture.
+
+With acceleration enabled the NAV status shows the notch count and mean
+interval across the whole gesture while the cursor is visible. This reading
+is for calibration, not the rolling speed estimate. Windows may group input
+events (marked ~). A first batch with no timing reference stays precise.
+Compare several slow and fast strokes before changing the INI thresholds.
+Fixed mode keeps the saved distance per notch.
 
 ProtectWheelVolume defaults to 1. The Audio Preview checkbox blocks standard
 mouse wheel messages to the main player while WaveCue is loaded. Other

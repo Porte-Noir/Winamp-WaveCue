@@ -30,27 +30,49 @@ struct Navigation {
     int64_t position=-1;
     uint32_t last=0;
     int direction=0, streak=0;
+    uint32_t first=0, samples[3]={};
+    unsigned notches=0;
+    bool batched=false;
+    uint32_t meanInterval() const {
+        return notches>1 ? (last-first+(notches-1)/2)/(notches-1) : 0;
+    }
     bool active(uint32_t now, uint32_t timeout) const {
         return position>=0 && now-last<timeout;
     }
     void move(int steps, uint32_t now, int64_t origin, int64_t duration,
-              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, int fineTicks=0) {
+              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, int fineTicks=0, int fastMs=14, int slowMs=46) {
         if(!steps || duration<=0) return;
         const int sign=steps>0?1:-1;
         const bool live=active(now,timeout);
         const auto elapsed=now-last;
         const bool reset=!live || sign!=direction || elapsed>=uint32_t(rampMs);
-        if(reset || fixed || !fineTicks) streak=0;
+        if(reset || fixed || !fineTicks) {
+            streak=0;
+            first=now;
+            notches=0;
+            batched=false;
+        }
         int64_t delta=0;
         if(fixed) delta=int64_t(steps)*fixed;
         else if(fineTicks>0) {
-            // Travel follows detent count, including batched Windows events.
-            // At defaults, 4 / 6 / 8 notches cover 2 / 10 / 30 seconds.
-            const int afterFine[]={1250,3000,5000,8000,12000,maximum};
-            for(int n=0;n<std::abs(steps);++n) {
-                const int step=streak<fineTicks?minimum:afterFine[streak-fineTicks];
-                delta+=sign*std::clamp(step,minimum,maximum);
-                if(streak<fineTicks+5) ++streak;
+            // Estimate cadence across up to three intervals. A first batch
+            // has no measurable cadence, so keep it at the fine step.
+            const unsigned count=unsigned(std::abs(steps));
+            batched=batched || count>1;
+            for(unsigned n=1;n<=count;++n) {
+                const uint32_t t=reset?now:last+uint32_t(uint64_t(elapsed)*n/count);
+                const unsigned span=std::min(3u,notches);
+                const double gap=span?double(t-samples[(notches-span)%3])/span:slowMs;
+                samples[notches%3]=t;
+                ++notches;
+                const bool brake=reset || elapsed>=uint32_t(slowMs)*count;
+                const double speed=brake?0.0:std::clamp((slowMs-gap)/(slowMs-fastMs),0.0,1.0);
+                if(brake) streak=0;
+                // With defaults the extra distance grows by 4.75 s per
+                // notch after the third, reaching 30 s total at notch six.
+                const int extra=std::min(maximum-minimum,4750*std::max(0,streak-fineTicks+1));
+                delta+=sign*(minimum+int(std::lround(speed*extra)));
+                if(streak<fineTicks+7) ++streak;
             }
         } else {
             // Preserve the controller API's existing jog response.
