@@ -29,7 +29,7 @@ struct PlaylistScroll {
 struct Navigation {
     int64_t position=-1;
     uint32_t last=0;
-    int direction=0, streak=0, tier=0;
+    int direction=0, streak=0;
     bool active(uint32_t now, uint32_t timeout) const {
         return position>=0 && now-last<timeout;
     }
@@ -40,23 +40,17 @@ struct Navigation {
         const bool live=active(now,timeout);
         const auto elapsed=now-last;
         const bool reset=!live || sign!=direction || elapsed>=uint32_t(rampMs);
-        if(reset || fixed || !fineTicks) streak=tier=0;
+        if(reset || fixed || !fineTicks) streak=0;
         int64_t delta=0;
         if(fixed) delta=int64_t(steps)*fixed;
         else if(fineTicks>0) {
-            // Mouse only. Limit upward changes to one tier per detent, but
-            // allow immediate braking. Wider release thresholds avoid chatter.
-            constexpr int enter[]={180,120,75,40};
-            constexpr int leave[]={200,140,90,55};
-            const int sizes[]={minimum,1000,3000,8000,maximum};
-            const auto interval=uint64_t(elapsed)*220;
+            // Travel follows detent count, including batched Windows events.
+            // At defaults, 4 / 6 / 8 notches cover 2 / 10 / 30 seconds.
+            const int afterFine[]={1250,3000,5000,8000,12000,maximum};
             for(int n=0;n<std::abs(steps);++n) {
-                if(streak<fineTicks) ++streak;
-                else if(!reset) {
-                    while(tier>0 && interval>uint64_t(leave[tier-1])*rampMs) --tier;
-                    if(tier<4 && interval<=uint64_t(enter[tier])*rampMs) ++tier;
-                }
-                delta+=sign*std::clamp(sizes[tier],minimum,maximum);
+                const int step=streak<fineTicks?minimum:afterFine[streak-fineTicks];
+                delta+=sign*std::clamp(step,minimum,maximum);
+                if(streak<fineTicks+5) ++streak;
             }
         } else {
             // Preserve the controller API's existing jog response.
