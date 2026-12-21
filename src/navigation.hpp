@@ -40,7 +40,7 @@ struct Navigation {
         return position>=0 && now-last<timeout;
     }
     void move(int steps, uint32_t now, int64_t origin, int64_t duration,
-              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, int fineTicks=0, int fastMs=30, int slowMs=55) {
+              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, int fineTicks=0, int fastMs=25, int slowMs=70) {
         if(!steps || duration<=0) return;
         const int sign=steps>0?1:-1;
         const bool live=active(now,timeout);
@@ -69,13 +69,20 @@ struct Navigation {
                 // A clear pause or sustained slow cadence restores fine control.
                 const bool brake=reset || elapsed>=uint32_t(slowMs+25)*count ||
                                  (span==3 && gap>=slowMs);
-                const double speed=brake?0.0:std::clamp((slowMs-gap)/(slowMs-fastMs),0.0,1.0);
+                // Default plateau: 35-60 ms. Scale both shoulders with INI calibration.
+                const double width=slowMs-fastMs;
+                const double midStart=fastMs+width*2/9;
+                const double midEnd=slowMs-width*2/9;
                 if(brake) streak=0;
                 // Front-load the acceleration for a five-to-six-notch stroke.
                 // At full speed the default travel is 18.25 s then 30 s.
                 const int extra=streak<fineTicks?0:
                     std::min(maximum-minimum,7500+2000*(streak-fineTicks));
-                delta+=sign*(minimum+int(std::lround(speed*extra)));
+                const int middle=std::clamp(3000-minimum,0,extra);
+                const double boost=std::clamp((midStart-gap)/(midStart-fastMs),0.0,1.0);
+                const double blend=std::clamp((slowMs-gap)/(slowMs-midEnd),0.0,1.0);
+                const double gain=brake?0.0:middle*blend+(extra-middle)*boost;
+                delta+=sign*(minimum+int(std::lround(gain)));
                 if(streak<fineTicks+12) ++streak;
             }
         } else {

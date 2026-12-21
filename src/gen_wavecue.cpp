@@ -417,7 +417,7 @@ void ScrollPlaylistEditor(WPARAM wp) {
     for(int i=0;i<std::abs(ticks);++i)
         PostMessageW(playlistWindow,WM_COMMAND,command,0);
 }
-int mouseFineTicks=3, mouseRampMs=220, mouseFastMs=30, mouseSlowMs=55;
+int mouseFineTicks=3, mouseRampMs=220, mouseFastMs=25, mouseSlowMs=70;
 bool accelerateWheel=false, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
 DWORD cursorTimeout=5000;
@@ -475,8 +475,8 @@ void LoadPreview() {
     protectWheelVolume=setting(L"ProtectWheelVolume",1,0,1)!=0;
     mouseFineTicks=setting(L"MouseFineTicks",3,1,12);
     mouseRampMs=setting(L"MouseRampMs",220,100,1000);
-    mouseFastMs=setting(L"MouseFastMs",30,1,mouseRampMs-2);
-    mouseSlowMs=setting(L"MouseSlowMs",55,mouseFastMs+1,mouseRampMs-1);
+    mouseFastMs=setting(L"MouseFastMs",25,1,mouseRampMs-2);
+    mouseSlowMs=setting(L"MouseSlowMs",70,mouseFastMs+1,mouseRampMs-1);
     rampMs=setting(L"RampMs",400,100,1000);
     invertPreviewWheel=GetPrivateProfileIntW(L"Preview",L"InvertWheel",0,file.c_str())!=0;
     const int legacyIndex=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"WheelIndex",3,file.c_str()),0,7);

@@ -41,24 +41,27 @@ int main() {
     for(unsigned gap=0;gap<=100;++gap) {
         mouse={};
         for(unsigned i=0;i<5;++i) roll(1,i*gap);
-        if(gap<=30) CHECK(mouse.position==18250);
-        if(gap==40) CHECK(mouse.position==11450);
-        if(gap==50) CHECK(mouse.position==4650);
-        if(gap>=55) CHECK(mouse.position==1250);
+        if(gap<=25) CHECK(mouse.position==18250);
+        if(gap>=35 && gap<=60) CHECK(mouse.position==6750);
+        if(gap>=70) CHECK(mouse.position==1250);
         roll(1,5*gap);
         CHECK(mouse.position<=previous && mouse.position>=1500);
         CHECK(mouse.meanInterval()==gap && mouse.notches==6);
-        if(gap<=30) CHECK(mouse.position==30000);
-        if(gap==40) CHECK(mouse.position==18600);
-        if(gap==50) CHECK(mouse.position==7200);
-        if(gap>=55) CHECK(mouse.position==1500);
+        if(gap<=25) CHECK(mouse.position==30000);
+        if(gap>=35 && gap<=60) CHECK(mouse.position==9750);
+        if(gap>=70) CHECK(mouse.position==1500);
         previous=mouse.position;
     }
     mouse={};
-    for(unsigned t : {0u,55u,125u,215u,275u,330u}) roll(1,t);
+    for(unsigned t : {0u,35u,95u,130u,190u,226u}) roll(1,t);
+    CHECK(mouse.position==9750);
+    roll(1,271); CHECK(mouse.position==12750);
+    roll(-1,316); CHECK(mouse.position==12500);
+    mouse={};
+    for(unsigned t : {0u,70u,145u,235u,310u,380u}) roll(1,t);
     CHECK(mouse.position==1500);
     mouse={};
-    for(unsigned t : {0u,25u,55u,80u,110u,140u}) roll(1,t);
+    for(unsigned t : {0u,25u,45u,70u,90u,115u}) roll(1,t);
     CHECK(mouse.position==30000);
     roll(1,230); CHECK(mouse.position==30250);
     mouse={};
@@ -66,8 +69,8 @@ int main() {
     mouse={};
     for(unsigned i=0;i<6;++i) roll(1,UINT32_MAX-25+i*10);
     CHECK(mouse.position==30000 && mouse.meanInterval()==10);
-    roll(1,110); CHECK(mouse.position==30250);
-    mouse.move(2,120,0,120000,1500,250,15000,220,5000,3);
+    roll(1,125); CHECK(mouse.position==30250);
+    mouse.move(2,130,0,120000,1500,250,15000,220,5000,3);
     CHECK(mouse.position==33250 && mouse.streak==0);
     Navigation limited;
     for(unsigned i=0;i<10;i++) limited.move(1,i*10,0,120000,0,500,2000,220,5000,3);
