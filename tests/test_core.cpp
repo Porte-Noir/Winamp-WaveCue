@@ -8,6 +8,23 @@
 #include <iostream>
 int main() {
     using namespace wavecue;
+    CHECK(wheelRoute(true,false,true,true)==WheelRoute::Waveform);
+    CHECK(wheelRoute(true,false,false,false)==WheelRoute::Waveform);
+    CHECK(wheelRoute(false,true,true,true,true)==WheelRoute::Playlist);
+    CHECK(wheelRoute(false,true,false,true)==WheelRoute::Waveform);
+    CHECK(wheelRoute(false,false,true,true)==WheelRoute::Consume);
+    CHECK(wheelRoute(false,false,true,false)==WheelRoute::Original);
+    CHECK(wheelRoute(false,false,false,true)==WheelRoute::Original);
+    Navigation mouse;
+    auto roll=[&](int n,uint32_t t) {
+        mouse.move(n,t,0,120000,0,250,15000,220,5000,3);
+    };
+    roll(1,0); roll(1,40); roll(1,80); CHECK(mouse.position==750);
+    roll(1,120); CHECK(mouse.position==15750);
+    roll(-1,130); roll(-2,160); CHECK(mouse.position==15000);
+    roll(1,170); roll(3,210); CHECK(mouse.position==30750);
+    roll(1,430); roll(1,460); CHECK(mouse.position==31250);
+    roll(1,490); roll(1,620); CHECK(mouse.position==33436);
     Navigation nav;
     auto turn=[&](int delta,uint32_t t,int fixed=0) {
         nav.move(delta,t,0,60000,fixed,250,15000,400,5000);

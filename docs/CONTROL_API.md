@@ -1,8 +1,8 @@
 # Experimental WaveCue control v1
 
 Based on experimental/preview-wheel. Native navigation works with the API off.
-On a loaded Selected Track, roll the mouse wheel while WaveCue receives wheel
-events. The first silent step starts at zero. The green target turns blue in
+On a loaded Selected Track, roll the mouse wheel with the pointer over the selected waveform or Playlist Editor. The Winamp UI thread routes
+wheel input even when its playlist has keyboard focus. The first silent step starts at zero. The green target turns blue in
 Preview. Orange shows the headphone position. SET IN and SET OUT commit the
 target while visible. Esc cancels navigation and preview. Otherwise the old
 click-to-place workflow remains available after timeout. A selected track
@@ -10,11 +10,25 @@ change clears the target. Seeking the headphones waits for 300 ms of idle
 time. The target remains stationary while the headphone position advances.
 Editing cues updates normal Auto IN/OUT rules, including for the live file.
 
+Enable "Preview playlist selections on headphones" in Audio Preview after selecting
+a separate output. FollowPlaylist defaults to 0. A changed local file selection
+in the focused Playlist Editor starts headphone playback from zero and requests
+missing waveform data. Wheel navigation needs a loaded waveform. Use Shift + wheel
+to scroll the playlist and Esc to stop the current preview. Test off air with
+the playlist focused and the pointer still on the selected row.
+
 Audio Preview preferences keep the original fixed step and inversion.
 Acceleration is opt-in for the mouse and on for jog commands. With WaveCue
 closed, optional preview.ini overrides under [Navigation] are TimeoutMs
 (5000, range 1000-60000), MinStepMs (250), MaxStepMs (15000, ceiling 30000),
-and RampMs (400, range 100-1000). Faster events increase the step exponentially
+and RampMs (jog only, 400, range 100-1000). Accelerated mouse input uses
+MouseRampMs (220, range 100-1000) and MouseFineTicks (3, range 1-12).
+The first three notches after a pause or reversal use MinStepMs.
+ProtectWheelVolume defaults to 1. The Audio Preview checkbox blocks standard
+mouse wheel messages to the main player while WaveCue is loaded. Other
+applications, independent skin handlers and multimedia keys are outside
+this protection. Test off air at low volume with the intended skin.
+Faster events increase the step exponentially
 up to the maximum at 40 ms intervals. First pulse, reversal, or source change
 uses the minimum. Send one signed tick per detent after MIDI normalization.
 

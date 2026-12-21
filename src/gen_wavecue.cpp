@@ -399,7 +399,16 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 #include "preview_engine.inc"
 
 constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
-constexpr int ID_ACCEL=1245, ID_CONTROL=1246;
+constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_FOLLOW_PE=1248;
+bool followPlaylist=false;
+HWND playlistWindow=nullptr;
+bool InPlaylist(HWND h) {
+    return h && playlistWindow && (h==playlistWindow || IsChild(playlistWindow,h));
+}
+bool protectWheelVolume=true;
+HHOOK wheelHook=nullptr;
+constexpr UINT WM_WAVE_HOVER_WHEEL=WM_APP+85;
+int mouseFineTicks=3, mouseRampMs=220;
 bool accelerateWheel=false, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
 DWORD cursorTimeout=5000;
@@ -430,7 +439,9 @@ void StopPreview() {
 }
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
-    if(!WritePrivateProfileStringW(L"Navigation",L"Acceleration",accelerateWheel?L"1":L"0",file.c_str()) ||
+    if(!WritePrivateProfileStringW(L"Navigation",L"FollowPlaylist",followPlaylist?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Navigation",L"ProtectWheelVolume",protectWheelVolume?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Navigation",L"Acceleration",accelerateWheel?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"ControlAPI",controlEnabled?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Preview",L"InvertWheel",invertPreviewWheel?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Preview",L"WheelStepMs",std::to_wstring(wheelSteps[wheelIndex]).c_str(),file.c_str()) ||
@@ -451,6 +462,10 @@ void LoadPreview() {
     cursorTimeout=setting(L"TimeoutMs",5000,1000,60000);
     minStep=setting(L"MinStepMs",250,1,30000);
     maxStep=setting(L"MaxStepMs",15000,minStep,30000);
+    followPlaylist=setting(L"FollowPlaylist",0,0,1)!=0;
+    protectWheelVolume=setting(L"ProtectWheelVolume",1,0,1)!=0;
+    mouseFineTicks=setting(L"MouseFineTicks",3,1,12);
+    mouseRampMs=setting(L"MouseRampMs",220,100,1000);
     rampMs=setting(L"RampMs",400,100,1000);
     invertPreviewWheel=GetPrivateProfileIntW(L"Preview",L"InvertWheel",0,file.c_str())!=0;
     const int legacyIndex=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"WheelIndex",3,file.c_str()),0,7);
@@ -1276,7 +1291,14 @@ void ChangeSelected(int index, const std::wstring& path) {
     }
     RefreshButtonLayout();
     InvalidateRect(g_hwnd, nullptr, FALSE);
-    if (g_autoAnalyzeSelection && !g_selectedPath.empty()) {
+    const bool auditionSelection=followPlaylist && (InPlaylist(GetFocus()) || InPlaylist(GetForegroundWindow())) &&
+        wavecue::preview::can_open(path,previewEndpoint);
+    if(auditionSelection) {
+        g_mode=ModePreview;
+        previewPlayer.start(path,previewEndpoint,0);
+        g_status=L"PREVIEW : "+path;
+    }
+    if ((g_autoAnalyzeSelection || (auditionSelection && !g_wave)) && !g_selectedPath.empty()) {
         FileStamp stamp{};
         if (ReadFileStamp(g_selectedPath, stamp)) {
             Task probe{g_selectedPath, stamp};
@@ -1574,10 +1596,50 @@ void PollWinamp() {
     if (!active) g_skipSent = false;
 }
 
+// Only the Winamp UI queue. Retarget the removed message in place so that
+// preview cannot also trigger a player volume change. Never activate windows.
+LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
+    const auto result=CallNextHookEx(wheelHook,code,action,data);
+    if(code!=HC_ACTION || action!=PM_REMOVE || !data || !g_hwnd) return result;
+    auto& msg=*reinterpret_cast<MSG*>(data);
+    if(msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE && g_mode==ModePreview &&
+       InPlaylist(msg.hwnd)) {
+        msg.hwnd=g_hwnd;
+        return result;
+    }
+    if(msg.message!=WM_MOUSEWHEEL || !msg.hwnd) return result;
+    POINT pt{GET_X_LPARAM(msg.lParam),GET_Y_LPARAM(msg.lParam)};
+    const HWND hover=WindowFromPoint(pt);
+    const bool plot=hover==g_hwnd && ScreenToClient(g_hwnd,&pt) && PtInRect(&g_plot,pt);
+    const bool player=GetAncestor(msg.hwnd,GA_ROOT)==g_winamp;
+    const bool overList=InPlaylist(hover);
+    const bool scroll=(msg.wParam & MK_SHIFT)!=0;
+    switch(wavecue::wheelRoute(plot,overList,player,protectWheelVolume,scroll)) {
+    case wavecue::WheelRoute::Waveform:
+        msg.hwnd=g_hwnd;
+        msg.message=WM_WAVE_HOVER_WHEEL;
+        break;
+    case wavecue::WheelRoute::Playlist:
+        msg.hwnd=playlistWindow;
+        msg.wParam &= ~WPARAM(MK_SHIFT);
+        break;
+    case wavecue::WheelRoute::Consume: msg.message=WM_NULL; msg.wParam=0; msg.lParam=0; break;
+    default: break;
+    }
+    return result;
+}
+
 // Winamp sends playback-status notifications immediately rather than waiting
 // for our 170 ms display timer. Keep timer polling as a fallback.
 LRESULT CALLBACK WinampEventProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
                                   UINT_PTR subclassId, DWORD_PTR refData) {
+    // Also handle synchronous messages forwarded by Winamp or the skin.
+    if(message==WM_MOUSEWHEEL) {
+        POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        if(g_hwnd && WindowFromPoint(pt)==g_hwnd && ScreenToClient(g_hwnd,&pt) && PtInRect(&g_plot,pt))
+            return SendMessageW(g_hwnd,message,wp,lp);
+        if(protectWheelVolume) return 0;
+    }
     const bool playbackEvent = message == WM_WA_IPC &&
         lp == IPC_CB_MISC && wp == IPC_CB_MISC_STATUS;
     LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
@@ -2830,12 +2892,17 @@ void ShowPropertiesPage(int page) {
         HWND apiBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
             L"Enable local control API (experimental)",219,272,425,25,ID_CONTROL);
         SendMessageW(apiBox,BM_SETCHECK,controlEnabled?BST_CHECKED:BST_UNCHECKED,0);
-        AddPrefControl(SS_LEFT,L"STATIC",
-            L"Choose a separate headphone output. Esc stops preview.\r\n"
-            L"Wheel on Selected Track, then SET IN/OUT at cursor.",
-            219,303,425,50);
+        HWND guard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Block Winamp volume changes by mouse wheel",219,299,425,25,ID_PROTECT_VOLUME);
+        SendMessageW(guard,BM_SETCHECK,protectWheelVolume?BST_CHECKED:BST_UNCHECKED,0);
+        HWND follow=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Preview playlist selections on headphones",219,326,425,25,ID_FOLLOW_PE);
+        SendMessageW(follow,BM_SETCHECK,followPlaylist?BST_CHECKED:BST_UNCHECKED,0);
+        AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
+            L"Shift + wheel scrolls the playlist. Esc stops preview.":
+            L"Warning: wheel routing or protection unavailable.",219,353,425,25);
         if(!selected && !previewEndpoint.empty())
-            AddPrefControl(SS_LEFT,L"STATIC",L"Saved output disconnected or unavailable.",219,355,423,40);
+            AddPrefControl(SS_LEFT,L"STATIC",L"Saved output disconnected or unavailable.",219,378,423,22);
     } else {
         AddPrefControl(SS_LEFT, L"STATIC", L"WaveCue - About",
             218, 20, 420, 24);
@@ -2861,9 +2928,14 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         if (id == ID_PROPERTIES_CLOSE) { DestroyWindow(hwnd); return 0; }
-        if((id==ID_ACCEL || id==ID_CONTROL) && HIWORD(wparam)==BN_CLICKED) {
+        if((id==ID_ACCEL || id==ID_CONTROL || id==ID_PROTECT_VOLUME || id==ID_FOLLOW_PE) && HIWORD(wparam)==BN_CLICKED) {
             const bool checked=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
-            if(id==ID_CONTROL) controlEnabled=checked;
+            if(id==ID_FOLLOW_PE) {
+                followPlaylist=checked;
+                if(!checked && g_mode==ModePreview) StopPreview();
+            }
+            else if(id==ID_PROTECT_VOLUME) protectWheelVolume=checked;
+            else if(id==ID_CONTROL) controlEnabled=checked;
             else { accelerateWheel=checked; navigation.direction=0; }
             SavePreview();
             return 0;
@@ -3127,12 +3199,14 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         Layout(LOWORD(lparam), HIWORD(lparam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_WAVE_HOVER_WHEEL:
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
         ScreenToClient(hwnd,&p);
-        if(!PtInRect(&g_plot,p) || g_dragging) break;
+        if(message==WM_MOUSEWHEEL && !PtInRect(&g_plot,p)) break;
+        if(g_dragging) return 0;
         SelectPlaylistItem();
-        if(!g_wave || (g_mode!=ModePreview && g_mode!=ModeNone)) break;
+        if(!g_wave || (g_mode!=ModePreview && g_mode!=ModeNone)) return 0;
         wheelRemainder+=GET_WHEEL_DELTA_WPARAM(wparam);
         const int steps=(invertPreviewWheel?-1:1)*(wheelRemainder/WHEEL_DELTA);
         wheelRemainder%=WHEEL_DELTA;
@@ -3161,6 +3235,8 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         if (wparam == TIMER_POLL) {
             const std::wstring selectedBefore = g_selectedPath;
             const auto oldPlayhead = g_playheadMs;
+            if(!IsWindow(playlistWindow))
+                playlistWindow=reinterpret_cast<HWND>(SendMessageW(g_winamp,WM_WA_IPC,1,260));
             SelectPlaylistItem();
             PollWinamp();
             UpdateCueGateStatus();
@@ -3362,6 +3438,10 @@ static int PluginInit() {
     // Hook the official 5.x playback-status notification on the same UI thread.
     // This removes up to 170 ms of polling latency at the beginning of a song.
     g_winampSubclassInstalled = SetWindowSubclass(g_winamp, WinampEventProc, 1, 0) != FALSE;
+    // Winamp SDK IPC_GETWND_PE = 1, IPC_GETWND = 260.
+    playlistWindow=reinterpret_cast<HWND>(SendMessageW(g_winamp,WM_WA_IPC,1,260));
+    if(!IsWindow(playlistWindow)) playlistWindow=nullptr;
+    wheelHook=SetWindowsHookExW(WH_GETMESSAGE,WaveWheelProc,nullptr,GetCurrentThreadId());
     // The general-purpose plugin can initialize before the output module.
     SelectPlaylistItem();
     PollWinamp();
@@ -3378,6 +3458,7 @@ static void PluginConfig() {
 }
 
 static void PluginQuit() {
+    if(wheelHook) { UnhookWindowsHookEx(wheelHook); wheelHook=nullptr; }
     previewPlayer.shutdown();
     RemoveCueOutputGate();
     if (g_winampSubclassInstalled && g_winamp && IsWindow(g_winamp)) {
