@@ -30,11 +30,25 @@ int main() {
         mouse.move(n,t,0,120000,0,250,15000,220,5000,3);
     };
     roll(1,0); roll(1,40); roll(1,80); CHECK(mouse.position==750);
-    roll(1,120); CHECK(mouse.position==15750);
-    roll(-1,130); roll(-2,160); CHECK(mouse.position==15000);
-    roll(1,170); roll(3,210); CHECK(mouse.position==30750);
-    roll(1,430); roll(1,460); CHECK(mouse.position==31250);
-    roll(1,490); roll(1,620); CHECK(mouse.position==33436);
+    roll(1,120); CHECK(mouse.position==1750);
+    roll(1,160); CHECK(mouse.position==4750);
+    roll(1,200); CHECK(mouse.position==12750);
+    roll(1,240); CHECK(mouse.position==27750);
+    roll(1,290); CHECK(mouse.position==42750); // hold top tier at 50 ms
+    roll(1,350); CHECK(mouse.position==50750);
+    roll(1,480); CHECK(mouse.position==53750); // brake to 3 s
+    roll(1,685); CHECK(mouse.position==54000);
+    roll(3,715); CHECK(mouse.position==66000);
+    roll(-1,730); roll(-2,760); CHECK(mouse.position==65250);
+    roll(-1,800); CHECK(mouse.position==64250);
+    roll(-1,1020); CHECK(mouse.position==64000);
+    roll(-2,1050); CHECK(mouse.position==63500);
+    roll(-1,1180); CHECK(mouse.position==62500);
+    mouse.move(2,1200,0,120000,1500,250,15000,220,5000,3);
+    CHECK(mouse.position==65500 && mouse.tier==0);
+    Navigation limited;
+    for(unsigned i=0;i<10;i++) limited.move(1,i*20,0,120000,0,500,2000,220,5000,3);
+    CHECK(limited.position==14500);
     Navigation nav;
     auto turn=[&](int delta,uint32_t t,int fixed=0) {
         nav.move(delta,t,0,60000,fixed,250,15000,400,5000);

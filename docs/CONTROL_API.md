@@ -34,12 +34,18 @@ closed, optional preview.ini overrides under [Navigation] are TimeoutMs
 (5000, range 1000-60000), MinStepMs (250), MaxStepMs (15000, ceiling 30000),
 and RampMs (jog only, 400, range 100-1000). Accelerated mouse input uses
 MouseRampMs (220, range 100-1000) and MouseFineTicks (3, range 1-12).
-The first three notches after a pause or reversal use MinStepMs.
+With defaults, the first three notches after a pause or reversal move 250 ms
+each. Subsequent notches climb at most one level at a time to 1, 3, 8 and
+15 seconds at intervals of 180, 120, 75 and 40 ms or less. Slowing past
+200, 140, 90 or 55 ms releases the corresponding level. Braking can skip
+levels. MouseRampMs scales these timing thresholds. MinStepMs and MaxStepMs
+bound all levels. Fixed mode still uses the saved distance per notch.
+
 ProtectWheelVolume defaults to 1. The Audio Preview checkbox blocks standard
 mouse wheel messages to the main player while WaveCue is loaded. Other
 applications, independent skin handlers and multimedia keys are outside
 this protection. Test off air at low volume with the intended skin.
-Faster events increase the step exponentially
+For jog commands only, faster events increase the step exponentially
 up to the maximum at 40 ms intervals. First pulse, reversal, or source change
 uses the minimum. Send one signed tick per detent after MIDI normalization.
 

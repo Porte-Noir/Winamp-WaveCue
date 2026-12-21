@@ -2895,7 +2895,7 @@ void ShowPropertiesPage(int page) {
         }
         SendMessageW(volume,CB_SETCURSEL,previewPlayer.volume.load()/5,0);
         HWND accel=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Accelerate wheel (overrides fixed step)",219,245,425,25,ID_ACCEL);
+            L"Accelerate wheel (5 speed levels)",219,245,425,25,ID_ACCEL);
         SendMessageW(accel,BM_SETCHECK,accelerateWheel?BST_CHECKED:BST_UNCHECKED,0);
         HWND apiBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
             L"Enable local control API (experimental)",219,272,425,25,ID_CONTROL);
