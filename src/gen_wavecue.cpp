@@ -399,8 +399,8 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 #include "preview_engine.inc"
 
 constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
-constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_FOLLOW_PE=1248;
-bool followPlaylist=false;
+constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
+bool blockPlaylistDoubleClick=true;
 HWND playlistWindow=nullptr;
 bool InPlaylist(HWND h) {
     return h && playlistWindow && (h==playlistWindow || IsChild(playlistWindow,h));
@@ -439,7 +439,7 @@ void StopPreview() {
 }
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
-    if(!WritePrivateProfileStringW(L"Navigation",L"FollowPlaylist",followPlaylist?L"1":L"0",file.c_str()) ||
+    if(!WritePrivateProfileStringW(L"Navigation",L"BlockPlaylistDoubleClick",blockPlaylistDoubleClick?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"ProtectWheelVolume",protectWheelVolume?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"Acceleration",accelerateWheel?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"ControlAPI",controlEnabled?L"1":L"0",file.c_str()) ||
@@ -462,7 +462,7 @@ void LoadPreview() {
     cursorTimeout=setting(L"TimeoutMs",5000,1000,60000);
     minStep=setting(L"MinStepMs",250,1,30000);
     maxStep=setting(L"MaxStepMs",15000,minStep,30000);
-    followPlaylist=setting(L"FollowPlaylist",0,0,1)!=0;
+    blockPlaylistDoubleClick=setting(L"BlockPlaylistDoubleClick",1,0,1)!=0;
     protectWheelVolume=setting(L"ProtectWheelVolume",1,0,1)!=0;
     mouseFineTicks=setting(L"MouseFineTicks",3,1,12);
     mouseRampMs=setting(L"MouseRampMs",220,100,1000);
@@ -1291,14 +1291,7 @@ void ChangeSelected(int index, const std::wstring& path) {
     }
     RefreshButtonLayout();
     InvalidateRect(g_hwnd, nullptr, FALSE);
-    const bool auditionSelection=followPlaylist && (InPlaylist(GetFocus()) || InPlaylist(GetForegroundWindow())) &&
-        wavecue::preview::can_open(path,previewEndpoint);
-    if(auditionSelection) {
-        g_mode=ModePreview;
-        previewPlayer.start(path,previewEndpoint,0);
-        g_status=L"PREVIEW : "+path;
-    }
-    if ((g_autoAnalyzeSelection || (auditionSelection && !g_wave)) && !g_selectedPath.empty()) {
+    if (g_autoAnalyzeSelection && !g_selectedPath.empty()) {
         FileStamp stamp{};
         if (ReadFileStamp(g_selectedPath, stamp)) {
             Task probe{g_selectedPath, stamp};
@@ -1602,6 +1595,11 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
     const auto result=CallNextHookEx(wheelHook,code,action,data);
     if(code!=HC_ACTION || action!=PM_REMOVE || !data || !g_hwnd) return result;
     auto& msg=*reinterpret_cast<MSG*>(data);
+    // Keep the ordinary down/up pair so selection and dragging still work.
+    if(msg.message==WM_LBUTTONDBLCLK && blockPlaylistDoubleClick && InPlaylist(msg.hwnd)) {
+        msg.message=WM_LBUTTONDOWN;
+        return result;
+    }
     if(msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE && g_mode==ModePreview &&
        InPlaylist(msg.hwnd)) {
         msg.hwnd=g_hwnd;
@@ -1613,7 +1611,8 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
     const bool plot=hover==g_hwnd && ScreenToClient(g_hwnd,&pt) && PtInRect(&g_plot,pt);
     const bool player=GetAncestor(msg.hwnd,GA_ROOT)==g_winamp;
     const bool overList=InPlaylist(hover);
-    const bool scroll=(msg.wParam & MK_SHIFT)!=0;
+    const bool scroll=wavecue::scrollPlaylist((msg.wParam & MK_CONTROL)!=0,
+                                              (msg.wParam & MK_SHIFT)!=0);
     switch(wavecue::wheelRoute(plot,overList,player,protectWheelVolume,scroll)) {
     case wavecue::WheelRoute::Waveform:
         msg.hwnd=g_hwnd;
@@ -1621,7 +1620,7 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
         break;
     case wavecue::WheelRoute::Playlist:
         msg.hwnd=playlistWindow;
-        msg.wParam &= ~WPARAM(MK_SHIFT);
+        msg.wParam &= ~WPARAM(MK_CONTROL);
         break;
     case wavecue::WheelRoute::Consume: msg.message=WM_NULL; msg.wParam=0; msg.lParam=0; break;
     default: break;
@@ -2895,11 +2894,11 @@ void ShowPropertiesPage(int page) {
         HWND guard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
             L"Block Winamp volume changes by mouse wheel",219,299,425,25,ID_PROTECT_VOLUME);
         SendMessageW(guard,BM_SETCHECK,protectWheelVolume?BST_CHECKED:BST_UNCHECKED,0);
-        HWND follow=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Preview playlist selections on headphones",219,326,425,25,ID_FOLLOW_PE);
-        SendMessageW(follow,BM_SETCHECK,followPlaylist?BST_CHECKED:BST_UNCHECKED,0);
+        HWND clickGuard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Block double-click playback in Playlist Editor",219,326,425,25,ID_BLOCK_DOUBLE_CLICK);
+        SendMessageW(clickGuard,BM_SETCHECK,blockPlaylistDoubleClick?BST_CHECKED:BST_UNCHECKED,0);
         AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
-            L"Shift + wheel scrolls the playlist. Esc stops preview.":
+            L"Shift+wheel: preview. Ctrl+wheel: scroll. Esc: stop.":
             L"Warning: wheel routing or protection unavailable.",219,353,425,25);
         if(!selected && !previewEndpoint.empty())
             AddPrefControl(SS_LEFT,L"STATIC",L"Saved output disconnected or unavailable.",219,378,423,22);
@@ -2928,12 +2927,9 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         if (id == ID_PROPERTIES_CLOSE) { DestroyWindow(hwnd); return 0; }
-        if((id==ID_ACCEL || id==ID_CONTROL || id==ID_PROTECT_VOLUME || id==ID_FOLLOW_PE) && HIWORD(wparam)==BN_CLICKED) {
+        if((id==ID_ACCEL || id==ID_CONTROL || id==ID_PROTECT_VOLUME || id==ID_BLOCK_DOUBLE_CLICK) && HIWORD(wparam)==BN_CLICKED) {
             const bool checked=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
-            if(id==ID_FOLLOW_PE) {
-                followPlaylist=checked;
-                if(!checked && g_mode==ModePreview) StopPreview();
-            }
+            if(id==ID_BLOCK_DOUBLE_CLICK) blockPlaylistDoubleClick=checked;
             else if(id==ID_PROTECT_VOLUME) protectWheelVolume=checked;
             else if(id==ID_CONTROL) controlEnabled=checked;
             else { accelerateWheel=checked; navigation.direction=0; }
@@ -3206,11 +3202,31 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         if(message==WM_MOUSEWHEEL && !PtInRect(&g_plot,p)) break;
         if(g_dragging) return 0;
         SelectPlaylistItem();
-        if(!g_wave || (g_mode!=ModePreview && g_mode!=ModeNone)) return 0;
+        if(g_mode!=ModePreview && g_mode!=ModeNone) return 0;
+        const bool shifted=(wparam & MK_SHIFT)!=0;
+        if(!g_wave && !shifted) return 0;
         wheelRemainder+=GET_WHEEL_DELTA_WPARAM(wparam);
         const int steps=(invertPreviewWheel?-1:1)*(wheelRemainder/WHEEL_DELTA);
         wheelRemainder%=WHEEL_DELTA;
-        if(steps) NavigateSelected(steps,false);
+        if(!steps) return 0;
+        const bool startPreview=shifted && g_mode==ModeNone;
+        if(startPreview) {
+            if(!wavecue::preview::can_open(g_selectedPath,previewEndpoint)) {
+                g_status=L"PREVIEW : choisissez un titre local et une sortie casque.";
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
+            ClearMarker();
+            g_mode=ModePreview;
+            if(!g_wave) {
+                // Audition immediately while the selected waveform is being built.
+                previewPlayer.start(g_selectedPath,previewEndpoint,0);
+                if(!SelectedLoading()) RequestLoad();
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
+        }
+        if(!NavigateSelected(steps,false) && startPreview) StopPreview();
         return 0;
     }
     case WM_TIMER:

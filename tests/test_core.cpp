@@ -15,6 +15,10 @@ int main() {
     CHECK(wheelRoute(false,false,true,true)==WheelRoute::Consume);
     CHECK(wheelRoute(false,false,true,false)==WheelRoute::Original);
     CHECK(wheelRoute(false,false,false,true)==WheelRoute::Original);
+    CHECK(wheelRoute(false,true,true,true,scrollPlaylist(false,true))==WheelRoute::Waveform);
+    CHECK(wheelRoute(false,true,true,true,scrollPlaylist(true,false))==WheelRoute::Playlist);
+    CHECK(wheelRoute(false,true,true,true,scrollPlaylist(true,true))==WheelRoute::Waveform);
+    CHECK(!scrollPlaylist(false,false));
     Navigation mouse;
     auto roll=[&](int n,uint32_t t) {
         mouse.move(n,t,0,120000,0,250,15000,220,5000,3);

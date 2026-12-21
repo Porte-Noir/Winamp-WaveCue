@@ -10,12 +10,20 @@ change clears the target. Seeking the headphones waits for 300 ms of idle
 time. The target remains stationary while the headphone position advances.
 Editing cues updates normal Auto IN/OUT rules, including for the live file.
 
-Enable "Preview playlist selections on headphones" in Audio Preview after selecting
-a separate output. FollowPlaylist defaults to 0. A changed local file selection
-in the focused Playlist Editor starts headphone playback from zero and requests
-missing waveform data. Wheel navigation needs a loaded waveform. Use Shift + wheel
-to scroll the playlist and Esc to stop the current preview. Test off air with
-the playlist focused and the pointer still on the selected row.
+Selection alone is silent even if a previous version saved FollowPlaylist=1.
+Choose a separate headphone output in Audio Preview. With the pointer over
+Playlist Editor or Selected Track, Shift + wheel starts headphone preview at
+the resulting cursor position. Release Shift to continue seeking with the wheel.
+For an uncached track the first gesture starts at zero and requests the waveform.
+Esc or a different selected track stops preview. Ctrl + wheel scrolls the playlist.
+
+BlockPlaylistDoubleClick defaults to 1. The Audio Preview checkbox converts
+standard left double-clicks inside Playlist Editor to ordinary clicks while
+WaveCue is loaded. This also affects other double-click actions in that editor.
+Keyboard playback and custom skin gestures are outside this guard.
+Off air, play A, select B, double-click B and drag it. Check A keeps playing,
+then audition B with Shift + wheel. Verify Esc, switching tracks, both guard
+settings and persistence after restart with the actual Winamp skin.
 
 Audio Preview preferences keep the original fixed step and inversion.
 Acceleration is opt-in for the mouse and on for jog commands. With WaveCue

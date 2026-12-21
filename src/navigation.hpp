@@ -4,6 +4,7 @@
 #include <cstdint>
 
 namespace wavecue {
+inline bool scrollPlaylist(bool ctrl, bool shift) { return ctrl && !shift; }
 enum class WheelRoute { Original, Waveform, Playlist, Consume };
 inline WheelRoute wheelRoute(bool onPlot, bool onPlaylist, bool toPlayer, bool protect, bool scroll=false) {
     if(onPlot) return WheelRoute::Waveform;
