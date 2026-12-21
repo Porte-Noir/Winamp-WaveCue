@@ -408,6 +408,15 @@ bool InPlaylist(HWND h) {
 bool protectWheelVolume=true;
 HHOOK wheelHook=nullptr;
 constexpr UINT WM_WAVE_HOVER_WHEEL=WM_APP+85;
+constexpr UINT WM_WAVE_SCROLL_PE=WM_APP+86;
+wavecue::PlaylistScroll playlistScroll;
+void ScrollPlaylistEditor(WPARAM wp) {
+    if(!playlistWindow || !IsWindow(playlistWindow)) return;
+    const int ticks=playlistScroll.consume(GET_WHEEL_DELTA_WPARAM(wp));
+    const auto command=ticks>0?wavecue::PlaylistScroll::up:wavecue::PlaylistScroll::down;
+    for(int i=0;i<std::abs(ticks);++i)
+        PostMessageW(playlistWindow,WM_COMMAND,command,0);
+}
 int mouseFineTicks=3, mouseRampMs=220;
 bool accelerateWheel=false, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
@@ -1611,7 +1620,7 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
     const bool plot=hover==g_hwnd && ScreenToClient(g_hwnd,&pt) && PtInRect(&g_plot,pt);
     const bool player=GetAncestor(msg.hwnd,GA_ROOT)==g_winamp;
     const bool overList=InPlaylist(hover);
-    const bool scroll=wavecue::scrollPlaylist((msg.wParam & MK_CONTROL)!=0,
+    const bool scroll=wavecue::scrollPlaylist((msg.wParam & MK_CONTROL)!=0 || (GetKeyState(VK_CONTROL)&0x8000)!=0,
                                               (msg.wParam & MK_SHIFT)!=0);
     switch(wavecue::wheelRoute(plot,overList,player,protectWheelVolume,scroll)) {
     case wavecue::WheelRoute::Waveform:
@@ -1619,8 +1628,8 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
         msg.message=WM_WAVE_HOVER_WHEEL;
         break;
     case wavecue::WheelRoute::Playlist:
-        msg.hwnd=playlistWindow;
-        msg.wParam &= ~WPARAM(MK_CONTROL);
+        msg.hwnd=g_hwnd;
+        msg.message=WM_WAVE_SCROLL_PE;
         break;
     case wavecue::WheelRoute::Consume: msg.message=WM_NULL; msg.wParam=0; msg.lParam=0; break;
     default: break;
@@ -3195,11 +3204,18 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         Layout(LOWORD(lparam), HIWORD(lparam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_WAVE_SCROLL_PE:
+        ScrollPlaylistEditor(wparam);
+        return 0;
     case WM_WAVE_HOVER_WHEEL:
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
         ScreenToClient(hwnd,&p);
         if(message==WM_MOUSEWHEEL && !PtInRect(&g_plot,p)) break;
+        if(wavecue::scrollPlaylist((wparam & MK_CONTROL)!=0,(wparam & MK_SHIFT)!=0)) {
+            ScrollPlaylistEditor(wparam);
+            return 0;
+        }
         if(g_dragging) return 0;
         SelectPlaylistItem();
         if(g_mode!=ModePreview && g_mode!=ModeNone) return 0;

@@ -15,7 +15,10 @@ Choose a separate headphone output in Audio Preview. With the pointer over
 Playlist Editor or Selected Track, Shift + wheel starts headphone preview at
 the resulting cursor position. Release Shift to continue seeking with the wheel.
 For an uncached track the first gesture starts at zero and requests the waveform.
-Esc or a different selected track stops preview. Ctrl + wheel scrolls the playlist.
+Esc or a different selected track stops preview. Ctrl + wheel over the playlist or selected waveform sends native scroll
+commands to the Playlist Editor (40256 up, 40257 down). Verify on a list
+longer than the viewport, with the cursor away from the list boundaries.
+Check that the track selection, preview position and player volume stay unchanged.
 
 BlockPlaylistDoubleClick defaults to 1. The Audio Preview checkbox converts
 standard left double-clicks inside Playlist Editor to ordinary clicks while

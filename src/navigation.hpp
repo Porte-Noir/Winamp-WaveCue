@@ -7,11 +7,24 @@ namespace wavecue {
 inline bool scrollPlaylist(bool ctrl, bool shift) { return ctrl && !shift; }
 enum class WheelRoute { Original, Waveform, Playlist, Consume };
 inline WheelRoute wheelRoute(bool onPlot, bool onPlaylist, bool toPlayer, bool protect, bool scroll=false) {
-    if(onPlot) return WheelRoute::Waveform;
-    if(onPlaylist) return scroll?WheelRoute::Playlist:WheelRoute::Waveform;
+    if(onPlot || onPlaylist) return scroll?WheelRoute::Playlist:WheelRoute::Waveform;
     if(toPlayer && protect) return WheelRoute::Consume;
     return WheelRoute::Original;
 }
+
+// Winamp Playlist Editor WM_COMMAND ids from resource.h / Pledit.cpp.
+// Keep partial detents separate from the waveform navigation accumulator.
+struct PlaylistScroll {
+    static constexpr unsigned up=40256, down=40257;
+    int remainder=0;
+    int consume(int delta) {
+        if((delta<0 && remainder>0) || (delta>0 && remainder<0)) remainder=0;
+        remainder+=delta;
+        const int ticks=remainder/120;
+        remainder%=120;
+        return ticks;
+    }
+};
 
 struct Navigation {
     int64_t position=-1;
