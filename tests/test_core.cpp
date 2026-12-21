@@ -1,3 +1,5 @@
+#include "../src/navigation.hpp"
+#include "../src/control_v1.hpp"
 #include "../src/preview_audio.hpp"
 #include "../src/core.hpp"
 #include "../src/planner_search.hpp"
@@ -6,6 +8,22 @@
 #include <iostream>
 int main() {
     using namespace wavecue;
+    Navigation nav;
+    auto turn=[&](int delta,uint32_t t,int fixed=0) {
+        nav.move(delta,t,0,60000,fixed,250,15000,400,5000);
+    };
+    turn(1,0); CHECK(nav.position==250);
+    turn(1,40); CHECK(nav.position==15250);
+    turn(-1,50); CHECK(nav.position==15000);
+    turn(-1,500); CHECK(nav.position==14750);
+    turn(-1,720); CHECK(nav.position==12814);
+    turn(-127,730); CHECK(nav.position==0);
+    turn(127,740,1500); CHECK(nav.position==59999);
+    CHECK(nav.active(5739,5000) && !nav.active(5740,5000));
+    turn(1,5740); CHECK(nav.position==250);
+    turn(2,5750,1500); CHECK(nav.position==3250);
+    turn(1,UINT32_MAX-19); turn(1,20); CHECK(nav.position==15250);
+    CHECK(control::Next-control::Previous==4);
     CHECK(!preview::can_open(L"song.flac",L""));
     CHECK(!preview::can_open(L"https://example.com/song",L"headset"));
     CHECK(preview::can_open(L"song.flac",L"headset"));

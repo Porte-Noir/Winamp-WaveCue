@@ -39,6 +39,8 @@
 #include <functiondiscoverykeys_devpkey.h>
 #undef INITGUID
 #include <wrl/client.h>
+#include "navigation.hpp"
+#include "control_v1.hpp"
 #include "preview_audio.hpp"
 #include "core.hpp"
 #include "planner_search.hpp"
@@ -397,6 +399,11 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 #include "preview_engine.inc"
 
 constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
+constexpr int ID_ACCEL=1245, ID_CONTROL=1246;
+bool accelerateWheel=false, controlEnabled=false, lastJog=false;
+int minStep=250, maxStep=15000, rampMs=400;
+DWORD cursorTimeout=5000;
+wavecue::Navigation navigation;
 bool invertPreviewWheel=false;
 constexpr int legacyWheelSteps[]={250,500,1000,2000,5000,10000,15000,30000};
 constexpr int wheelSteps[]={250,500,1000,1500,2000,2500,3000,3500,4000,4500,5000,10000,15000,30000};
@@ -407,6 +414,7 @@ DWORD lastWheelTick=0;
 constexpr UINT_PTR wheelTimer=13;
 void ResetWheel() {
     if(g_hwnd && wheelTarget>=0) KillTimer(g_hwnd,wheelTimer);
+    navigation={};
     wheelTarget=-1;
     wheelRemainder=0;
 }
@@ -422,7 +430,9 @@ void StopPreview() {
 }
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
-    if(!WritePrivateProfileStringW(L"Preview",L"InvertWheel",invertPreviewWheel?L"1":L"0",file.c_str()) ||
+    if(!WritePrivateProfileStringW(L"Navigation",L"Acceleration",accelerateWheel?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Navigation",L"ControlAPI",controlEnabled?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Preview",L"InvertWheel",invertPreviewWheel?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Preview",L"WheelStepMs",std::to_wstring(wheelSteps[wheelIndex]).c_str(),file.c_str()) ||
        !WritePrivateProfileStringW(L"Preview",L"Endpoint",previewEndpoint.c_str(),file.c_str()) ||
        !WritePrivateProfileStringW(L"Preview",L"Volume",std::to_wstring(previewPlayer.volume.load()).c_str(),file.c_str()))
@@ -433,6 +443,15 @@ void LoadPreview() {
     wchar_t id[1024]{};
     GetPrivateProfileStringW(L"Preview",L"Endpoint",L"",id,1024,file.c_str());
     previewEndpoint=id;
+    auto setting=[&](const wchar_t* name,int fallback,int low,int high) {
+        return std::clamp<int>(GetPrivateProfileIntW(L"Navigation",name,fallback,file.c_str()),low,high);
+    };
+    accelerateWheel=setting(L"Acceleration",0,0,1)!=0;
+    controlEnabled=setting(L"ControlAPI",0,0,1)!=0;
+    cursorTimeout=setting(L"TimeoutMs",5000,1000,60000);
+    minStep=setting(L"MinStepMs",250,1,30000);
+    maxStep=setting(L"MaxStepMs",15000,minStep,30000);
+    rampMs=setting(L"RampMs",400,100,1000);
     invertPreviewWheel=GetPrivateProfileIntW(L"Preview",L"InvertWheel",0,file.c_str())!=0;
     const int legacyIndex=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"WheelIndex",3,file.c_str()),0,7);
     const int savedStep=GetPrivateProfileIntW(L"Preview",L"WheelStepMs",legacyWheelSteps[legacyIndex],file.c_str());
@@ -2063,12 +2082,13 @@ void Paint(HWND hwnd) {
         const int x=XAt(previewMs);
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,PREVIEW_ORANGE,2);
     }
-    if(g_mode==ModePreview && g_wave && wheelTarget>=0) {
-        const int x=XAt(wheelTarget);
-        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(32,118,255),3);
+    const bool showCursor=g_wave && navigation.active(GetTickCount(),cursorTimeout);
+    if(showCursor) {
+        const int x=XAt(navigation.position);
+        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,g_mode==ModePreview?RGB(32,118,255):RGB(76,255,126),3);
     }
     RECT status{22, h - 53, w - 296, h - 31};
-    Text(dc, wheelTarget>=0 ? L"PREVIEW > "+TimeLabel(wheelTarget) : g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+    Text(dc, showCursor ? L"NAV > "+TimeLabel(navigation.position)+L"   "+g_status : g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     RECT tip{22, h - 29, w - 296, h - 7};
     std::wstring hint = g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
         : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
@@ -2142,7 +2162,16 @@ bool MoveMarker(int64_t ms) {
 }
 
 void ToggleTool(int id);
+#include "navigation.inc"
+
 void ActivateButton(int id) {
+    if((id==BUTTON_START || id==BUTTON_END) && CursorVisible()) {
+        SelectPlaylistItem();
+        PlaceCursorCue(id==BUTTON_START);
+        return;
+    }
+    if(id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK || id==BUTTON_DELETE)
+        ResetWheel();
     if(id==ID_PREF_PLANNER_OPEN || id==ID_PREF_LIBRARY_OPEN) {ToggleTool(id);return;}
     if(g_mode==ModePreview && (id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK ||
         id==BUTTON_START || id==BUTTON_END || id==BUTTON_DELETE)) StopPreview();
@@ -2158,7 +2187,10 @@ void ActivateButton(int id) {
         } else {
             ClearMarker();
             g_mode=ModePreview;
-            g_status=L"PREVIEW : cliquez dans la waveform du titre selectionne.";
+            if(CursorVisible()) {
+                previewPlayer.start(g_selectedPath,previewEndpoint,navigation.position);
+                g_status=L"PREVIEW : "+TimeLabel(navigation.position);
+            } else g_status=L"PREVIEW : cliquez dans la waveform du titre selectionne.";
         }
         break;
     case BUTTON_PLAYLIST_TOTAL: StartPlaylistClock(g_hwnd); break;
@@ -2281,9 +2313,9 @@ void ClickPlot(POINT pt) {
     if (!g_wave || !IsInPlot(pt)) return;
     // SEEK is armed for the playing panel only.
     if (g_mode == ModeSeek) return;
+    ResetWheel();
     const int64_t ms = MsAt(pt.x);
     if(g_mode==ModePreview) {
-        ResetWheel();
         previewPlayer.start(g_selectedPath,previewEndpoint,ms);
         g_status=L"PREVIEW : "+TimeLabel(ms);
         InvalidateRect(g_hwnd,nullptr,FALSE);
@@ -2792,12 +2824,16 @@ void ShowPropertiesPage(int page) {
             SendMessageW(volume,CB_ADDSTRING,0,(LPARAM)label.c_str());
         }
         SendMessageW(volume,CB_SETCURSEL,previewPlayer.volume.load()/5,0);
+        HWND accel=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Accelerate wheel (overrides fixed step)",219,245,425,25,ID_ACCEL);
+        SendMessageW(accel,BM_SETCHECK,accelerateWheel?BST_CHECKED:BST_UNCHECKED,0);
+        HWND apiBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Enable local control API (experimental)",219,272,425,25,ID_CONTROL);
+        SendMessageW(apiBox,BM_SETCHECK,controlEnabled?BST_CHECKED:BST_UNCHECKED,0);
         AddPrefControl(SS_LEFT,L"STATIC",
-            L"Choose a different output from your live Winamp mix.\r\n"
-            L"PREVIEW then click the selected waveform to listen.\r\n"
-            L"Click or scroll to seek. PREVIEW or Esc stops playback.\r\n"
-            L"If the output is unavailable, preview stops.",
-            219,256,425,96);
+            L"Choose a separate headphone output. Esc stops preview.\r\n"
+            L"Wheel on Selected Track, then SET IN/OUT at cursor.",
+            219,303,425,50);
         if(!selected && !previewEndpoint.empty())
             AddPrefControl(SS_LEFT,L"STATIC",L"Saved output disconnected or unavailable.",219,355,423,40);
     } else {
@@ -2825,6 +2861,13 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         if (id == ID_PROPERTIES_CLOSE) { DestroyWindow(hwnd); return 0; }
+        if((id==ID_ACCEL || id==ID_CONTROL) && HIWORD(wparam)==BN_CLICKED) {
+            const bool checked=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
+            if(id==ID_CONTROL) controlEnabled=checked;
+            else { accelerateWheel=checked; navigation.direction=0; }
+            SavePreview();
+            return 0;
+        }
         if(id==ID_WHEEL_INVERT && HIWORD(wparam)==BN_CLICKED) {
             invertPreviewWheel=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
             wheelRemainder=0;
@@ -3045,6 +3088,8 @@ void ShowPropertiesMenu(HWND hwnd, POINT pt) {
 }
 
 LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    static const UINT controlMessage=RegisterWindowMessageW(wavecue::control::message);
+    if(controlMessage && message==controlMessage) return ControlRequest(wparam,lparam);
     switch (message) {
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
@@ -3085,25 +3130,23 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
         ScreenToClient(hwnd,&p);
-        if(g_mode!=ModePreview || !g_wave || !g_wave->duration_ms || !PtInRect(&g_plot,p)) break;
-        const int64_t current=wheelTarget>=0?wheelTarget:previewPlayer.positionMs.load();
-        if(current<0) return 0;
+        if(!PtInRect(&g_plot,p) || g_dragging) break;
+        SelectPlaylistItem();
+        if(!g_wave || (g_mode!=ModePreview && g_mode!=ModeNone)) break;
         wheelRemainder+=GET_WHEEL_DELTA_WPARAM(wparam);
         const int steps=(invertPreviewWheel?-1:1)*(wheelRemainder/WHEEL_DELTA);
         wheelRemainder%=WHEEL_DELTA;
-        if(!steps && wheelTarget<0) return 0;
-        if(!SetTimer(hwnd,wheelTimer,300,nullptr)) return 0;
-        lastWheelTick=GetTickCount();
-        wheelTarget=std::clamp<int64_t>(current+int64_t(steps)*wheelSteps[wheelIndex],
-            0,int64_t(g_wave->duration_ms)-1);
-        InvalidateRect(hwnd,nullptr,FALSE);
+        if(steps) NavigateSelected(steps,false);
         return 0;
     }
     case WM_TIMER:
         if(wparam==wheelTimer) {
             if(wheelTarget<0 || GetTickCount()-lastWheelTick<300) return 0;
+            SelectPlaylistItem();
+            if(wheelTarget<0) return 0;
             const auto target=wheelTarget;
-            ResetWheel();
+            KillTimer(hwnd,wheelTimer);
+            wheelTarget=-1;
             if(g_mode==ModePreview && g_wave && !g_selectedPath.empty()) {
                 previewPlayer.start(g_selectedPath,previewEndpoint,target);
                 g_status=L"PREVIEW : "+TimeLabel(target);
@@ -3122,6 +3165,10 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             PollWinamp();
             UpdateCueGateStatus();
             PollPreview(hwnd);
+            if(navigation.position>=0 && !CursorVisible()) {
+                navigation={};
+                InvalidateRect(hwnd,nullptr,FALSE);
+            }
             RefreshToolButtons();
             if (selectedBefore == g_selectedPath &&
                 (oldPlayhead != g_playheadMs || SelectedLoading()))
@@ -3213,11 +3260,13 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     }
     case WM_KEYDOWN:
         if (wparam == VK_ESCAPE) {
+            ResetWheel();
             if(g_mode==ModePreview) {StopPreview();g_status=L"PREVIEW : arrete.";}
             g_mode = ModeNone;
             ClearMarker();
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (wparam == VK_DELETE) {
+            ResetWheel();
             if(g_mode==ModePreview) StopPreview();
             if (g_marker != MarkerNone) RemoveMarker();
             else {

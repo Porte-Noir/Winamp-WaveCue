@@ -1,0 +1,70 @@
+# Experimental WaveCue control v1
+
+Based on experimental/preview-wheel. Native navigation works with the API off.
+On a loaded Selected Track, roll the mouse wheel while WaveCue receives wheel
+events. The first silent step starts at zero. The green target turns blue in
+Preview. Orange shows the headphone position. SET IN and SET OUT commit the
+target while visible. Esc cancels navigation and preview. Otherwise the old
+click-to-place workflow remains available after timeout. A selected track
+change clears the target. Seeking the headphones waits for 300 ms of idle
+time. The target remains stationary while the headphone position advances.
+Editing cues updates normal Auto IN/OUT rules, including for the live file.
+
+Audio Preview preferences keep the original fixed step and inversion.
+Acceleration is opt-in for the mouse and on for jog commands. With WaveCue
+closed, optional preview.ini overrides under [Navigation] are TimeoutMs
+(5000, range 1000-60000), MinStepMs (250), MaxStepMs (15000, ceiling 30000),
+and RampMs (400, range 100-1000). Faster events increase the step exponentially
+up to the maximum at 40 ms intervals. First pulse, reversal, or source change
+uses the minimum. Send one signed tick per detent after MIDI normalization.
+
+## Local Win32 interface
+
+Enable local control API under Audio Preview only on a trusted desktop.
+Any local program able to message this window can edit cues and control
+playback. Disabled by default. No network listener or MIDI port is opened.
+Use src/control_v1.hpp and the Winamp process ID to identify the matching
+top-level WinampWaveCueWindow1 when running multiple instances. Example
+for a single instance from a controller worker thread:
+
+    namespace api = wavecue::control;
+    HWND window = FindWindowW(api::windowClass, nullptr);
+    UINT message = RegisterWindowMessageW(api::message);
+    DWORD_PTR result = 0;
+    if (window && message && SendMessageTimeoutW(window, message,
+        api::Navigate, LPARAM(-1), SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, &result)) {
+        // Nonzero result means accepted.
+    }
+
+Use a single ordered worker. A timeout means unknown outcome. Avoid automatic
+retries. WPARAM is the command ID, LPARAM a signed scalar, zero when unused.
+No pointers or strings. Zero reply means disabled, unavailable or rejected.
+Commands return 1 on acceptance. Playback commands are queued asynchronously.
+
+| ID | Operation | Value or reply |
+|---|---|---|
+| 1 | Version | 1 |
+| 2, 3 | SelectedRow, PlayingRow | first selected row or current playlist position, 1-based. Position can exist while stopped |
+| 4 | PlaylistSize | count |
+| 5 | CursorMs | milliseconds plus one, zero when hidden |
+| 10 | Navigate | -127 to +127 steps, nonzero. Requires loaded selection and idle or preview mode |
+| 11, 12 | SetIn, SetOut | requires visible cursor and valid cue range |
+| 13 | CancelCursor | cancel target and pending preview jump |
+| 14, 15 | PreviewStart, PreviewStop | start at target or zero using configured endpoint, or stop and clear |
+| 16 | PreviewVolume | headphone percent 0-100 |
+| 20-24 | Previous, Play, PauseToggle, Stop, Next | explicit live transport commands |
+
+No playlist reordering or selection writes in v1. Avoid changing the live
+playback position to simulate editor selection.
+
+## Winamp 5.x / Windows 7 acceptance checks
+
+- With API off, test fixed steps, inversion, partial detents, timeout, old
+  click placement and Esc. Verify API version returns zero.
+- Turn acceleration on. Test slow, rapid and reverse motion near both ends.
+- Play A, select B, monitor B on separate headphones. Check the target stays
+  put after the preview jump. Set both cues on B and verify A continues.
+- Change selection during a pending jump. Check neither target nor cue leaks.
+- With Explorer foreground, enable the interface and query version and rows
+  from a controller. Check Navigate and cue placement preserve keyboard focus.
+- Test live transport separately off air. Disable API and repeat version query.
