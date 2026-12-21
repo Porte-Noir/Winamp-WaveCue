@@ -40,7 +40,7 @@ struct Navigation {
         return position>=0 && now-last<timeout;
     }
     void move(int steps, uint32_t now, int64_t origin, int64_t duration,
-              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, int fineTicks=0, int fastMs=14, int slowMs=46) {
+              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, int fineTicks=0, int fastMs=30, int slowMs=55) {
         if(!steps || duration<=0) return;
         const int sign=steps>0?1:-1;
         const bool live=active(now,timeout);
@@ -65,14 +65,18 @@ struct Navigation {
                 const double gap=span?double(t-samples[(notches-span)%3])/span:slowMs;
                 samples[notches%3]=t;
                 ++notches;
-                const bool brake=reset || elapsed>=uint32_t(slowMs)*count;
+                // Allow one slightly longer interval in a fast stroke.
+                // A clear pause or sustained slow cadence restores fine control.
+                const bool brake=reset || elapsed>=uint32_t(slowMs+25)*count ||
+                                 (span==3 && gap>=slowMs);
                 const double speed=brake?0.0:std::clamp((slowMs-gap)/(slowMs-fastMs),0.0,1.0);
                 if(brake) streak=0;
-                // With defaults the extra distance grows by 4.75 s per
-                // notch after the third, reaching 30 s total at notch six.
-                const int extra=std::min(maximum-minimum,4750*std::max(0,streak-fineTicks+1));
+                // Front-load the acceleration for a five-to-six-notch stroke.
+                // At full speed the default travel is 18.25 s then 30 s.
+                const int extra=streak<fineTicks?0:
+                    std::min(maximum-minimum,7500+2000*(streak-fineTicks));
                 delta+=sign*(minimum+int(std::lround(speed*extra)));
-                if(streak<fineTicks+7) ++streak;
+                if(streak<fineTicks+12) ++streak;
             }
         } else {
             // Preserve the controller API's existing jog response.

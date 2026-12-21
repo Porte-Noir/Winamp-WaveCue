@@ -35,11 +35,19 @@ closed, optional preview.ini overrides under [Navigation] are TimeoutMs
 and RampMs (jog only, 400, range 100-1000). Accelerated mouse input uses
 MouseRampMs (220, range 100-1000) and MouseFineTicks (3, range 1-12).
 The first three notches stay at 250 ms by default. Speed is estimated
-over up to three recent intervals. MouseFastMs (14) and MouseSlowMs (46)
-are provisional calibration points. The extra displacement grows linearly
-between them. A slow interval brakes immediately. At full speed the next
-steps are 5, 9.75, 14.5 and 15 seconds, capped at MaxStepMs. Six notches
-at intervals of 10, 30 and 50 ms cover 30, 15.75 and 1.5 seconds respectively.
+over up to three recent intervals. MouseFastMs (30) and MouseSlowMs (55)
+set the endpoints for linear speed interpolation. With default settings,
+the fourth through eighth steps at full speed are 7.75, 9.75, 11.75,
+13.75 and 15 seconds. A three-interval average of 55 ms or more, or one
+interval of at least 80 ms, restores fine control.
+
+| Constant interval | Five notches | Six notches |
+| --- | --- | --- |
+| 25–30 ms | 18.25 s | 30 s |
+| 40 ms | 11.45 s | 18.6 s |
+| 50 ms | 4.65 s | 7.2 s |
+| 55–90 ms | 1.25 s | 1.5 s |
+
 A pause of MouseRampMs or a reversal resets the gesture.
 
 With acceleration enabled the NAV status shows the notch count and mean
