@@ -408,15 +408,6 @@ bool InPlaylist(HWND h) {
 bool protectWheelVolume=true;
 HHOOK wheelHook=nullptr;
 constexpr UINT WM_WAVE_HOVER_WHEEL=WM_APP+85;
-constexpr UINT WM_WAVE_SCROLL_PE=WM_APP+86;
-wavecue::PlaylistScroll playlistScroll;
-void ScrollPlaylistEditor(WPARAM wp) {
-    if(!playlistWindow || !IsWindow(playlistWindow)) return;
-    const int ticks=playlistScroll.consume(GET_WHEEL_DELTA_WPARAM(wp));
-    const auto command=ticks>0?wavecue::PlaylistScroll::up:wavecue::PlaylistScroll::down;
-    for(int i=0;i<std::abs(ticks);++i)
-        PostMessageW(playlistWindow,WM_COMMAND,command,0);
-}
 int mouseRapidStep=5950, mouseRampMs=220, mouseFastMs=25, mouseSlowMs=70;
 bool accelerateWheel=false, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
@@ -1622,16 +1613,10 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
     const bool plot=hover==g_hwnd && ScreenToClient(g_hwnd,&pt) && PtInRect(&g_plot,pt);
     const bool player=GetAncestor(msg.hwnd,GA_ROOT)==g_winamp;
     const bool overList=InPlaylist(hover);
-    const bool scroll=wavecue::scrollPlaylist((msg.wParam & MK_CONTROL)!=0 || (GetKeyState(VK_CONTROL)&0x8000)!=0,
-                                              (msg.wParam & MK_SHIFT)!=0);
-    switch(wavecue::wheelRoute(plot,overList,player,protectWheelVolume,scroll)) {
+    switch(wavecue::wheelRoute(plot,overList,player,protectWheelVolume)) {
     case wavecue::WheelRoute::Waveform:
         msg.hwnd=g_hwnd;
         msg.message=WM_WAVE_HOVER_WHEEL;
-        break;
-    case wavecue::WheelRoute::Playlist:
-        msg.hwnd=g_hwnd;
-        msg.message=WM_WAVE_SCROLL_PE;
         break;
     case wavecue::WheelRoute::Consume: msg.message=WM_NULL; msg.wParam=0; msg.lParam=0; break;
     default: break;
@@ -2160,11 +2145,7 @@ void Paint(HWND hwnd) {
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,g_mode==ModePreview?RGB(32,118,255):RGB(76,255,126),3);
     }
     RECT status{22, h - 53, w - 296, h - 31};
-    std::wstring gesture;
-    if(showCursor && !lastJog && accelerateWheel && navigation.mouseStep>0) {
-        gesture=L"   "+std::to_wstring(navigation.mouseStep)+L" ms / cran";
-    }
-    Text(dc, showCursor ? L"NAV > "+TimeLabel(navigation.position)+gesture+L"   "+g_status : g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+    Text(dc, showCursor ? L"NAV > "+TimeLabel(navigation.position)+L"   "+g_status : g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     RECT tip{22, h - 29, w - 296, h - 7};
     std::wstring hint = g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
         : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
@@ -2913,7 +2894,7 @@ void ShowPropertiesPage(int page) {
             L"Block double-click playback in Playlist Editor",219,326,425,25,ID_BLOCK_DOUBLE_CLICK);
         SendMessageW(clickGuard,BM_SETCHECK,blockPlaylistDoubleClick?BST_CHECKED:BST_UNCHECKED,0);
         AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
-            L"Shift+wheel: preview. Ctrl+wheel: scroll. Esc: stop.":
+            L"Shift + wheel starts preview. Esc stops preview.":
             L"Warning: wheel routing or protection unavailable.",219,353,425,25);
         if(!selected && !previewEndpoint.empty())
             AddPrefControl(SS_LEFT,L"STATIC",L"Saved output disconnected or unavailable.",219,378,423,22);
@@ -3210,18 +3191,11 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         Layout(LOWORD(lparam), HIWORD(lparam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
-    case WM_WAVE_SCROLL_PE:
-        ScrollPlaylistEditor(wparam);
-        return 0;
     case WM_WAVE_HOVER_WHEEL:
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
         ScreenToClient(hwnd,&p);
         if(message==WM_MOUSEWHEEL && !PtInRect(&g_plot,p)) break;
-        if(wavecue::scrollPlaylist((wparam & MK_CONTROL)!=0,(wparam & MK_SHIFT)!=0)) {
-            ScrollPlaylistEditor(wparam);
-            return 0;
-        }
         if(g_dragging) return 0;
         const DWORD wheelTime=message==WM_WAVE_HOVER_WHEEL?
             static_cast<DWORD>(GetMessageTime()):GetTickCount();

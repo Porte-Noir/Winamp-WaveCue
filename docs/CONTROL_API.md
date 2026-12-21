@@ -1,6 +1,6 @@
 # Experimental WaveCue control v1
 
-Based on experimental/preview-wheel. Native navigation works with the API off.
+Native navigation works with the API off.
 On a loaded Selected Track, roll the mouse wheel with the pointer over the selected waveform or Playlist Editor. The Winamp UI thread routes
 wheel input even when its playlist has keyboard focus. The first silent step starts at zero. The green target turns blue in
 Preview. Orange shows the headphone position. SET IN and SET OUT commit the
@@ -10,15 +10,12 @@ change clears the target. Seeking the headphones waits for 300 ms of idle
 time. The target remains stationary while the headphone position advances.
 Editing cues updates normal Auto IN/OUT rules, including for the live file.
 
-Selection alone is silent even if a previous version saved FollowPlaylist=1.
+Selecting a track is silent.
 Choose a separate headphone output in Audio Preview. With the pointer over
 Playlist Editor or Selected Track, Shift + wheel starts headphone preview at
 the resulting cursor position. Release Shift to continue seeking with the wheel.
 For an uncached track the first gesture starts at zero and requests the waveform.
-Esc or a different selected track stops preview. Ctrl + wheel over the playlist or selected waveform sends native scroll
-commands to the Playlist Editor (40256 up, 40257 down). Verify on a list
-longer than the viewport, with the cursor away from the list boundaries.
-Check that the track selection, preview position and player volume stay unchanged.
+Esc or a different selected track stops preview.
 
 BlockPlaylistDoubleClick defaults to 1. The Audio Preview checkbox converts
 standard left double-clicks inside Playlist Editor to ordinary clicks while
@@ -33,8 +30,7 @@ Acceleration is opt-in for the mouse and on for jog commands. With WaveCue
 closed, optional preview.ini overrides under [Navigation] are TimeoutMs
 (5000, range 1000-60000), MinStepMs (250), MaxStepMs (15000, ceiling 30000),
 and RampMs (jog only, 400, range 100-1000). Accelerated mouse input uses
-MouseRampMs (220, range 100-1000) as the gesture timeout. MouseFineTicks
-is ignored. The first event after a pause, reversal or source change uses
+MouseRampMs (220, range 100-1000) as the gesture timeout. The first event after a pause, reversal or source change uses
 the fine step. Subsequent steps depend only on rotation speed. The latest
 interval and previous smoothed interval have equal weight. A slow interval
 brakes immediately. Events with identical timestamps retain the last step.
@@ -48,8 +44,8 @@ A first batch with no timing estimate uses the minimum for each detent.
 
 MouseFastMs (25) and MouseSlowMs (70) define the endpoints. Linear
 transitions occupy the first and last 2/9 of this range. MouseRapidStepMs
-(5950) is limited by MinStepMs and MaxStepMs. NAV shows the applied
-distance in milliseconds per notch. Fixed mode keeps the saved step.
+(5950) is limited by MinStepMs and MaxStepMs. NAV shows the cursor time within
+the selected track. Fixed mode keeps the saved step.
 
 ProtectWheelVolume defaults to 1. The Audio Preview checkbox blocks standard
 mouse wheel messages to the main player while WaveCue is loaded. Other

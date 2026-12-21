@@ -10,21 +10,11 @@ int main() {
     using namespace wavecue;
     CHECK(wheelRoute(true,false,true,true)==WheelRoute::Waveform);
     CHECK(wheelRoute(true,false,false,false)==WheelRoute::Waveform);
-    CHECK(wheelRoute(false,true,true,true,true)==WheelRoute::Playlist);
+    CHECK(wheelRoute(false,true,true,true)==WheelRoute::Waveform);
     CHECK(wheelRoute(false,true,false,true)==WheelRoute::Waveform);
     CHECK(wheelRoute(false,false,true,true)==WheelRoute::Consume);
     CHECK(wheelRoute(false,false,true,false)==WheelRoute::Original);
     CHECK(wheelRoute(false,false,false,true)==WheelRoute::Original);
-    CHECK(wheelRoute(false,true,true,true,scrollPlaylist(false,true))==WheelRoute::Waveform);
-    CHECK(wheelRoute(false,true,true,true,scrollPlaylist(true,false))==WheelRoute::Playlist);
-    CHECK(wheelRoute(false,true,true,true,scrollPlaylist(true,true))==WheelRoute::Waveform);
-    CHECK(!scrollPlaylist(false,false));
-    CHECK(wheelRoute(true,false,true,true,true)==WheelRoute::Playlist);
-    PlaylistScroll scroll;
-    CHECK(scroll.consume(60)==0 && scroll.consume(60)==1);
-    CHECK(scroll.consume(-240)==-2);
-    CHECK(scroll.consume(-60)==0 && scroll.consume(120)==1);
-    CHECK(scroll.consume(-120)==-1);
     Navigation mouse;
     auto roll=[&](int n,uint32_t t) {
         mouse.move(n,t,0,120000,0,250,15000,220,5000,true);
@@ -35,10 +25,11 @@ int main() {
         roll(1,0);
         CHECK(mouse.position==250);
         roll(1,gap);
-        const int step=mouse.mouseStep;
+        const auto step=mouse.position-250;
         for(unsigned i=2;i<6;++i) {
+            const auto before=mouse.position;
             roll(1,i*gap);
-            CHECK(mouse.mouseStep==step);
+            CHECK(mouse.position-before==step);
         }
         CHECK(mouse.position<=previous && mouse.position>=1500);
         if(gap<=25) CHECK(mouse.position==30000);
