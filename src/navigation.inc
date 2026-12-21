@@ -14,8 +14,8 @@ bool NavigateSelected(int steps, bool jog, DWORD wheelTime=0) {
     if(jog!=lastJog) navigation.direction=0;
     lastJog=jog;
     navigation.move(steps,jog?now:wheelTime,origin,PlotDuration(),(jog || accelerateWheel)?0:wheelSteps[wheelIndex],
-                    minStep,maxStep,jog?rampMs:mouseRampMs,cursorTimeout,jog?0:mouseFineTicks,
-                    mouseFastMs,mouseSlowMs);
+                    minStep,maxStep,jog?rampMs:mouseRampMs,cursorTimeout,!jog,
+                    mouseFastMs,mouseSlowMs,mouseRapidStep);
     if(listen) {
         wheelTarget=navigation.position;
         lastWheelTick=now;

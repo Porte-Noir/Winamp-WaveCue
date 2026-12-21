@@ -27,26 +27,20 @@ int main() {
     CHECK(scroll.consume(-120)==-1);
     Navigation mouse;
     auto roll=[&](int n,uint32_t t) {
-        mouse.move(n,t,0,120000,0,250,15000,220,5000,3);
+        mouse.move(n,t,0,120000,0,250,15000,220,5000,true);
     };
-    const int expected[]={250,500,750,8500,18250,30000,43750};
-    for(unsigned i=0;i<7;++i) {
-        roll(1,i*10);
-        CHECK(mouse.position==expected[i]);
-    }
-    CHECK(mouse.meanInterval()==10 && mouse.notches==7);
-    roll(-1,70); CHECK(mouse.position==43500 && mouse.notches==1);
-    roll(-1,290); CHECK(mouse.position==43250 && mouse.notches==1);
     int64_t previous=30000;
-    for(unsigned gap=0;gap<=100;++gap) {
+    for(unsigned gap=1;gap<=100;++gap) {
         mouse={};
-        for(unsigned i=0;i<5;++i) roll(1,i*gap);
-        if(gap<=25) CHECK(mouse.position==18250);
-        if(gap>=35 && gap<=60) CHECK(mouse.position==6750);
-        if(gap>=70) CHECK(mouse.position==1250);
-        roll(1,5*gap);
+        roll(1,0);
+        CHECK(mouse.position==250);
+        roll(1,gap);
+        const int step=mouse.mouseStep;
+        for(unsigned i=2;i<6;++i) {
+            roll(1,i*gap);
+            CHECK(mouse.mouseStep==step);
+        }
         CHECK(mouse.position<=previous && mouse.position>=1500);
-        CHECK(mouse.meanInterval()==gap && mouse.notches==6);
         if(gap<=25) CHECK(mouse.position==30000);
         if(gap>=35 && gap<=60) CHECK(mouse.position==9750);
         if(gap>=70) CHECK(mouse.position==1500);
@@ -55,26 +49,21 @@ int main() {
     mouse={};
     for(unsigned t : {0u,35u,95u,130u,190u,226u}) roll(1,t);
     CHECK(mouse.position==9750);
-    roll(1,271); CHECK(mouse.position==12750);
-    roll(-1,316); CHECK(mouse.position==12500);
+    roll(-1,235); CHECK(mouse.position==9500);
+    roll(-1,455); CHECK(mouse.position==9250);
     mouse={};
-    for(unsigned t : {0u,70u,145u,235u,310u,380u}) roll(1,t);
-    CHECK(mouse.position==1500);
-    mouse={};
-    for(unsigned t : {0u,25u,45u,70u,90u,115u}) roll(1,t);
-    CHECK(mouse.position==30000);
-    roll(1,230); CHECK(mouse.position==30250);
-    mouse={};
-    roll(6,10); CHECK(mouse.position==1500 && mouse.batched);
+    roll(6,10); CHECK(mouse.position==1500);
+    roll(2,90); CHECK(mouse.position==5300);
+    roll(1,90); CHECK(mouse.position==7200);
     mouse={};
     for(unsigned i=0;i<6;++i) roll(1,UINT32_MAX-25+i*10);
-    CHECK(mouse.position==30000 && mouse.meanInterval()==10);
+    CHECK(mouse.position==30000);
     roll(1,125); CHECK(mouse.position==30250);
-    mouse.move(2,130,0,120000,1500,250,15000,220,5000,3);
-    CHECK(mouse.position==33250 && mouse.streak==0);
+    mouse.move(2,130,0,120000,1500,250,15000,220,5000,true);
+    CHECK(mouse.position==33250);
     Navigation limited;
-    for(unsigned i=0;i<10;i++) limited.move(1,i*10,0,120000,0,500,2000,220,5000,3);
-    CHECK(limited.position==15500);
+    for(unsigned i=0;i<10;i++) limited.move(1,i*10,0,120000,0,500,2000,220,5000,true);
+    CHECK(limited.position==18500);
     Navigation nav;
     auto turn=[&](int delta,uint32_t t,int fixed=0) {
         nav.move(delta,t,0,60000,fixed,250,15000,400,5000);

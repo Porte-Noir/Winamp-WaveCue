@@ -29,62 +29,40 @@ struct PlaylistScroll {
 struct Navigation {
     int64_t position=-1;
     uint32_t last=0;
-    int direction=0, streak=0;
-    uint32_t first=0, samples[3]={};
-    unsigned notches=0;
-    bool batched=false;
-    uint32_t meanInterval() const {
-        return notches>1 ? (last-first+(notches-1)/2)/(notches-1) : 0;
-    }
+    int direction=0, mouseStep=0;
+    double cadenceMs=0;
     bool active(uint32_t now, uint32_t timeout) const {
         return position>=0 && now-last<timeout;
     }
     void move(int steps, uint32_t now, int64_t origin, int64_t duration,
-              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, int fineTicks=0, int fastMs=25, int slowMs=70) {
+              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, bool mouse=false, int fastMs=25, int slowMs=70, int rapidStep=5950) {
         if(!steps || duration<=0) return;
         const int sign=steps>0?1:-1;
         const bool live=active(now,timeout);
         const auto elapsed=now-last;
         const bool reset=!live || sign!=direction || elapsed>=uint32_t(rampMs);
-        if(reset || fixed || !fineTicks) {
-            streak=0;
-            first=now;
-            notches=0;
-            batched=false;
-        }
+        if(reset || fixed || !mouse) cadenceMs=0;
         int64_t delta=0;
         if(fixed) delta=int64_t(steps)*fixed;
-        else if(fineTicks>0) {
-            // Estimate cadence across up to three intervals. A first batch
-            // has no measurable cadence, so keep it at the fine step.
-            const unsigned count=unsigned(std::abs(steps));
-            batched=batched || count>1;
-            for(unsigned n=1;n<=count;++n) {
-                const uint32_t t=reset?now:last+uint32_t(uint64_t(elapsed)*n/count);
-                const unsigned span=std::min(3u,notches);
-                const double gap=span?double(t-samples[(notches-span)%3])/span:slowMs;
-                samples[notches%3]=t;
-                ++notches;
-                // Allow one slightly longer interval in a fast stroke.
-                // A clear pause or sustained slow cadence restores fine control.
-                const bool brake=reset || elapsed>=uint32_t(slowMs+25)*count ||
-                                 (span==3 && gap>=slowMs);
-                // Default plateau: 35-60 ms. Scale both shoulders with INI calibration.
-                const double width=slowMs-fastMs;
-                const double midStart=fastMs+width*2/9;
-                const double midEnd=slowMs-width*2/9;
-                if(brake) streak=0;
-                // Front-load the acceleration for a five-to-six-notch stroke.
-                // At full speed the default travel is 18.25 s then 30 s.
-                const int extra=streak<fineTicks?0:
-                    std::min(maximum-minimum,7500+2000*(streak-fineTicks));
-                const int middle=std::clamp(3000-minimum,0,extra);
-                const double boost=std::clamp((midStart-gap)/(midStart-fastMs),0.0,1.0);
-                const double blend=std::clamp((slowMs-gap)/(slowMs-midEnd),0.0,1.0);
-                const double gain=brake?0.0:middle*blend+(extra-middle)*boost;
-                delta+=sign*(minimum+int(std::lround(gain)));
-                if(streak<fineTicks+12) ++streak;
+        else if(mouse) {
+            // Estimate cadence only. No gesture counter, ramp or speed tiers
+            // based on distance. A batch shares its timestamp across detents.
+            if(!reset && elapsed) {
+                const double gap=double(elapsed)/std::abs(steps);
+                if(gap>=slowMs) cadenceMs=slowMs;
+                else if(!cadenceMs) cadenceMs=gap;
+                else cadenceMs=(cadenceMs+gap)/2;
             }
+            const double gap=cadenceMs?cadenceMs:slowMs;
+            const double width=slowMs-fastMs;
+            const double midStart=fastMs+width*2/9;
+            const double midEnd=slowMs-width*2/9;
+            const int fast=std::clamp(rapidStep,minimum,maximum);
+            const int middle=std::clamp(1900,minimum,fast);
+            const double boost=std::clamp((midStart-gap)/(midStart-fastMs),0.0,1.0);
+            const double blend=std::clamp((slowMs-gap)/(slowMs-midEnd),0.0,1.0);
+            mouseStep=minimum+int(std::lround((middle-minimum)*blend+(fast-middle)*boost));
+            delta=int64_t(steps)*mouseStep;
         } else {
             // Preserve the controller API's existing jog response.
             double power=0;

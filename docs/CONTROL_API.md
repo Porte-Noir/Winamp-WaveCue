@@ -33,31 +33,23 @@ Acceleration is opt-in for the mouse and on for jog commands. With WaveCue
 closed, optional preview.ini overrides under [Navigation] are TimeoutMs
 (5000, range 1000-60000), MinStepMs (250), MaxStepMs (15000, ceiling 30000),
 and RampMs (jog only, 400, range 100-1000). Accelerated mouse input uses
-MouseRampMs (220, range 100-1000) and MouseFineTicks (3, range 1-12).
-The first three notches stay at 250 ms by default. Speed is estimated
-over up to three recent intervals. MouseFastMs (25) and MouseSlowMs (70)
-set the fast and slow endpoints. The middle speed holds at 3 seconds
-per notch after the fine steps, from 2/9 to 7/9 of the interval range
-(35–60 ms by default), bounded by MinStepMs and MaxStepMs. Both sides
-interpolate linearly to the adjacent speed. With default settings,
-the fourth through eighth steps at full speed are 7.75, 9.75, 11.75,
-13.75 and 15 seconds. A three-interval average of 70 ms or more, or one
-interval of at least 95 ms, restores fine control.
+MouseRampMs (220, range 100-1000) as the gesture timeout. MouseFineTicks
+is ignored. The first event after a pause, reversal or source change uses
+the fine step. Subsequent steps depend only on rotation speed. The latest
+interval and previous smoothed interval have equal weight. A slow interval
+brakes immediately. Events with identical timestamps retain the last step.
+A first batch with no timing estimate uses the minimum for each detent.
 
-| Constant interval | Five notches | Six notches |
+| Steady interval | Step after first | Six notches |
 | --- | --- | --- |
-| 25 ms or less | 18.25 s | 30 s |
-| 35–60 ms | 6.75 s | 9.75 s |
-| 70–90 ms | 1.25 s | 1.5 s |
+| 25 ms or less | 5.95 s | 30 s |
+| 35–60 ms | 1.90 s | 9.75 s |
+| 70 ms or more | 0.25 s | 1.5 s |
 
-A pause of MouseRampMs or a reversal resets the gesture.
-
-With acceleration enabled the NAV status shows the notch count and mean
-interval across the whole gesture while the cursor is visible. This reading
-is for calibration, not the rolling speed estimate. Windows may group input
-events (marked ~). A first batch with no timing reference stays precise.
-Compare several slow and fast strokes before changing the INI thresholds.
-Fixed mode keeps the saved distance per notch.
+MouseFastMs (25) and MouseSlowMs (70) define the endpoints. Linear
+transitions occupy the first and last 2/9 of this range. MouseRapidStepMs
+(5950) is limited by MinStepMs and MaxStepMs. NAV shows the applied
+distance in milliseconds per notch. Fixed mode keeps the saved step.
 
 ProtectWheelVolume defaults to 1. The Audio Preview checkbox blocks standard
 mouse wheel messages to the main player while WaveCue is loaded. Other

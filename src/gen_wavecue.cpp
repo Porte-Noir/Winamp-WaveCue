@@ -417,7 +417,7 @@ void ScrollPlaylistEditor(WPARAM wp) {
     for(int i=0;i<std::abs(ticks);++i)
         PostMessageW(playlistWindow,WM_COMMAND,command,0);
 }
-int mouseFineTicks=3, mouseRampMs=220, mouseFastMs=25, mouseSlowMs=70;
+int mouseRapidStep=5950, mouseRampMs=220, mouseFastMs=25, mouseSlowMs=70;
 bool accelerateWheel=false, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
 DWORD cursorTimeout=5000;
@@ -473,7 +473,7 @@ void LoadPreview() {
     maxStep=setting(L"MaxStepMs",15000,minStep,30000);
     blockPlaylistDoubleClick=setting(L"BlockPlaylistDoubleClick",1,0,1)!=0;
     protectWheelVolume=setting(L"ProtectWheelVolume",1,0,1)!=0;
-    mouseFineTicks=setting(L"MouseFineTicks",3,1,12);
+    mouseRapidStep=setting(L"MouseRapidStepMs",5950,1,30000);
     mouseRampMs=setting(L"MouseRampMs",220,100,1000);
     mouseFastMs=setting(L"MouseFastMs",25,1,mouseRampMs-2);
     mouseSlowMs=setting(L"MouseSlowMs",70,mouseFastMs+1,mouseRampMs-1);
@@ -2161,10 +2161,8 @@ void Paint(HWND hwnd) {
     }
     RECT status{22, h - 53, w - 296, h - 31};
     std::wstring gesture;
-    if(showCursor && !lastJog && accelerateWheel && navigation.notches>1) {
-        gesture=L"   "+std::to_wstring(navigation.notches)+L" crans   ";
-        if(navigation.batched) gesture+=L"~";
-        gesture+=std::to_wstring(navigation.meanInterval())+L" ms/cran";
+    if(showCursor && !lastJog && accelerateWheel && navigation.mouseStep>0) {
+        gesture=L"   "+std::to_wstring(navigation.mouseStep)+L" ms / cran";
     }
     Text(dc, showCursor ? L"NAV > "+TimeLabel(navigation.position)+gesture+L"   "+g_status : g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     RECT tip{22, h - 29, w - 296, h - 7};
@@ -2903,7 +2901,7 @@ void ShowPropertiesPage(int page) {
         }
         SendMessageW(volume,CB_SETCURSEL,previewPlayer.volume.load()/5,0);
         HWND accel=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Accelerate wheel by speed and notch count",219,245,425,25,ID_ACCEL);
+            L"Accelerate wheel by rotation speed",219,245,425,25,ID_ACCEL);
         SendMessageW(accel,BM_SETCHECK,accelerateWheel?BST_CHECKED:BST_UNCHECKED,0);
         HWND apiBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
             L"Enable local control API (experimental)",219,272,425,25,ID_CONTROL);
