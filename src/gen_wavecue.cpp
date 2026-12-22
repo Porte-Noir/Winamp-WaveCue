@@ -417,6 +417,8 @@ bool accelerateWheel=false, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
 DWORD cursorTimeout=5000;
 wavecue::Navigation navigation;
+wavecue::MomentaryPreview probePreview;
+constexpr UINT WM_WAVE_PROBE=WM_APP+86;
 bool invertPreviewWheel=false;
 constexpr int legacyWheelSteps[]={250,500,1000,2000,5000,10000,15000,30000};
 constexpr int wheelSteps[]={250,500,1000,1500,2000,2500,3000,3500,4000,4500,5000,10000,15000,30000};
@@ -442,11 +444,20 @@ std::wstring previewEndpoint;
 std::vector<audition::Endpoint> previewDevices;
 void ShowPropertiesWindow();
 void ShowPropertiesPage(int page);
-void StopPreview() {
+void StopPreview(bool restoreProbe=false) {
+    const bool captured=probePreview.active() && g_hwnd && GetCapture()==g_hwnd;
     previewDeleteArmed=false;
     ResetWheel();
     previewPlayer.stop();
     if(g_mode==ModePreview) g_mode=ModeNone;
+    probePreview.finish(navigation,GetTickCount(),restoreProbe);
+    if(captured) ReleaseCapture();
+}
+void EndProbe() {
+    if(!probePreview.active()) return;
+    StopPreview(true);
+    g_status=L"";
+    InvalidateRect(g_hwnd,nullptr,FALSE);
 }
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
@@ -488,6 +499,10 @@ void LoadPreview() {
 }
 void PollPreview(HWND hwnd) {
     if(g_mode!=ModePreview) return;
+    if(probePreview.active() && !(GetAsyncKeyState(VK_MBUTTON)&0x8000)) {
+        EndProbe();
+        return;
+    }
     const auto state=previewPlayer.status.load();
     if(state==audition::Result::Idle || (state==audition::Result::Finished && wheelTarget>=0)) return;
     if(state==audition::Result::Playing) {
@@ -498,7 +513,7 @@ void PollPreview(HWND hwnd) {
         InvalidateRect(hwnd,&band,FALSE);
         return;
     }
-    StopPreview();
+    StopPreview(true);
     g_status=state==audition::Result::Finished?L"PREVIEW : fin du titre.":
         state==audition::Result::OutputError?L"PREVIEW : sortie indisponible. Verifiez Audio Preview.":
         L"PREVIEW : lecture impossible. Verifiez le fichier ou le format.";
@@ -1625,6 +1640,13 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
         msg.hwnd=g_hwnd;
         return result;
     }
+    if((msg.message==WM_MBUTTONDOWN || msg.message==WM_MBUTTONDBLCLK) &&
+       InPlaylist(msg.hwnd) && g_mode==ModeNone && g_wave &&
+       navigation.active(GetTickCount(),cursorTimeout) && !GetCapture()) {
+        msg.hwnd=g_hwnd;
+        msg.message=WM_WAVE_PROBE;
+        return result;
+    }
     if(msg.message!=WM_MOUSEWHEEL || !msg.hwnd) return result;
     POINT pt{GET_X_LPARAM(msg.lParam),GET_Y_LPARAM(msg.lParam)};
     const HWND hover=WindowFromPoint(pt);
@@ -2154,7 +2176,11 @@ void Paint(HWND hwnd) {
     DrawWave(dc);
     const auto cursor=CurrentCursor();
     std::wstring times;
-    if(g_wave && cursor.pending>=0) {
+    if(g_wave && probePreview.active()) {
+        const int x=XAt(probePreview.anchor);
+        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(76,255,126),3);
+    }
+    if(g_wave && cursor.pending>=0 && !probePreview.active()) {
         const int x=XAt(cursor.pending);
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(32,118,255),3);
         times=L"JUMP > "+TimeLabel(cursor.pending)+L"   ";
@@ -2168,7 +2194,8 @@ void Paint(HWND hwnd) {
     RECT status{22, h - 53, w - 296, h - 31};
     Text(dc, times+g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     RECT tip{22, h - 29, w - 296, h - 7};
-    std::wstring hint = DeletingMarker() ? L"DELETE : cliquez sur un repere. Cliquez de nouveau sur DELETE pour annuler."
+    std::wstring hint = probePreview.active() ? L"Relachez la molette pour revenir au curseur vert."
+        : DeletingMarker() ? L"DELETE : cliquez sur un repere. Cliquez de nouveau sur DELETE pour annuler."
         : g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
         : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
         : g_mode == ModeSwitch ? L"SWITCH : cliquez sur SELECTED TRACK pour lancer ce morceau a cet instant."
@@ -3224,12 +3251,46 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         Layout(LOWORD(lparam), HIWORD(lparam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK:
+    case WM_WAVE_PROBE: {
+        POINT pt{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
+        if(message!=WM_WAVE_PROBE && !IsInPlot(pt)) break;
+        if(g_mode!=ModeNone || g_dragging || g_delayDragging || GetCapture()) return 0;
+        SelectPlaylistItem();
+        if(!g_wave || !CursorVisible()) return 0;
+        if(!wavecue::preview::can_open(g_selectedPath,previewEndpoint)) {
+            g_status=L"PREVIEW : choisissez un titre local et une sortie casque.";
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
+        SetCapture(hwnd);
+        if(GetCapture()!=hwnd) return 0;
+        if(!probePreview.begin(navigation,GetTickCount(),cursorTimeout)) {
+            ReleaseCapture();
+            return 0;
+        }
+        ClearMarker();
+        g_mode=ModePreview;
+        previewPlayer.start(g_selectedPath,previewEndpoint,probePreview.anchor);
+        g_status=L"PREVIEW";
+        InvalidateRect(hwnd,nullptr,FALSE);
+        return 0;
+    }
+    case WM_MBUTTONUP:
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+        if(probePreview.active()) {
+            EndProbe();
+            return 0;
+        }
+        break;
     case WM_WAVE_HOVER_WHEEL:
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
         ScreenToClient(hwnd,&p);
         if(message==WM_MOUSEWHEEL && !PtInRect(&g_plot,p)) break;
-        if(g_dragging) return 0;
+        if(g_dragging || probePreview.active()) return 0;
         const DWORD wheelTime=message==WM_WAVE_HOVER_WHEEL?
             static_cast<DWORD>(GetMessageTime()):GetTickCount();
         SelectPlaylistItem();
@@ -3306,6 +3367,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         WlIndexStatus();
         return 0;
     case WM_LBUTTONDOWN: {
+        if(probePreview.active()) return 0;
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         if (pt.x >= 22 && pt.x < 142 && pt.y >= 5 && pt.y < 39) {
             ShowPropertiesWindow();
@@ -3389,6 +3451,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             ClearMarker();
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (wparam == VK_DELETE) {
+            if(probePreview.active()) return 0;
             if(g_mode==ModePreview) {
                 if(!(lparam & (1L<<30))) ActivateButton(BUTTON_DELETE);
                 return 0;

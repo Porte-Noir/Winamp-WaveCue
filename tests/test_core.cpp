@@ -25,6 +25,26 @@ int main() {
     const auto heard=cursorState(true,8000,8300,-1,8000);
     CHECK(heard.cue==8300 && heard.pending==-1);
     CHECK(cursorState(true,-1,15100,-1,8000).cue==15100);
+    MomentaryPreview probe;
+    Navigation point;
+    CHECK(!probe.begin(point,100,5000));
+    point.position=0;
+    CHECK(probe.begin(point,100,5000));
+    CHECK(!probe.begin(point,110,5000));
+    point={}; // timer expires during a long hold
+    probe.finish(point,8000,true);
+    CHECK(!probe.active() && point.position==0 && point.active(12999,5000));
+    CHECK(!probe.begin(point,13000,5000));
+    point.position=65432;
+    point.last=14000;
+    CHECK(probe.begin(point,14001,5000));
+    probe.finish(point,14002,true);
+    CHECK(point.position==65432 && point.direction==0);
+    CHECK(probe.begin(point,14003,5000));
+    probe.finish(point,14004,false); // track change
+    CHECK(!probe.active() && point.position==-1);
+    probe.finish(point,14005,true);
+    CHECK(point.position==-1);
     Navigation launch;
     auto wheel=[&](int steps,uint32_t t) {
         launch.move(steps,t,0,120000,0,250,15000,220,5000,true);

@@ -73,4 +73,23 @@ struct Navigation {
         last=now;
     }
 };
+
+struct MomentaryPreview {
+    int64_t anchor=-1;
+    bool active() const { return anchor>=0; }
+    bool begin(const Navigation& nav, uint32_t now, uint32_t timeout) {
+        if(active() || !nav.active(now,timeout)) return false;
+        anchor=nav.position;
+        return true;
+    }
+    void finish(Navigation& nav, uint32_t now, bool restore) {
+        if(!active()) return;
+        nav={};
+        if(restore) {
+            nav.position=anchor;
+            nav.last=now;
+        }
+        anchor=-1;
+    }
+};
 }

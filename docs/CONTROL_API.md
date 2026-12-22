@@ -17,6 +17,12 @@ one marker deletion. Click IN, OUT or a cue to remove it. A miss keeps
 deletion armed. Press DELETE again to cancel. Neither action interrupts
 headphones or changes a queued jump. Esc still stops preview.
 
+With the green cursor visible, hold the middle mouse button over Selected
+Track or Playlist Editor to listen from green. Orange advances while green
+stays fixed. Release anywhere to stop and restart the green cursor timeout.
+Wheel motion is ignored during the hold. Esc or changing tracks cancels the
+probe and clears the cursor. This gesture leaves continuous preview alone.
+
 Selecting a track is silent.
 Choose a separate headphone output in Audio Preview. With the pointer over
 Playlist Editor or Selected Track, Shift + wheel starts headphone preview at
