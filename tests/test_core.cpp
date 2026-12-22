@@ -200,6 +200,51 @@ int main() {
     tidy(c);
     CHECK((c.marks == std::vector<int64_t>{1000, 2000}));
     Cues cut; cut.auto_apply = true; cut.start_ms = 10000; cut.end_ms = 70000;
+    Cues song;
+    CHECK(!set_loop(song,true,-1,100000));
+    CHECK(set_loop(song,true,10000,100000));
+    CHECK(!set_loop(song,false,10000,100000));
+    CHECK(!set_loop(song,false,100001,100000));
+    CHECK(set_loop(song,false,20000,100000) && song.auto_loop);
+    CHECK(!set_loop(song,true,21000,100000));
+    LoopRun run;
+    CHECK(!run.observe(song,true,21000)); // armed behind playback
+    CHECK(!run.observe(song,true,19999));
+    CHECK(run.observe(song,true,20000));
+    run.seekDeadline=1500;
+    CHECK(run.awaitingSeek(song,20005,501));
+    CHECK(!run.awaitingSeek(song,10000,502));
+    CHECK(!run.awaitingSeek(song,20005,503));
+    run.seekDeadline=1500;
+    CHECK(!run.awaitingSeek(song,20005,1500));
+    CHECK(!run.observe(song,true,20005)); // stale notification
+    CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20010));
+    run.hold=true;
+    for(int i=0;i<3;++i) {
+        CHECK(!run.observe(song,true,10000));
+        CHECK(run.observe(song,true,20001));
+    }
+    run.hold=false;
+    CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20000));
+    run={};
+    CHECK(!run.observe(song,true,15000) && !run.observe(song,false,20000));
+    CHECK(!run.observe(song,true,20100));
+    CHECK(playlist_timing(100000,song,true).played_ms==110000);
+    CHECK(playlist_timing(100000,song,false).played_ms==100000);
+    song.auto_apply=true;
+    song.end_ms=19000;
+    CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20000));
+    CHECK(playlist_timing(100000,song,true).played_ms==19000);
+    song.end_ms=20000;
+    CHECK(!run.observe(song,true,10000) && run.observe(song,true,20000));
+    CHECK(playlist_timing(100000,song,true).played_ms==30000);
+    song.auto_loop=false;
+    run={};
+    CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20000));
+    run.hold=true;
+    CHECK(!run.observe(song,true,10000) && run.observe(song,true,20000));
+    song.loop_in=-1;
+    CHECK(!run.enabled(song,true));
     const auto full = playlist_timing(120000, Cues{}, true);
     const auto cropped = playlist_timing(100000, cut, true);
     CHECK(cropped.full_ms == 90000 && cropped.played_ms == 60000);

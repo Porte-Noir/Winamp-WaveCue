@@ -43,6 +43,48 @@ bool PlaceCursorCue(bool start, int64_t ms) {
     return ok;
 }
 
+bool PlaceLoop(bool start, int64_t ms) {
+    if(!g_wave || g_dragging || g_selectedPath.empty()) return false;
+    const bool ok=wavecue::set_loop(g_cues,start,ms,PlotDuration());
+    if(ok) {
+        ClearMarker();
+        CommitCues();
+        g_status=std::wstring(start?L"LOOP IN  ":L"LOOP OUT  ")+TimeLabel(ms);
+    } else g_status=L"LOOP : placez IN avant OUT.";
+    InvalidateRect(g_hwnd,nullptr,FALSE);
+    return ok;
+}
+
+bool ToggleAutoLoop() {
+    const bool ok=g_cues.has_loop() && !g_selectedPath.empty() && !g_dragging;
+    if(ok) {
+        g_cues.auto_loop=!g_cues.auto_loop;
+        CommitCues();
+        g_status=g_cues.auto_loop?L"AUTO LOOP : une repetition.":L"AUTO LOOP : desactive.";
+    } else g_status=L"Placez LOOP IN et LOOP OUT.";
+    InvalidateRect(g_hwnd,nullptr,FALSE);
+    return ok;
+}
+
+bool ToggleLoopHold() {
+    // Always allow release, even while browsing a different selection.
+    if(loopRun.hold) {
+        loopRun.hold=false;
+        g_status=L"HOLD : desactive.";
+    } else if(!g_masterAuto || g_playheadMs<0 || !EqualPaths(g_selectedPath,g_playingPath) ||
+              !g_playbackCues.has_loop() || (g_playbackCues.auto_apply &&
+              g_playbackCues.end_ms>=0 && g_playbackCues.end_ms<g_playbackCues.loop_out)) {
+        g_status=L"HOLD : verifiez AUTO global, titre en lecture et limites OUT.";
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return false;
+    } else {
+        loopRun.hold=true;
+        g_status=L"HOLD : repetition continue au prochain passage.";
+    }
+    InvalidateRect(g_hwnd,nullptr,FALSE);
+    return true;
+}
+
 LRESULT ControlRequest(WPARAM op, LPARAM value) {
     namespace api=wavecue::control;
     if(!controlEnabled || !g_hwnd || !IsWindow(g_winamp)) return 0;
@@ -61,12 +103,16 @@ LRESULT ControlRequest(WPARAM op, LPARAM value) {
         previewPlayer.volume=int(value);
         return 1;
     }
+    if(op==api::ToggleLoopHold && loopRun.hold) return ToggleLoopHold();
     if(g_dragging) return 0;
     SelectPlaylistItem(); // discard stale cursor even between polling ticks
     if(op==api::SelectedRow) return g_selectedIndex+1;
     if(g_selectedIndex<0 || !g_wave || g_selectedPath.empty()) return 0;
     if(probePreview.active() && (op==api::Navigate || op==api::PreviewStart)) return 0;
     switch(op) {
+    case api::LoopIn: case api::LoopOut: return PlaceLoop(op==api::LoopIn,CurrentCursor().cue);
+    case api::ToggleAutoLoop: return ToggleAutoLoop();
+    case api::ToggleLoopHold: return ToggleLoopHold();
     case api::CursorMs: return LRESULT(CurrentCursor().cue+1);
     case api::Navigate: return value>=-127 && value<=127 && NavigateSelected(int(value),true);
     case api::SetIn: case api::SetOut: return PlaceCursorCue(op==api::SetIn,CurrentCursor().cue);

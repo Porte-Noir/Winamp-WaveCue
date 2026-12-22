@@ -12,6 +12,48 @@ struct Cues {
     int64_t end_ms = -1;
     bool auto_apply = false; // independent Auto IN/OUT setting for this audio file
     std::vector<int64_t> marks;
+    int64_t loop_in=-1, loop_out=-1;
+    bool auto_loop=false;
+    bool has_loop() const { return loop_in>=0 && loop_in<loop_out && loop_out<=INT32_MAX; }
+};
+
+inline bool set_loop(Cues& c, bool start, int64_t ms, int64_t duration) {
+    if(ms<0 || ms>duration || ms>INT32_MAX) return false;
+    const bool complete=c.has_loop();
+    if(start) {
+        if(ms>=duration || (c.loop_out>=0 && ms>=c.loop_out)) return false;
+        c.loop_in=ms;
+    } else {
+        if(ms==0 || ms<=c.loop_in) return false;
+        c.loop_out=ms;
+    }
+    if(!complete && c.has_loop()) c.auto_loop=true;
+    return true;
+}
+
+// Main transport only. A seek consumes the one-shot before calling Winamp,
+// whose playback notifications can synchronously re-enter the poller.
+struct LoopRun {
+    int64_t previous=-1;
+    bool used=false, hold=false;
+    uint64_t seekDeadline=0;
+    bool awaitingSeek(const Cues& c, int64_t now, uint64_t tick) {
+        // Old output timestamps can still arrive after a successful jump.
+        if(seekDeadline && tick<seekDeadline && now>=c.loop_out) return true;
+        seekDeadline=0;
+        return false;
+    }
+    bool enabled(const Cues& c, bool master) const {
+        return master && c.has_loop() && (hold || (c.auto_loop && !used)) &&
+            !(c.auto_apply && c.end_ms>=0 && c.end_ms<c.loop_out);
+    }
+    bool observe(const Cues& c, bool master, int64_t now) {
+        const auto before=previous;
+        previous=now;
+        if(!enabled(c,master) || before<0 || before>=c.loop_out || now<c.loop_out) return false;
+        used=true;
+        return true;
+    }
 };
 
 // Stable, case-insensitive hash of Windows paths (UTF-16 code units).
@@ -88,7 +130,9 @@ inline PlaylistTiming playlist_timing(int64_t duration, const Cues& cues, bool m
     const bool apply = master_auto && cues.auto_apply && valid_range(cues, duration);
     const int64_t start = apply && cues.start_ms >= 0 ? cues.start_ms : 0;
     const int64_t end = apply && cues.end_ms >= 0 ? cues.end_ms : duration;
-    return {duration - start, end - start};
+    const auto extra=master_auto && cues.auto_loop && cues.has_loop() &&
+        start<cues.loop_out && cues.loop_out<=end ? cues.loop_out-cues.loop_in : 0;
+    return {duration - start + extra, end - start + extra};
 }
 
 struct PlaylistFades {

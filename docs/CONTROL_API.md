@@ -124,11 +124,41 @@ Commands return 1 on acceptance. Playback commands are queued asynchronously.
 | 14, 15 | PreviewStart, PreviewStop | start at target or zero using configured endpoint, or stop and clear |
 | 16 | PreviewVolume | headphone percent 0-100 |
 | 20-24 | Previous, Play, PauseToggle, Stop, Next | explicit live transport commands |
+| 30, 31 | LoopIn, LoopOut | place selected loop boundary at orange or green |
+| 32 | ToggleLoopHold | toggle live repetition once per press |
+| 33 | ToggleAutoLoop | toggle one repeat on the selected track |
 
 No playlist reordering or selection writes in v1. Avoid changing the live
 playback position to simulate editor selection.
 
+## Main playback loops
+
+Place LOOP IN and LOOP OUT on Selected Track by clicking the waveform or
+using the green or orange cursor. The violet markers can be dragged or
+removed with DELETE. Completing the pair enables AUTO LOOP. The cue file
+stores both times in milliseconds (LI, LO) and the AUTO LOOP flag (LA).
+
+Only the main Winamp transport jumps. Passing LOOP OUT triggers one repeat
+per playback with AUTO LOOP enabled. Placing a marker behind playback does
+not seek. HOLD toggles continuous repeats for the currently playing selection,
+even with AUTO LOOP off. Click again to finish the current pass. HOLD can be
+released while browsing another song. It clears on stop, track change, Esc,
+closing WaveCue, changing loop settings or disabling master automation.
+The master switch gates both modes. An earlier active cue OUT takes priority.
+At equal times the loop runs before cue OUT. Playlist total estimates one
+automatic repeat and excludes manual HOLD time.
+
+The jump uses Winamp IPC_JUMPTOTIME. No extra audio buffer or crossfade is
+added. Output latency, decoder seek accuracy and Windows timers can cause
+gaps or overshoot. Allow room before EOF and test off air.
+
 ## Winamp 5.x / Windows 7 acceptance checks
+
+- Set two loop markers on B while A plays. Verify preview passes OUT normally.
+  Play B and verify one repeat. Toggle HOLD on and off across several passes.
+  Restart and check the two positions and AUTO LOOP survive while HOLD is off.
+- Test matching cue OUT and LOOP OUT, then move cue OUT earlier. Check master
+  off, SEEK past the boundary, DELETE and the narrowest window size.
 
 - With API off, test fixed steps, inversion, partial detents, timeout, old
   click placement and Esc. Verify API version returns zero.
