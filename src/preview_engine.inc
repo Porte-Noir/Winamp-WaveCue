@@ -176,7 +176,11 @@ class Player {
                 if(!out.active()) return Result::OutputError;
                 checked=GetTickCount();
             }
-            if(out.started) positionMs.store(wavecue::preview::position(job.ms,written,queued,decoder.rate));
+            if(out.started) {
+                std::lock_guard<std::mutex> guard(lock);
+                if(job.serial!=serial.load()) break;
+                positionMs.store(wavecue::preview::position(job.ms,written,queued,decoder.rate));
+            }
             if(cursor==pcm.size() && !decoder.ended) {
                 if(!decoder.read(pcm)) return Result::FileError;
                 cursor=0;
@@ -224,11 +228,12 @@ class Player {
     }
 public:
     std::atomic<int> volume{25};
+    int64_t requestedMs=-1; // UI thread only, never a cue source
     std::atomic<int64_t> positionMs{-1};
     std::atomic<Result> status{Result::Idle};
     void stop() {
         std::lock_guard<std::mutex> guard(lock);
-        ++serial;pending={};positionMs=-1;status=Result::Idle;changed.notify_one();
+        ++serial;pending={};requestedMs=-1;positionMs=-1;status=Result::Idle;changed.notify_one();
     }
     void start(const std::wstring& path,const std::wstring& endpoint,int64_t ms) {
         stop();
@@ -238,7 +243,7 @@ public:
             closing=false;
             try {worker=std::thread(&Player::run,this);} catch(...) {status=Result::FileError;return;}
         }
-        pending={path,endpoint,ms,serial.load()};positionMs=ms;status=Result::Playing;
+        pending={path,endpoint,ms,serial.load()};requestedMs=ms;status=Result::Playing;
         changed.notify_one();
     }
     void shutdown() {

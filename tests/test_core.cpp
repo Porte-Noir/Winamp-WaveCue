@@ -15,6 +15,16 @@ int main() {
     CHECK(wheelRoute(false,false,true,true)==WheelRoute::Consume);
     CHECK(wheelRoute(false,false,true,false)==WheelRoute::Original);
     CHECK(wheelRoute(false,false,false,true)==WheelRoute::Original);
+    const auto silent=cursorState(false,1200,2300,3400,-1);
+    CHECK(silent.cue==1200 && silent.pending==-1);
+    CHECK(cursorState(false,-1,-1,-1,-1).cue==-1);
+    const auto seek=cursorState(true,8000,3100,8000,0);
+    CHECK(seek.cue==3100 && seek.pending==8000);
+    const auto loading=cursorState(true,8000,-1,-1,8000);
+    CHECK(loading.cue==-1 && loading.pending==8000);
+    const auto heard=cursorState(true,8000,8300,-1,8000);
+    CHECK(heard.cue==8300 && heard.pending==-1);
+    CHECK(cursorState(true,-1,15100,-1,8000).cue==15100);
     Navigation launch;
     auto wheel=[&](int steps,uint32_t t) {
         launch.move(steps,t,0,120000,0,250,15000,220,5000,true);

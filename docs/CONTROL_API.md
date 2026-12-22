@@ -2,12 +2,14 @@
 
 Native navigation works with the API off.
 On a loaded Selected Track, roll the mouse wheel with the pointer over the selected waveform or Playlist Editor. The Winamp UI thread routes
-wheel input even when its playlist has keyboard focus. The first silent step starts at zero. The green target turns blue in
-Preview. Orange shows the headphone position. SET IN and SET OUT commit the
-target while visible. Esc cancels navigation and preview. Otherwise the old
-click-to-place workflow remains available after timeout. A selected track
-change clears the target. Seeking the headphones waits for 300 ms of idle
-time. The target remains stationary while the headphone position advances.
+wheel input even when its playlist has keyboard focus. The first silent step starts at zero. Green is the silent cue cursor.
+During headphone preview orange tracks playback and remains the cue source
+even after the navigation timeout. Blue marks only the next seek. After
+300 ms without wheel input the jump starts. Blue clears when audio starts.
+SET IN and SET OUT use orange while listening or green in silence. During
+decoder startup there is no audible position and cue requests are ignored.
+Esc or a selection change clears navigation and preview. After the silent
+cursor expires, click-to-place is available again.
 Editing cues updates normal Auto IN/OUT rules, including for the live file.
 
 Selecting a track is silent.
@@ -92,9 +94,9 @@ Commands return 1 on acceptance. Playback commands are queued asynchronously.
 | 1 | Version | 1 |
 | 2, 3 | SelectedRow, PlayingRow | first selected row or current playlist position, 1-based. Position can exist while stopped |
 | 4 | PlaylistSize | count |
-| 5 | CursorMs | milliseconds plus one, zero when hidden |
+| 5 | CursorMs | orange or green milliseconds plus one, zero if unavailable |
 | 10 | Navigate | -127 to +127 steps, nonzero. Requires loaded selection and idle or preview mode |
-| 11, 12 | SetIn, SetOut | requires visible cursor and valid cue range |
+| 11, 12 | SetIn, SetOut | requires orange or green cursor and valid cue range |
 | 13 | CancelCursor | cancel target and pending preview jump |
 | 14, 15 | PreviewStart, PreviewStop | start at target or zero using configured endpoint, or stop and clear |
 | 16 | PreviewVolume | headphone percent 0-100 |
@@ -108,8 +110,9 @@ playback position to simulate editor selection.
 - With API off, test fixed steps, inversion, partial detents, timeout, old
   click placement and Esc. Verify API version returns zero.
 - Turn acceleration on. Test slow, rapid and reverse motion near both ends.
-- Play A, select B, monitor B on separate headphones. Check the target stays
-  put after the preview jump. Set both cues on B and verify A continues.
+- Play A, select B, monitor B on separate headphones. Set IN while blue is
+  pending and check it follows orange. After the jump verify blue disappears.
+  Wait past the timeout, set OUT at orange and verify A continues.
 - Change selection during a pending jump. Check neither target nor cue leaks.
 - With Explorer foreground, enable the interface and query version and rows
   from a controller. Check Navigate and cue placement preserve keyboard focus.

@@ -428,6 +428,12 @@ void ResetWheel() {
     wheelRemainder=0;
 }
 audition::Player previewPlayer;
+wavecue::CursorState CurrentCursor() {
+    return wavecue::cursorState(g_mode==ModePreview,
+        navigation.active(GetTickCount(),cursorTimeout)?navigation.position:-1,
+        previewPlayer.positionMs.load(),wheelTarget,
+        previewPlayer.status.load()==audition::Result::Playing?previewPlayer.requestedMs:-1);
+}
 std::wstring previewEndpoint;
 std::vector<audition::Endpoint> previewDevices;
 void ShowPropertiesWindow();
@@ -479,7 +485,14 @@ void PollPreview(HWND hwnd) {
     if(g_mode!=ModePreview) return;
     const auto state=previewPlayer.status.load();
     if(state==audition::Result::Idle || (state==audition::Result::Finished && wheelTarget>=0)) return;
-    if(state==audition::Result::Playing) {InvalidateRect(hwnd,&g_plot,FALSE);return;}
+    if(state==audition::Result::Playing) {
+        InvalidateRect(hwnd,&g_plot,FALSE);
+        RECT band{};
+        GetClientRect(hwnd,&band);
+        band.top=band.bottom-54;
+        InvalidateRect(hwnd,&band,FALSE);
+        return;
+    }
     StopPreview();
     g_status=state==audition::Result::Finished?L"PREVIEW : fin du titre.":
         state==audition::Result::OutputError?L"PREVIEW : sortie indisponible. Verifiez Audio Preview.":
@@ -2134,18 +2147,21 @@ void Paint(HWND hwnd) {
     }
     DrawDelaySlider(dc);
     DrawWave(dc);
-    const auto previewMs=previewPlayer.positionMs.load();
-    if(g_mode==ModePreview && g_wave && previewMs>=0) {
-        const int x=XAt(previewMs);
-        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,PREVIEW_ORANGE,2);
+    const auto cursor=CurrentCursor();
+    std::wstring times;
+    if(g_wave && cursor.pending>=0) {
+        const int x=XAt(cursor.pending);
+        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(32,118,255),3);
+        times=L"JUMP > "+TimeLabel(cursor.pending)+L"   ";
     }
-    const bool showCursor=g_wave && navigation.active(GetTickCount(),cursorTimeout);
-    if(showCursor) {
-        const int x=XAt(navigation.position);
-        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,g_mode==ModePreview?RGB(32,118,255):RGB(76,255,126),3);
+    if(g_wave && cursor.cue>=0) {
+        const int x=XAt(cursor.cue);
+        const bool listen=g_mode==ModePreview;
+        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,listen?PREVIEW_ORANGE:RGB(76,255,126),listen?2:3);
+        times=L"NAV > "+TimeLabel(cursor.cue)+L"   "+times;
     }
     RECT status{22, h - 53, w - 296, h - 31};
-    Text(dc, showCursor ? L"NAV > "+TimeLabel(navigation.position)+L"   "+g_status : g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
+    Text(dc, times+g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     RECT tip{22, h - 29, w - 296, h - 7};
     std::wstring hint = g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
         : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
@@ -2222,16 +2238,19 @@ void ToggleTool(int id);
 #include "navigation.inc"
 
 void ActivateButton(int id) {
-    if((id==BUTTON_START || id==BUTTON_END) && CursorVisible()) {
+    if((id==BUTTON_START || id==BUTTON_END) && (g_mode==ModePreview || CursorVisible())) {
+        const auto ms=CurrentCursor().cue;
+        const auto path=g_selectedPath;
+        const auto row=g_selectedIndex;
         SelectPlaylistItem();
-        PlaceCursorCue(id==BUTTON_START);
+        if(row==g_selectedIndex && path==g_selectedPath) PlaceCursorCue(id==BUTTON_START,ms);
         return;
     }
     if(id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK || id==BUTTON_DELETE)
         ResetWheel();
     if(id==ID_PREF_PLANNER_OPEN || id==ID_PREF_LIBRARY_OPEN) {ToggleTool(id);return;}
     if(g_mode==ModePreview && (id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK ||
-        id==BUTTON_START || id==BUTTON_END || id==BUTTON_DELETE)) StopPreview();
+        id==BUTTON_DELETE)) StopPreview();
     switch (id) {
     case BUTTON_PREVIEW:
         if(g_mode==ModePreview) {
@@ -2246,7 +2265,7 @@ void ActivateButton(int id) {
             g_mode=ModePreview;
             if(CursorVisible()) {
                 previewPlayer.start(g_selectedPath,previewEndpoint,navigation.position);
-                g_status=L"PREVIEW : "+TimeLabel(navigation.position);
+                g_status=L"PREVIEW";
             } else g_status=L"PREVIEW : cliquez dans la waveform du titre selectionne.";
         }
         break;
@@ -2374,7 +2393,7 @@ void ClickPlot(POINT pt) {
     const int64_t ms = MsAt(pt.x);
     if(g_mode==ModePreview) {
         previewPlayer.start(g_selectedPath,previewEndpoint,ms);
-        g_status=L"PREVIEW : "+TimeLabel(ms);
+        g_status=L"PREVIEW";
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return;
     }
@@ -3237,7 +3256,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             wheelTarget=-1;
             if(g_mode==ModePreview && g_wave && !g_selectedPath.empty()) {
                 previewPlayer.start(g_selectedPath,previewEndpoint,target);
-                g_status=L"PREVIEW : "+TimeLabel(target);
+                g_status=L"PREVIEW";
             }
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;

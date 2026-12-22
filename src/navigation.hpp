@@ -11,6 +11,15 @@ inline WheelRoute wheelRoute(bool onPlot, bool onPlaylist, bool toPlayer, bool p
     return WheelRoute::Original;
 }
 
+struct CursorState {
+    int64_t cue, pending;
+};
+inline CursorState cursorState(bool listening, int64_t silent, int64_t heard,
+                               int64_t queued, int64_t opening) {
+    if(!listening) return {silent,-1};
+    return {heard,queued>=0 ? queued : (heard<0 ? opening : -1)};
+}
+
 struct Navigation {
     int64_t position=-1;
     uint32_t last=0;

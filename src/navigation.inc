@@ -7,7 +7,12 @@ bool NavigateSelected(int steps, bool jog, DWORD wheelTime=0) {
     if(!steps || !g_wave || PlotDuration()<=0 || g_dragging ||
        (g_mode!=ModeNone && g_mode!=ModePreview)) return false;
     const bool listen=g_mode==ModePreview;
-    auto origin=listen?previewPlayer.positionMs.load():-1;
+    const auto cursor=CurrentCursor();
+    auto origin=listen?cursor.cue:-1;
+    if(listen && wheelTarget<0) {
+        if(origin<0) origin=cursor.pending;
+        if(origin>=0) navigation.position=origin;
+    }
     if(origin<0) origin=0;
     if(listen && !SetTimer(g_hwnd,wheelTimer,300,nullptr)) return false;
     const auto now=GetTickCount();
@@ -24,9 +29,8 @@ bool NavigateSelected(int steps, bool jog, DWORD wheelTime=0) {
     return true;
 }
 
-bool PlaceCursorCue(bool start) {
-    if(!CursorVisible() || !g_wave || g_dragging) return false;
-    const auto ms=navigation.position;
+bool PlaceCursorCue(bool start, int64_t ms) {
+    if(ms<0 || !g_wave || g_dragging) return false;
     const bool ok=start?wavecue::set_start(g_cues,ms,PlotDuration()):
                         wavecue::set_end(g_cues,ms,PlotDuration());
     if(ok) {
@@ -61,13 +65,14 @@ LRESULT ControlRequest(WPARAM op, LPARAM value) {
     if(op==api::SelectedRow) return g_selectedIndex+1;
     if(g_selectedIndex<0 || !g_wave || g_selectedPath.empty()) return 0;
     switch(op) {
-    case api::CursorMs: return CursorVisible()?LRESULT(navigation.position+1):0;
+    case api::CursorMs: return LRESULT(CurrentCursor().cue+1);
     case api::Navigate: return value>=-127 && value<=127 && NavigateSelected(int(value),true);
-    case api::SetIn: case api::SetOut: return PlaceCursorCue(op==api::SetIn);
+    case api::SetIn: case api::SetOut: return PlaceCursorCue(op==api::SetIn,CurrentCursor().cue);
     case api::PreviewStart: {
         if(!wavecue::preview::can_open(g_selectedPath,previewEndpoint) ||
            (g_mode!=ModeNone && g_mode!=ModePreview)) return 0;
-        const auto target=CursorVisible()?navigation.position:0;
+        const auto cursor=CurrentCursor();
+        const auto target=cursor.pending>=0?cursor.pending:(cursor.cue>=0?cursor.cue:0);
         ResetWheel();
         ClearMarker();
         g_mode=ModePreview;
