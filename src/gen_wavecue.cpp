@@ -239,6 +239,10 @@ constexpr COLORREF END = RGB(234, 112, 126);
 RECT g_plot = {34, 130, 1040, 435};
 enum Mode { ModeNone, ModeSeek, ModeStart, ModeEnd, ModeDelete, ModeSwitch, ModePreview };
 Mode g_mode = ModeNone;
+bool previewDeleteArmed=false;
+bool DeletingMarker() {
+    return g_mode==ModeDelete || (g_mode==ModePreview && previewDeleteArmed);
+}
 enum Marker { MarkerNone, MarkerCue, MarkerStart, MarkerEnd };
 Marker g_marker = MarkerNone;
 int g_markerIndex = -1;
@@ -439,6 +443,7 @@ std::vector<audition::Endpoint> previewDevices;
 void ShowPropertiesWindow();
 void ShowPropertiesPage(int page);
 void StopPreview() {
+    previewDeleteArmed=false;
     ResetWheel();
     previewPlayer.stop();
     if(g_mode==ModePreview) g_mode=ModeNone;
@@ -1784,7 +1789,7 @@ bool ButtonActive(const Button& b) {
         (b.id == BUTTON_START && g_mode == ModeStart) ||
         (b.id == BUTTON_END && g_mode == ModeEnd) ||
         (b.id == BUTTON_PREVIEW && g_mode == ModePreview) ||
-        (b.id == BUTTON_DELETE && g_mode == ModeDelete) ||
+        (b.id == BUTTON_DELETE && DeletingMarker()) ||
         (b.id == BUTTON_AUTO && g_cues.auto_apply) ||
         (b.id == BUTTON_PLAYING_AUTO && g_playbackCues.auto_apply);
 }
@@ -2163,12 +2168,12 @@ void Paint(HWND hwnd) {
     RECT status{22, h - 53, w - 296, h - 31};
     Text(dc, times+g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     RECT tip{22, h - 29, w - 296, h - 7};
-    std::wstring hint = g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
+    std::wstring hint = DeletingMarker() ? L"DELETE : cliquez sur un repere. Cliquez de nouveau sur DELETE pour annuler."
+        : g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
         : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
         : g_mode == ModeSwitch ? L"SWITCH : cliquez sur SELECTED TRACK pour lancer ce morceau a cet instant."
         : g_mode == ModeStart ? L"Cliquez sur la waveform pour placer IN."
         : g_mode == ModeEnd ? L"Cliquez sur la waveform pour placer OUT."
-        : g_mode == ModeDelete ? L"DELETE : cliquez sur un repere pour supprimer SANS deplacer la lecture."
         : L"Lecture protegee : activez SEEK pour sauter. Les anciens reperes restent disponibles pour suppression.";
     Line(dc, 22, h - 58, w - 22, h - 58, BORDER);
     Text(dc, hint, tip, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -2238,7 +2243,14 @@ void ToggleTool(int id);
 #include "navigation.inc"
 
 void ActivateButton(int id) {
+    if(g_mode==ModePreview && id==BUTTON_DELETE) {
+        previewDeleteArmed=!previewDeleteArmed;
+        g_status=previewDeleteArmed ? L"DELETE : choisissez un repere." : L"PREVIEW";
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
     if((id==BUTTON_START || id==BUTTON_END) && (g_mode==ModePreview || CursorVisible())) {
+        previewDeleteArmed=false;
         const auto ms=CurrentCursor().cue;
         const auto path=g_selectedPath;
         const auto row=g_selectedIndex;
@@ -2249,8 +2261,7 @@ void ActivateButton(int id) {
     if(id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK || id==BUTTON_DELETE)
         ResetWheel();
     if(id==ID_PREF_PLANNER_OPEN || id==ID_PREF_LIBRARY_OPEN) {ToggleTool(id);return;}
-    if(g_mode==ModePreview && (id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK ||
-        id==BUTTON_DELETE)) StopPreview();
+    if(g_mode==ModePreview && (id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK)) StopPreview();
     switch (id) {
     case BUTTON_PREVIEW:
         if(g_mode==ModePreview) {
@@ -2389,6 +2400,15 @@ void ClickPlot(POINT pt) {
     if (!g_wave || !IsInPlot(pt)) return;
     // SEEK is armed for the playing panel only.
     if (g_mode == ModeSeek) return;
+    // A delete click (including a miss) must never seek or cancel a queued jump.
+    if (DeletingMarker()) {
+        if (MarkAtX(pt.x)) {
+            previewDeleteArmed=false;
+            RemoveMarker();
+        } else g_status = L"Pour supprimer, cliquez sur une ligne coloree.";
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
     ResetWheel();
     const int64_t ms = MsAt(pt.x);
     if(g_mode==ModePreview) {
@@ -2398,12 +2418,6 @@ void ClickPlot(POINT pt) {
         return;
     }
     bool ok = true;
-    if (g_mode == ModeDelete) {
-        if (MarkAtX(pt.x)) RemoveMarker();
-        else g_status = L"Pour supprimer, cliquez sur une ligne coloree.";
-        InvalidateRect(g_hwnd, nullptr, FALSE);
-        return;
-    }
     if (g_mode == ModeSwitch) {
         // Explicit two-step action; never alter stored IN/OUT markers.
         g_mode = ModeNone;
@@ -3375,8 +3389,11 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             ClearMarker();
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (wparam == VK_DELETE) {
+            if(g_mode==ModePreview) {
+                if(!(lparam & (1L<<30))) ActivateButton(BUTTON_DELETE);
+                return 0;
+            }
             ResetWheel();
-            if(g_mode==ModePreview) StopPreview();
             if (g_marker != MarkerNone) RemoveMarker();
             else {
                 g_mode = ModeDelete;

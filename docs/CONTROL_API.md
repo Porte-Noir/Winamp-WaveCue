@@ -12,6 +12,11 @@ Esc or a selection change clears navigation and preview. After the silent
 cursor expires, click-to-place is available again.
 Editing cues updates normal Auto IN/OUT rules, including for the live file.
 
+During preview, DELETE (or the Delete key with WaveCue focused) arms
+one marker deletion. Click IN, OUT or a cue to remove it. A miss keeps
+deletion armed. Press DELETE again to cancel. Neither action interrupts
+headphones or changes a queued jump. Esc still stops preview.
+
 Selecting a track is silent.
 Choose a separate headphone output in Audio Preview. With the pointer over
 Playlist Editor or Selected Track, Shift + wheel starts headphone preview at
@@ -113,6 +118,9 @@ playback position to simulate editor selection.
 - Play A, select B, monitor B on separate headphones. Set IN while blue is
   pending and check it follows orange. After the jump verify blue disappears.
   Wait past the timeout, set OUT at orange and verify A continues.
+- During preview, arm DELETE, miss a marker, then remove it. Verify orange
+  keeps moving, the next normal click seeks and a second DELETE cancels
+  when armed. Repeat with the keyboard. Check silent deletion stays active.
 - Change selection during a pending jump. Check neither target nor cue leaks.
 - With Explorer foreground, enable the interface and query version and rows
   from a controller. Check Navigate and cue placement preserve keyboard focus.
