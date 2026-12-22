@@ -404,6 +404,20 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 
 constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
 constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
+constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
+wavecue::WheelTiming wheelTiming;
+struct TimingField {
+    const wchar_t *key, *label;
+    int wavecue::WheelTiming::*member;
+};
+constexpr TimingField timingFields[]={
+    {L"MouseFastMs", L"Fast up to", &wavecue::WheelTiming::fast},
+    {L"MouseMidStartMs", L"Medium from", &wavecue::WheelTiming::midStart},
+    {L"MouseMidEndMs", L"Medium to", &wavecue::WheelTiming::midEnd},
+    {L"MouseSlowMs", L"Fine from", &wavecue::WheelTiming::slow},
+    {L"MouseLaunchMs", L"Launch pause", &wavecue::WheelTiming::launch},
+    {L"PreviewSeekMs", L"Seek delay", &wavecue::WheelTiming::seek}
+};
 bool blockPlaylistDoubleClick=true;
 HWND playlistWindow=nullptr;
 bool InPlaylist(HWND h) {
@@ -412,8 +426,8 @@ bool InPlaylist(HWND h) {
 bool protectWheelVolume=true;
 HHOOK wheelHook=nullptr;
 constexpr UINT WM_WAVE_HOVER_WHEEL=WM_APP+85;
-int mouseRapidStep=5950, mouseRampMs=220, mouseFastMs=25, mouseSlowMs=65;
-bool accelerateWheel=false, controlEnabled=false, lastJog=false;
+int mouseRapidStep=5950, mouseRampMs=220;
+bool accelerateWheel=true, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
 DWORD cursorTimeout=5000;
 wavecue::Navigation navigation;
@@ -425,7 +439,7 @@ constexpr int wheelSteps[]={250,500,1000,1500,2000,2500,3000,3500,4000,4500,5000
 constexpr int wheelLast=int(sizeof(wheelSteps)/sizeof(wheelSteps[0]))-1;
 int wheelIndex=4, wheelRemainder=0;
 int64_t wheelTarget=-1;
-DWORD lastWheelTick=0;
+DWORD lastWheelTick=0, pendingSeekDelay=0;
 constexpr UINT_PTR wheelTimer=13;
 void ResetWheel() {
     if(g_hwnd && wheelTarget>=0) KillTimer(g_hwnd,wheelTimer);
@@ -479,7 +493,7 @@ void LoadPreview() {
     auto setting=[&](const wchar_t* name,int fallback,int low,int high) {
         return std::clamp<int>(GetPrivateProfileIntW(L"Navigation",name,fallback,file.c_str()),low,high);
     };
-    accelerateWheel=setting(L"Acceleration",0,0,1)!=0;
+    accelerateWheel=setting(L"Acceleration",1,0,1)!=0;
     controlEnabled=setting(L"ControlAPI",0,0,1)!=0;
     cursorTimeout=setting(L"TimeoutMs",5000,1000,60000);
     minStep=setting(L"MinStepMs",250,1,30000);
@@ -488,8 +502,17 @@ void LoadPreview() {
     protectWheelVolume=setting(L"ProtectWheelVolume",1,0,1)!=0;
     mouseRapidStep=setting(L"MouseRapidStepMs",5950,1,30000);
     mouseRampMs=setting(L"MouseRampMs",220,100,1000);
-    mouseFastMs=setting(L"MouseFastMs",25,1,mouseRampMs-2);
-    mouseSlowMs=setting(L"MouseSlowMs",65,mouseFastMs+1,mouseRampMs-1);
+    wheelTiming={};
+    for(const auto& field:timingFields) {
+        int& value=wheelTiming.*field.member;
+        value=setting(field.key,value,0,9999);
+    }
+    if(!wheelTiming.valid(mouseRampMs)) {
+        wheelTiming.deriveMiddle();
+        if(!wheelTiming.valid(mouseRampMs)) wheelTiming={};
+    } else if(GetPrivateProfileIntW(L"Navigation",L"MouseMidStartMs",0,file.c_str())==0) {
+        wheelTiming.deriveMiddle(); // legacy overrides only had the outer thresholds
+    }
     rampMs=setting(L"RampMs",400,100,1000);
     invertPreviewWheel=GetPrivateProfileIntW(L"Preview",L"InvertWheel",0,file.c_str())!=0;
     const int legacyIndex=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"WheelIndex",3,file.c_str()),0,7);
@@ -2908,9 +2931,9 @@ void ShowPropertiesPage(int page) {
         WlIndexStatus();
     } else if(page==5) {
         AddPrefControl(SS_LEFT,L"STATIC",L"Audio Preview",218,20,420,24);
-        AddPrefControl(SS_LEFT,L"STATIC",L"Headphone output (WASAPI)",219,66,420,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Headphone output (WASAPI)",219,49,420,24);
         HWND outputs=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,L"COMBOBOX",L"",
-            219,94,421,235,ID_PREVIEW_DEVICE);
+            219,72,421,235,ID_PREVIEW_DEVICE);
         previewDevices=audition::devices();
         SendMessageW(outputs,CB_ADDSTRING,0,(LPARAM)L"Disabled - select an output");
         int selected=0;
@@ -2922,42 +2945,59 @@ void ShowPropertiesPage(int page) {
             if(dev.id==previewEndpoint) selected=int(idx);
         }
         SendMessageW(outputs,CB_SETCURSEL,selected,0);
-        AddPrefControl(SS_LEFT,L"STATIC",L"Preview volume",219,150,155,24);
-        AddPrefControl(SS_LEFT,L"STATIC",L"Wheel seek per notch",389,150,245,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Preview volume",219,121,155,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Fixed step per notch",389,121,245,24);
         HWND wheel=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,L"COMBOBOX",L"",
-            389,177,180,230,ID_WHEEL_STEP);
+            389,145,180,230,ID_WHEEL_STEP);
         for(int step:wheelSteps) {
             auto label=step<1000?std::to_wstring(step)+L" ms":std::to_wstring(step/1000)+(step%1000?L".5 s":L" s");
             SendMessageW(wheel,CB_ADDSTRING,0,(LPARAM)label.c_str());
         }
         SendMessageW(wheel,CB_SETCURSEL,wheelIndex,0);
         HWND reverse=AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP,L"BUTTON",
-            L"Invert mouse wheel direction",219,218,425,26,ID_WHEEL_INVERT);
+            L"Invert mouse wheel direction",219,177,425,24,ID_WHEEL_INVERT);
         SendMessageW(reverse,BM_SETCHECK,invertPreviewWheel?BST_CHECKED:BST_UNCHECKED,0);
         HWND volume=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,L"COMBOBOX",L"",
-            219,177,130,230,ID_PREVIEW_VOLUME);
+            219,145,130,230,ID_PREVIEW_VOLUME);
         for(int i=0;i<=100;i+=5) {
             const auto label=std::to_wstring(i)+L" %";
             SendMessageW(volume,CB_ADDSTRING,0,(LPARAM)label.c_str());
         }
         SendMessageW(volume,CB_SETCURSEL,previewPlayer.volume.load()/5,0);
         HWND accel=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Accelerate wheel by rotation speed",219,245,425,25,ID_ACCEL);
+            L"Accelerate wheel by rotation speed",219,201,425,24,ID_ACCEL);
         SendMessageW(accel,BM_SETCHECK,accelerateWheel?BST_CHECKED:BST_UNCHECKED,0);
+        EnableWindow(wheel,!accelerateWheel);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Wheel timing (ms between notches)",219,232,425,22);
+        int i=0;
+        for(const auto& field:timingFields) {
+            const int x=219+218*(i%2), y=257+29*(i/2);
+            AddPrefControl(SS_LEFT,L"STATIC",field.label,x,y+2,135,22);
+            HWND box=AddPrefControl(WS_BORDER|WS_TABSTOP|ES_NUMBER|ES_CENTER,L"EDIT",
+                std::to_wstring(wheelTiming.*field.member).c_str(),x+137,y,61,23,ID_TIMING_FIRST+i);
+            SendMessageW(box,EM_SETLIMITTEXT,4,0);
+            ++i;
+        }
+        AddPrefControl(BS_OWNERDRAW|WS_TABSTOP,L"BUTTON",L"Apply timing",219,347,194,28,ID_TIMING_APPLY);
+        AddPrefControl(BS_OWNERDRAW|WS_TABSTOP,L"BUTTON",L"Reset timing",437,347,198,28,ID_TIMING_RESET);
+        AddPrefControl(SS_LEFT,L"STATIC",!selected && !previewEndpoint.empty()?
+            L"Saved output disconnected or unavailable.":
+            L"Shift + wheel starts preview. Esc stops preview.",219,384,430,24);
+    } else if(page==6) {
+        AddPrefControl(SS_LEFT,L"STATIC",L"Technical Preferences",218,20,420,24);
         HWND apiBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Enable local control API (experimental)",219,272,425,25,ID_CONTROL);
+            L"Enable local control API (experimental)",219,67,425,25,ID_CONTROL);
         SendMessageW(apiBox,BM_SETCHECK,controlEnabled?BST_CHECKED:BST_UNCHECKED,0);
         HWND guard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Block Winamp volume changes by mouse wheel",219,299,425,25,ID_PROTECT_VOLUME);
+            L"Block Winamp volume changes by mouse wheel",219,151,425,25,ID_PROTECT_VOLUME);
         SendMessageW(guard,BM_SETCHECK,protectWheelVolume?BST_CHECKED:BST_UNCHECKED,0);
         HWND clickGuard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Block double-click playback in Playlist Editor",219,326,425,25,ID_BLOCK_DOUBLE_CLICK);
+            L"Block double-click playback in Playlist Editor",219,184,425,25,ID_BLOCK_DOUBLE_CLICK);
         SendMessageW(clickGuard,BM_SETCHECK,blockPlaylistDoubleClick?BST_CHECKED:BST_UNCHECKED,0);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Enable only on a trusted desktop.",237,98,408,24);
         AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
-            L"Shift + wheel starts preview. Esc stops preview.":
-            L"Warning: wheel routing or protection unavailable.",219,353,425,25);
-        if(!selected && !previewEndpoint.empty())
-            AddPrefControl(SS_LEFT,L"STATIC",L"Saved output disconnected or unavailable.",219,378,423,22);
+            L"Winamp input routing available.":
+            L"Warning: wheel routing or protection unavailable.",219,231,430,44);
     } else {
         AddPrefControl(SS_LEFT, L"STATIC", L"WaveCue - About",
             218, 20, 420, 24);
@@ -2983,12 +3023,41 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         if (id == ID_PROPERTIES_CLOSE) { DestroyWindow(hwnd); return 0; }
+        if(id==ID_TECH_PAGE) {ShowPropertiesPage(6);return 0;}
+        if((id==ID_TIMING_APPLY || id==ID_TIMING_RESET) && HIWORD(wparam)==BN_CLICKED) {
+            wavecue::WheelTiming next;
+            if(id==ID_TIMING_APPLY) {
+                int i=0;
+                for(const auto& field:timingFields)
+                    next.*field.member=int(GetDlgItemInt(hwnd,ID_TIMING_FIRST+i++,nullptr,FALSE));
+                if(!next.valid(mouseRampMs)) {
+                    const auto note=L"Fast < Medium from <= Medium to < Fine < "+
+                        std::to_wstring(mouseRampMs)+L" ms.\nLaunch pause: 1 to "+
+                        std::to_wstring(mouseRampMs)+L" ms. Seek delay: 10 to 2000 ms.";
+                    MessageBoxW(hwnd,note.c_str(),L"Check wheel timing",MB_OK|MB_ICONWARNING);
+                    return 0;
+                }
+            }
+            const auto file=g_dataDir+L"\\preview.ini";
+            int i=0;
+            for(const auto& field:timingFields) {
+                const int value=next.*field.member;
+                if(!WritePrivateProfileStringW(L"Navigation",field.key,std::to_wstring(value).c_str(),file.c_str())) {
+                    MessageBoxW(hwnd,L"Could not save all timing values.",L"Audio Preview",MB_OK|MB_ICONWARNING);
+                    return 0;
+                }
+                SetDlgItemInt(hwnd,ID_TIMING_FIRST+i++,value,FALSE);
+            }
+            wheelTiming=next;
+            navigation.direction=0;
+            return 0;
+        }
         if((id==ID_ACCEL || id==ID_CONTROL || id==ID_PROTECT_VOLUME || id==ID_BLOCK_DOUBLE_CLICK) && HIWORD(wparam)==BN_CLICKED) {
             const bool checked=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
             if(id==ID_BLOCK_DOUBLE_CLICK) blockPlaylistDoubleClick=checked;
             else if(id==ID_PROTECT_VOLUME) protectWheelVolume=checked;
             else if(id==ID_CONTROL) controlEnabled=checked;
-            else { accelerateWheel=checked; navigation.direction=0; }
+            else { accelerateWheel=checked; navigation.direction=0; EnableWindow(GetDlgItem(hwnd,ID_WHEEL_STEP),!checked); }
             SavePreview();
             return 0;
         }
@@ -3077,10 +3146,11 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             g_propertiesPage == 0 ? ID_PREF_GENERAL :
             g_propertiesPage == 1 ? ID_PREF_ANALYSIS :
             g_propertiesPage == 2 ? ID_PREF_PLANNER :
-            g_propertiesPage == 4 ? ID_PREF_LIBRARY : g_propertiesPage==5 ? ID_PREVIEW_PAGE : ID_PREF_ABOUT);
+            g_propertiesPage == 4 ? ID_PREF_LIBRARY : g_propertiesPage==5 ? ID_PREVIEW_PAGE :
+            g_propertiesPage==6 ? ID_TECH_PAGE : ID_PREF_ABOUT);
         const bool nav = item->CtlID == ID_PREF_GENERAL ||
             item->CtlID == ID_PREF_ANALYSIS || item->CtlID == ID_PREF_PLANNER ||
-             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREVIEW_PAGE || item->CtlID == ID_PREF_ABOUT;
+             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREVIEW_PAGE || item->CtlID == ID_TECH_PAGE || item->CtlID == ID_PREF_ABOUT;
         const bool pressed = (item->itemState & ODS_SELECTED) != 0;
         HBRUSH background = CreateSolidBrush(
             pressed ? RGB(53, 76, 53) : selected && nav ? RGB(53, 76, 53) :
@@ -3183,6 +3253,7 @@ void ShowPropertiesWindow() {
         {L"General Preferences", ID_PREF_GENERAL},
         {L"Analysis", ID_PREF_ANALYSIS},
         {L"Audio Preview", ID_PREVIEW_PAGE},
+        {L"Technical", ID_TECH_PAGE},
         {L"About WaveCue", ID_PREF_ABOUT}
     };
     for (const auto& tab : tabs) {
@@ -3323,7 +3394,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     }
     case WM_TIMER:
         if(wparam==wheelTimer) {
-            if(wheelTarget<0 || GetTickCount()-lastWheelTick<300) return 0;
+            if(wheelTarget<0 || GetTickCount()-lastWheelTick<pendingSeekDelay) return 0;
             SelectPlaylistItem();
             if(wheelTarget<0) return 0;
             const auto target=wheelTarget;

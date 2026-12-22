@@ -5,7 +5,7 @@ On a loaded Selected Track, roll the mouse wheel with the pointer over the selec
 wheel input even when its playlist has keyboard focus. The first silent step starts at zero. Green is the silent cue cursor.
 During headphone preview orange tracks playback and remains the cue source
 even after the navigation timeout. Blue marks only the next seek. After
-300 ms without wheel input the jump starts. Blue clears when audio starts.
+the configured delay (default 300 ms) without wheel input the jump starts. Blue clears when audio starts.
 SET IN and SET OUT use orange while listening or green in silence. During
 decoder startup there is no audible position and cue requests are ignored.
 Esc or a selection change clears navigation and preview. After the silent
@@ -30,7 +30,7 @@ the resulting cursor position. Release Shift to continue seeking with the wheel.
 For an uncached track the first gesture starts at zero and requests the waveform.
 Esc or a different selected track stops preview.
 
-BlockPlaylistDoubleClick defaults to 1. The Audio Preview checkbox converts
+BlockPlaylistDoubleClick defaults to 1. The Technical checkbox converts
 standard left double-clicks inside Playlist Editor to ordinary clicks while
 WaveCue is loaded. This also affects other double-click actions in that editor.
 Keyboard playback and custom skin gestures are outside this guard.
@@ -39,7 +39,18 @@ then audition B with Shift + wheel. Verify Esc, switching tracks, both guard
 settings and persistence after restart with the actual Winamp skin.
 
 Audio Preview preferences keep the original fixed step and inversion.
-Acceleration is opt-in for the mouse and on for jog commands. With WaveCue
+Mouse acceleration defaults to on. Existing Acceleration settings take
+precedence. Turn acceleration off to choose a fixed step. Jog commands
+keep their own acceleration.
+
+In Audio Preview, use Apply timing to save all six values in milliseconds.
+Reset timing immediately restores only those six defaults. The first four
+values set the fast, medium and fine ranges with linear transitions between
+them. Launch pause (MouseLaunchMs, 80) ends the initial burst. Seek delay
+(PreviewSeekMs, 300, range 10–2000) controls headphone jumps independently.
+Pending jumps keep the delay in effect when scheduled.
+
+With WaveCue
 closed, optional preview.ini overrides under [Navigation] are TimeoutMs
 (5000, range 1000-60000), MinStepMs (250), MaxStepMs (15000, ceiling 30000),
 and RampMs (jog only, 400, range 100-1000). Accelerated mouse input uses
@@ -47,7 +58,7 @@ MouseRampMs (220, range 100-1000) as the gesture timeout.
 
 With acceleration enabled, a forward mouse wheel stroke starting at zero
 advances 10 seconds per notch within the configured step limits. Six notches
-cover one minute. An interval of 80 ms or more or a reversal ends this
+cover one minute. By default an interval of 80 ms or more or a reversal ends this
 initial burst. It can start again only from zero. The first event of a
 batch starting at zero uses the same rate for every notch. Fixed steps
 and controller jog commands are unaffected.
@@ -64,12 +75,13 @@ A first batch with no timing estimate uses the minimum for each detent.
 | 35–55 ms | 1.90 s | 9.75 s |
 | 65 ms or more | 0.25 s | 1.5 s |
 
-MouseFastMs (25) and MouseSlowMs (65) define the endpoints. Linear
-transitions span 10 ms at either end (capped at a quarter of the range). MouseRapidStepMs
+MouseFastMs (25) and MouseSlowMs (65) define the endpoints.
+MouseMidStartMs (35) and MouseMidEndMs (55) define the medium range.
+MouseRapidStepMs
 (5950) is limited by MinStepMs and MaxStepMs. NAV shows the cursor time within
 the selected track. Fixed mode keeps the saved step.
 
-ProtectWheelVolume defaults to 1. The Audio Preview checkbox blocks standard
+ProtectWheelVolume defaults to 1. The Technical checkbox blocks standard
 mouse wheel messages to the main player while WaveCue is loaded. Other
 applications, independent skin handlers and multimedia keys are outside
 this protection. Test off air at low volume with the intended skin.
@@ -79,7 +91,7 @@ uses the minimum. Send one signed tick per detent after MIDI normalization.
 
 ## Local Win32 interface
 
-Enable local control API under Audio Preview only on a trusted desktop.
+Enable local control API under Technical only on a trusted desktop.
 Any local program able to message this window can edit cues and control
 playback. Disabled by default. No network listener or MIDI port is opened.
 Use src/control_v1.hpp and the Winamp process ID to identify the matching

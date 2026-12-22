@@ -20,6 +20,19 @@ inline CursorState cursorState(bool listening, int64_t silent, int64_t heard,
     return {heard,queued>=0 ? queued : (heard<0 ? opening : -1)};
 }
 
+struct WheelTiming {
+    int fast=25, midStart=35, midEnd=55, slow=65, launch=80, seek=300;
+    bool valid(int ramp) const {
+        return fast>0 && fast<midStart && midStart<=midEnd && midEnd<slow &&
+               slow<ramp && launch>0 && launch<=ramp && seek>=10 && seek<=2000;
+    }
+    void deriveMiddle() {
+        const int transition=std::clamp((slow-fast)/4,1,10);
+        midStart=fast+transition;
+        midEnd=slow-transition;
+    }
+};
+
 struct Navigation {
     int64_t position=-1;
     uint32_t last=0;
@@ -30,7 +43,7 @@ struct Navigation {
         return position>=0 && now-last<timeout;
     }
     void move(int steps, uint32_t now, int64_t origin, int64_t duration,
-              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, bool mouse=false, int fastMs=25, int slowMs=65, int rapidStep=5950) {
+              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, bool mouse=false, WheelTiming timing={}, int rapidStep=5950) {
         if(!steps || duration<=0) return;
         const int sign=steps>0?1:-1;
         const bool live=active(now,timeout);
@@ -38,13 +51,14 @@ struct Navigation {
         const bool reset=!live || sign!=direction || elapsed>=uint32_t(rampMs);
         const int64_t start=live?position:origin;
         // Only a forward accelerated wheel stroke beginning at zero can launch.
-        const bool continuing=launching && !reset && elapsed<80;
+        const bool continuing=launching && !reset && elapsed<uint32_t(timing.launch);
         launching=mouse && !fixed && sign>0 && (start==0 || continuing);
         if(reset || fixed || !mouse || launching) cadenceMs=0;
         int64_t delta=0;
         if(fixed) delta=int64_t(steps)*fixed;
         else if(launching) delta=int64_t(steps)*std::clamp(10000,minimum,maximum);
         else if(mouse) {
+            const int fastMs=timing.fast, slowMs=timing.slow;
             // Batched detents share a timestamp. Smooth their average interval.
             if(!reset && elapsed) {
                 const double gap=double(elapsed)/std::abs(steps);
@@ -53,9 +67,7 @@ struct Navigation {
                 else cadenceMs=(cadenceMs+gap)/2;
             }
             const double gap=cadenceMs?cadenceMs:slowMs;
-            const double transition=std::min(10.0,(slowMs-fastMs)/4.0);
-            const double midStart=fastMs+transition;
-            const double midEnd=slowMs-transition;
+            const double midStart=timing.midStart, midEnd=timing.midEnd;
             const int fast=std::clamp(rapidStep,minimum,maximum);
             const int middle=std::clamp(1900,minimum,fast);
             const double boost=std::clamp((midStart-gap)/(midStart-fastMs),0.0,1.0);

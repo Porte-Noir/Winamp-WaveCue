@@ -14,16 +14,17 @@ bool NavigateSelected(int steps, bool jog, DWORD wheelTime=0) {
         if(origin>=0) navigation.position=origin;
     }
     if(origin<0) origin=0;
-    if(listen && !SetTimer(g_hwnd,wheelTimer,300,nullptr)) return false;
+    if(listen && !SetTimer(g_hwnd,wheelTimer,wheelTiming.seek,nullptr)) return false;
     const auto now=GetTickCount();
     if(jog!=lastJog) navigation.direction=0;
     lastJog=jog;
     navigation.move(steps,jog?now:wheelTime,origin,PlotDuration(),(jog || accelerateWheel)?0:wheelSteps[wheelIndex],
                     minStep,maxStep,jog?rampMs:mouseRampMs,cursorTimeout,!jog,
-                    mouseFastMs,mouseSlowMs,mouseRapidStep);
+                    wheelTiming,mouseRapidStep);
     if(listen) {
         wheelTarget=navigation.position;
         lastWheelTick=now;
+        pendingSeekDelay=wheelTiming.seek;
     }
     InvalidateRect(g_hwnd,nullptr,FALSE);
     return true;

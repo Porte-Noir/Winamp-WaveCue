@@ -45,6 +45,37 @@ int main() {
     CHECK(!probe.active() && point.position==-1);
     probe.finish(point,14005,true);
     CHECK(point.position==-1);
+    WheelTiming timing;
+    CHECK(timing.valid(220) && timing.seek==300 && timing.launch==80);
+    timing={20,30,50,60,45,120};
+    CHECK(timing.valid(220));
+    for(unsigned gap : {20u,30u,50u,55u,60u}) {
+        Navigation n;
+        n.move(1,0,1000,120000,0,250,15000,220,5000,true,timing);
+        n.move(1,gap,1000,120000,0,250,15000,220,5000,true,timing);
+        CHECK(n.position==1250+(gap==20?5950:gap<=50?1900:gap==55?1075:250));
+    }
+    Navigation customLaunch;
+    for(unsigned t : {0u,44u,89u})
+        customLaunch.move(1,t,0,120000,0,250,15000,220,5000,true,timing);
+    CHECK(customLaunch.position==21900 && !customLaunch.launching);
+    timing.midEnd=timing.slow;
+    CHECK(!timing.valid(220));
+    timing.deriveMiddle();
+    CHECK(timing.valid(220) && timing.midEnd==50 && timing.midStart==30);
+    timing.seek=9;
+    CHECK(!timing.valid(220));
+    timing.seek=2001;
+    CHECK(!timing.valid(220));
+    timing={};
+    timing.midStart=timing.fast;
+    CHECK(!timing.valid(220));
+    timing={};
+    timing.midEnd=timing.midStart-1;
+    CHECK(!timing.valid(220));
+    timing={};
+    timing.launch=221;
+    CHECK(!timing.valid(220));
     Navigation launch;
     auto wheel=[&](int steps,uint32_t t) {
         launch.move(steps,t,0,120000,0,250,15000,220,5000,true);
