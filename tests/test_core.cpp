@@ -15,46 +15,74 @@ int main() {
     CHECK(wheelRoute(false,false,true,true)==WheelRoute::Consume);
     CHECK(wheelRoute(false,false,true,false)==WheelRoute::Original);
     CHECK(wheelRoute(false,false,false,true)==WheelRoute::Original);
+    Navigation launch;
+    auto wheel=[&](int steps,uint32_t t) {
+        launch.move(steps,t,0,120000,0,250,15000,220,5000,true);
+    };
+    for(unsigned t : {0u,25u,75u,154u,189u,239u}) wheel(1,t);
+    CHECK(launch.position==60000);
+    wheel(1,319); CHECK(launch.position==60250); // exactly 80 ms
+    wheel(1,359); CHECK(launch.position==62150); // adaptive mode resumes
+    launch={};
+    wheel(2,0); wheel(-1,10); CHECK(launch.position==19750);
+    wheel(1,20); CHECK(launch.position==20000);
+    wheel(-100,30); CHECK(launch.position==0);
+    wheel(1,40); CHECK(launch.position==10000);
+    launch={};
+    wheel(-1,0); CHECK(launch.position==0);
+    wheel(6,20); CHECK(launch.position==60000);
+    wheel(9,40); CHECK(launch.position==119999);
+    launch={};
+    wheel(1,UINT32_MAX-20); wheel(1,15); CHECK(launch.position==20000);
+    launch={};
+    launch.move(1,0,0,120000,1500,250,15000,220,5000,true);
+    CHECK(launch.position==1500);
+    launch={};
+    launch.move(1,0,0,120000,0,250,5000,220,5000,true);
+    CHECK(launch.position==5000);
+
+    // Test ordinary acceleration starting one second into the track.
     Navigation mouse;
+    auto travel=[&]() { return mouse.position-1000; };
     auto roll=[&](int n,uint32_t t) {
-        mouse.move(n,t,0,120000,0,250,15000,220,5000,true);
+        mouse.move(n,t,1000,120000,0,250,15000,220,5000,true);
     };
     int64_t previous=30000;
     for(unsigned gap=1;gap<=100;++gap) {
         mouse={};
         roll(1,0);
-        CHECK(mouse.position==250);
+        CHECK(travel()==250);
         roll(1,gap);
-        const auto step=mouse.position-250;
+        const auto step=travel()-250;
         for(unsigned i=2;i<6;++i) {
-            const auto before=mouse.position;
+            const auto before=travel();
             roll(1,i*gap);
-            CHECK(mouse.position-before==step);
+            CHECK(travel()-before==step);
         }
-        CHECK(mouse.position<=previous && mouse.position>=1500);
-        if(gap<=25) CHECK(mouse.position==30000);
-        if(gap>=35 && gap<=60) CHECK(mouse.position==9750);
-        if(gap>=70) CHECK(mouse.position==1500);
-        previous=mouse.position;
+        CHECK(travel()<=previous && travel()>=1500);
+        if(gap<=25) CHECK(travel()==30000);
+        if(gap>=35 && gap<=60) CHECK(travel()==9750);
+        if(gap>=70) CHECK(travel()==1500);
+        previous=travel();
     }
     mouse={};
     for(unsigned t : {0u,35u,95u,130u,190u,226u}) roll(1,t);
-    CHECK(mouse.position==9750);
-    roll(-1,235); CHECK(mouse.position==9500);
-    roll(-1,455); CHECK(mouse.position==9250);
+    CHECK(travel()==9750);
+    roll(-1,235); CHECK(travel()==9500);
+    roll(-1,455); CHECK(travel()==9250);
     mouse={};
-    roll(6,10); CHECK(mouse.position==1500);
-    roll(2,90); CHECK(mouse.position==5300);
-    roll(1,90); CHECK(mouse.position==7200);
+    roll(6,10); CHECK(travel()==1500);
+    roll(2,90); CHECK(travel()==5300);
+    roll(1,90); CHECK(travel()==7200);
     mouse={};
     for(unsigned i=0;i<6;++i) roll(1,UINT32_MAX-25+i*10);
-    CHECK(mouse.position==30000);
-    roll(1,125); CHECK(mouse.position==30250);
+    CHECK(travel()==30000);
+    roll(1,125); CHECK(travel()==30250);
     mouse.move(2,130,0,120000,1500,250,15000,220,5000,true);
-    CHECK(mouse.position==33250);
+    CHECK(travel()==33250);
     Navigation limited;
-    for(unsigned i=0;i<10;i++) limited.move(1,i*10,0,120000,0,500,2000,220,5000,true);
-    CHECK(limited.position==18500);
+    for(unsigned i=0;i<10;i++) limited.move(1,i*10,1000,120000,0,500,2000,220,5000,true);
+    CHECK(limited.position==19500);
     Navigation nav;
     auto turn=[&](int delta,uint32_t t,int fixed=0) {
         nav.move(delta,t,0,60000,fixed,250,15000,400,5000);

@@ -16,6 +16,7 @@ struct Navigation {
     uint32_t last=0;
     int direction=0;
     double cadenceMs=0;
+    bool launching=false;
     bool active(uint32_t now, uint32_t timeout) const {
         return position>=0 && now-last<timeout;
     }
@@ -26,9 +27,14 @@ struct Navigation {
         const bool live=active(now,timeout);
         const auto elapsed=now-last;
         const bool reset=!live || sign!=direction || elapsed>=uint32_t(rampMs);
-        if(reset || fixed || !mouse) cadenceMs=0;
+        const int64_t start=live?position:origin;
+        // Only a forward accelerated wheel stroke beginning at zero can launch.
+        const bool continuing=launching && !reset && elapsed<80;
+        launching=mouse && !fixed && sign>0 && (start==0 || continuing);
+        if(reset || fixed || !mouse || launching) cadenceMs=0;
         int64_t delta=0;
         if(fixed) delta=int64_t(steps)*fixed;
+        else if(launching) delta=int64_t(steps)*std::clamp(10000,minimum,maximum);
         else if(mouse) {
             // Batched detents share a timestamp. Smooth their average interval.
             if(!reset && elapsed) {
@@ -53,7 +59,7 @@ struct Navigation {
             if(!reset) power=std::clamp((rampMs-double(elapsed))/(rampMs-40.0),0.0,1.0);
             delta=int64_t(steps)*std::lround(minimum*std::pow(double(maximum)/minimum,power));
         }
-        position=std::clamp<int64_t>((live?position:origin)+delta,0,duration-1);
+        position=std::clamp<int64_t>(start+delta,0,duration-1);
         direction=sign;
         last=now;
     }

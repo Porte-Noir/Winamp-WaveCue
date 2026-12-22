@@ -30,7 +30,16 @@ Acceleration is opt-in for the mouse and on for jog commands. With WaveCue
 closed, optional preview.ini overrides under [Navigation] are TimeoutMs
 (5000, range 1000-60000), MinStepMs (250), MaxStepMs (15000, ceiling 30000),
 and RampMs (jog only, 400, range 100-1000). Accelerated mouse input uses
-MouseRampMs (220, range 100-1000) as the gesture timeout. The first event after a pause, reversal or source change uses
+MouseRampMs (220, range 100-1000) as the gesture timeout.
+
+With acceleration enabled, a forward mouse wheel stroke starting at zero
+advances 10 seconds per notch within the configured step limits. Six notches
+cover one minute. An interval of 80 ms or more or a reversal ends this
+initial burst. It can start again only from zero. The first event of a
+batch starting at zero uses the same rate for every notch. Fixed steps
+and controller jog commands are unaffected.
+
+Away from zero the first event after a pause, reversal or source change uses
 the fine step. Subsequent steps depend only on rotation speed. The latest
 interval and previous smoothed interval have equal weight. A slow interval
 brakes immediately. Events with identical timestamps retain the last step.
