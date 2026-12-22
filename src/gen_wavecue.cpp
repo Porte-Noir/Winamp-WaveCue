@@ -412,7 +412,7 @@ bool InPlaylist(HWND h) {
 bool protectWheelVolume=true;
 HHOOK wheelHook=nullptr;
 constexpr UINT WM_WAVE_HOVER_WHEEL=WM_APP+85;
-int mouseRapidStep=5950, mouseRampMs=220, mouseFastMs=25, mouseSlowMs=70;
+int mouseRapidStep=5950, mouseRampMs=220, mouseFastMs=25, mouseSlowMs=65;
 bool accelerateWheel=false, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
 DWORD cursorTimeout=5000;
@@ -489,7 +489,7 @@ void LoadPreview() {
     mouseRapidStep=setting(L"MouseRapidStepMs",5950,1,30000);
     mouseRampMs=setting(L"MouseRampMs",220,100,1000);
     mouseFastMs=setting(L"MouseFastMs",25,1,mouseRampMs-2);
-    mouseSlowMs=setting(L"MouseSlowMs",70,mouseFastMs+1,mouseRampMs-1);
+    mouseSlowMs=setting(L"MouseSlowMs",65,mouseFastMs+1,mouseRampMs-1);
     rampMs=setting(L"RampMs",400,100,1000);
     invertPreviewWheel=GetPrivateProfileIntW(L"Preview",L"InvertWheel",0,file.c_str())!=0;
     const int legacyIndex=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"WheelIndex",3,file.c_str()),0,7);

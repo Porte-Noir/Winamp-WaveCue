@@ -61,11 +61,11 @@ A first batch with no timing estimate uses the minimum for each detent.
 | Steady interval | Step after first | Six notches |
 | --- | --- | --- |
 | 25 ms or less | 5.95 s | 30 s |
-| 35–60 ms | 1.90 s | 9.75 s |
-| 70 ms or more | 0.25 s | 1.5 s |
+| 35–55 ms | 1.90 s | 9.75 s |
+| 65 ms or more | 0.25 s | 1.5 s |
 
-MouseFastMs (25) and MouseSlowMs (70) define the endpoints. Linear
-transitions occupy the first and last 2/9 of this range. MouseRapidStepMs
+MouseFastMs (25) and MouseSlowMs (65) define the endpoints. Linear
+transitions span 10 ms at either end (capped at a quarter of the range). MouseRapidStepMs
 (5950) is limited by MinStepMs and MaxStepMs. NAV shows the cursor time within
 the selected track. Fixed mode keeps the saved step.
 

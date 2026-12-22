@@ -91,12 +91,14 @@ int main() {
         }
         CHECK(travel()<=previous && travel()>=1500);
         if(gap<=25) CHECK(travel()==30000);
-        if(gap>=35 && gap<=60) CHECK(travel()==9750);
-        if(gap>=70) CHECK(travel()==1500);
+        if(gap>=35 && gap<=55) CHECK(travel()==9750);
+        if(gap==60) CHECK(step==1075);
+        if(gap==64) CHECK(step==415);
+        if(gap>=65) CHECK(travel()==1500);
         previous=travel();
     }
     mouse={};
-    for(unsigned t : {0u,35u,95u,130u,190u,226u}) roll(1,t);
+    for(unsigned t : {0u,35u,90u,125u,180u,216u}) roll(1,t);
     CHECK(travel()==9750);
     roll(-1,235); CHECK(travel()==9500);
     roll(-1,455); CHECK(travel()==9250);

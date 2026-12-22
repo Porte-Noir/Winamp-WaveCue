@@ -30,7 +30,7 @@ struct Navigation {
         return position>=0 && now-last<timeout;
     }
     void move(int steps, uint32_t now, int64_t origin, int64_t duration,
-              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, bool mouse=false, int fastMs=25, int slowMs=70, int rapidStep=5950) {
+              int fixed, int minimum, int maximum, int rampMs, uint32_t timeout, bool mouse=false, int fastMs=25, int slowMs=65, int rapidStep=5950) {
         if(!steps || duration<=0) return;
         const int sign=steps>0?1:-1;
         const bool live=active(now,timeout);
@@ -53,9 +53,9 @@ struct Navigation {
                 else cadenceMs=(cadenceMs+gap)/2;
             }
             const double gap=cadenceMs?cadenceMs:slowMs;
-            const double width=slowMs-fastMs;
-            const double midStart=fastMs+width*2/9;
-            const double midEnd=slowMs-width*2/9;
+            const double transition=std::min(10.0,(slowMs-fastMs)/4.0);
+            const double midStart=fastMs+transition;
+            const double midEnd=slowMs-transition;
             const int fast=std::clamp(rapidStep,minimum,maximum);
             const int middle=std::clamp(1900,minimum,fast);
             const double boost=std::clamp((midStart-gap)/(midStart-fastMs),0.0,1.0);
