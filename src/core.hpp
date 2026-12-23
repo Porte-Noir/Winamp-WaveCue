@@ -4,8 +4,21 @@
 #include <string>
 #include <vector>
 #include <cwctype>
+#include <cwchar>
 
 namespace wavecue {
+
+// Display elapsed tenths only. All transport and marker values stay in ms.
+inline std::wstring display_time(int64_t ms, bool hours=false) {
+    if(ms<0) return hours?L"--:--:--.-":L"--:--.-";
+    const auto ticks=static_cast<unsigned long long>(ms)/100;
+    wchar_t buf[64]{};
+    if(hours)
+        std::swprintf(buf,64,L"~%02llu:%02llu:%02llu.%llu",ticks/36000,(ticks/600)%60,(ticks/10)%60,ticks%10);
+    else
+        std::swprintf(buf,64,L"%llu:%02llu.%llu",ticks/600,(ticks/10)%60,ticks%10);
+    return buf;
+}
 
 struct Cues {
     int64_t start_ms = -1;

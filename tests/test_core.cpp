@@ -8,6 +8,14 @@
 #include <iostream>
 int main() {
     using namespace wavecue;
+    CHECK(display_time(0)==L"0:00.0");
+    CHECK(display_time(99)==L"0:00.0");
+    CHECK(display_time(100)==L"0:00.1");
+    CHECK(display_time(59999)==L"0:59.9");
+    CHECK(display_time(60000)==L"1:00.0");
+    CHECK(display_time(251872)==L"4:11.8");
+    CHECK(display_time(3600123,true)==L"~01:00:00.1");
+    CHECK(display_time(-1,true)==L"--:--:--.-");
     CHECK(wheelRoute(true,false,true,true)==WheelRoute::Waveform);
     CHECK(wheelRoute(true,false,false,false)==WheelRoute::Waveform);
     CHECK(wheelRoute(false,true,true,true)==WheelRoute::Waveform);

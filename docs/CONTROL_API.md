@@ -78,8 +78,9 @@ A first batch with no timing estimate uses the minimum for each detent.
 MouseFastMs (25) and MouseSlowMs (65) define the endpoints.
 MouseMidStartMs (35) and MouseMidEndMs (55) define the medium range.
 MouseRapidStepMs
-(5950) is limited by MinStepMs and MaxStepMs. NAV shows the cursor time within
-the selected track. Fixed mode keeps the saved step.
+(5950) is limited by MinStepMs and MaxStepMs. One fixed green readout shows NAV for the current position or JUMP for a
+pending destination. Times display elapsed tenths. Cue placement and the API
+retain millisecond precision. Fixed mode keeps the saved step.
 
 ProtectWheelVolume defaults to 1. The Technical checkbox blocks standard
 mouse wheel messages to the main player while WaveCue is loaded. Other

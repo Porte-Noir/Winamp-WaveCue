@@ -284,12 +284,7 @@ std::wstring FileLabel(const std::wstring& path) {
 }
 
 std::wstring TimeLabel(int64_t ms) {
-    if (ms < 0) return L"--:--";
-    wchar_t buf[64]{};
-    uint64_t v = static_cast<uint64_t>(ms);
-    swprintf_s(buf, 64, L"%llu:%02llu.%03llu", v / 60000,
-               (v / 1000) % 60, v % 1000);
-    return buf;
+    return wavecue::display_time(ms);
 }
 
 void SetRmsDisplayGain(WaveData& wave);
@@ -451,7 +446,8 @@ constexpr int wheelLast=int(sizeof(wheelSteps)/sizeof(wheelSteps[0]))-1;
 int wheelIndex=4, wheelRemainder=0;
 int64_t wheelTarget=-1;
 DWORD lastWheelTick=0, pendingSeekDelay=0;
-constexpr UINT_PTR wheelTimer=13;
+constexpr UINT_PTR wheelTimer=13, previewDisplayTimer=15;
+bool previewDisplayActive=false;
 void ResetWheel() {
     if(g_hwnd && wheelTarget>=0) KillTimer(g_hwnd,wheelTimer);
     navigation={};
@@ -473,6 +469,8 @@ void StopPreview(bool restoreProbe=false) {
     const bool captured=probePreview.active() && g_hwnd && GetCapture()==g_hwnd;
     previewDeleteArmed=false;
     ResetWheel();
+    if(previewDisplayActive && g_hwnd) KillTimer(g_hwnd,previewDisplayTimer);
+    previewDisplayActive=false;
     previewPlayer.stop();
     if(g_mode==ModePreview) g_mode=ModeNone;
     probePreview.finish(navigation,GetTickCount(),restoreProbe);
@@ -541,6 +539,8 @@ void PollPreview(HWND hwnd) {
     const auto state=previewPlayer.status.load();
     if(state==audition::Result::Idle || (state==audition::Result::Finished && wheelTarget>=0)) return;
     if(state==audition::Result::Playing) {
+        if(!previewDisplayActive)
+            previewDisplayActive=SetTimer(hwnd,previewDisplayTimer,100,nullptr)!=0;
         InvalidateRect(hwnd,&g_plot,FALSE);
         RECT band{};
         GetClientRect(hwnd,&band);
@@ -798,11 +798,7 @@ int64_t ClockTrackDuration(const std::wstring& path, const FileStamp& stamp) {
 
 std::wstring PlaylistClockText() {
     if (g_playlistClock) return L"CALCULATING...";
-    if (g_playlistTotal < 0) return L"--:--:--";
-    const uint64_t sec = static_cast<uint64_t>(g_playlistTotal + 500) / 1000;
-    wchar_t buf[32]{};
-    swprintf_s(buf, 32, L"~%02llu:%02llu:%02llu", sec / 3600, (sec / 60) % 60, sec % 60);
-    return buf;
+    return wavecue::display_time(g_playlistTotal,true);
 }
 
 void FinishPlaylistClock(HWND hwnd) {
@@ -2196,7 +2192,7 @@ void DrawWave(HDC dc) {
     }
     if(g_plot.top!=g_playingPlot.top) return;
     RECT base{inner.left, g_plot.bottom + 10, inner.right, g_plot.bottom + 34};
-    Text(dc, L"0:00", base, MUTED, DT_SINGLELINE | DT_LEFT);
+    Text(dc, TimeLabel(0), base, MUTED, DT_SINGLELINE | DT_LEFT);
     Text(dc, TimeLabel(PlotDuration()), base, MUTED, DT_SINGLELINE | DT_RIGHT);
 }
 
@@ -2314,7 +2310,7 @@ void Paint(HWND hwnd) {
             RectFill(dc,label,RGB(22,23,29));
             Text(dc,value,label,MUTED,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
         };
-        stamp(L"0:00",false);
+        stamp(TimeLabel(0),false);
         stamp(TimeLabel(PlotDuration()),true);
     }
     RECT status{30,h-44,footerStatusRight,h-6};
@@ -2329,16 +2325,15 @@ void Paint(HWND hwnd) {
         : g_mode==ModeLoopOut ? L"Cliquez pour placer LOOP OUT."
         : L"";
     constexpr UINT timeFlags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
-    if(showNav) {
-        RECT nav=status;
-        if(showJump) { nav.top=h-48; nav.bottom=h-22; }
-        Text(dc,L"NAV  "+TimeLabel(cursor.cue),nav,LCD,timeFlags,g_bigFont);
-    }
-    if(showJump) {
-        RECT jump=status;
-        if(showNav) { jump.top=h-22; jump.bottom=h-2; }
-        Text(dc,L"JUMP  "+TimeLabel(cursor.pending),jump,MUTED,timeFlags);
-    } else if(!showNav) {
+    if(showJump || showNav) {
+        // Reserve the same space for either label and anchor the fractional digit.
+        RECT label=status, value=status;
+        label.right=label.left+55;
+        value.left=label.right+3;
+        value.right=std::min(value.right,value.left+94);
+        Text(dc,showJump?L"JUMP":L"NAV",label,LCD,timeFlags,g_bigFont);
+        Text(dc,TimeLabel(showJump?cursor.pending:cursor.cue),value,LCD,timeFlags|DT_RIGHT,g_bigFont);
+    } else {
         Text(dc,hint.empty()?g_status:hint,status,MUTED,DT_WORDBREAK|DT_END_ELLIPSIS|DT_EDITCONTROL);
     }
     BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
@@ -3571,6 +3566,10 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         return 0;
     }
     case WM_TIMER:
+        if(wparam==previewDisplayTimer) {
+            if(previewDisplayActive) PollPreview(hwnd);
+            return 0;
+        }
         if(wparam==loopTimer) {
             KillTimer(hwnd,loopTimer);
             PollWinamp();
@@ -3602,7 +3601,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             SelectPlaylistItem();
             PollWinamp();
             UpdateCueGateStatus();
-            PollPreview(hwnd);
+            if(!previewDisplayActive) PollPreview(hwnd);
             if(navigation.position>=0 && !CursorVisible()) {
                 navigation={};
                 InvalidateRect(hwnd,nullptr,FALSE);
