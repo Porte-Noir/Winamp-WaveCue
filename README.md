@@ -1,10 +1,16 @@
 # WaveCue — modern DJ tools and waveform plugin for classic Winamp
 
+[![Download RC2](https://img.shields.io/badge/Download-RC2-24834b?style=for-the-badge)](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc2/WaveCue-v1.0.0-rc2-win32.zip)
+[![Download Beta](https://img.shields.io/badge/Download-Beta-e6aa26?style=for-the-badge)](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/wavecue-beta/WaveCue-v1.0.0-beta-win32.zip)
+
+**Classic Winamp 5.x · Windows · 32-bit plugin**
+[RC2 release notes and source](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc2) · [Beta source and checksums](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/wavecue-beta)
+
 **Modernize classic Winamp with waveform displays, cue points, BPM and key analysis, DJ set planning, and a searchable music catalogue — without replacing your music player.**
 
 WaveCue is a free, open-source **General Purpose plugin for classic 32-bit Winamp 5.x** on Windows. For listeners looking for a Winamp modernization, enhancement or DJ extension, it adds two waveform views, persistent In/Out cues, BPM and musical-key detection, an integrated **Set Planner**, and a **Wave Catalogue**.
 
-**v1.0.0-rc2 is the second public prerelease**, including Wave Catalogue and the latest validated Set Planner and playback improvements. WaveCue is an independent community extension, not affiliated with Winamp.
+RC2 is the recommended release candidate. Beta tracks the latest successful beta build. WaveCue is an independent community extension, not affiliated with Winamp.
 
 ## Screenshots
 
@@ -22,7 +28,7 @@ WaveCue is a free, open-source **General Purpose plugin for classic 32-bit Winam
 
 ## Download and install
 
-1. Download **WaveCue-v1.0.0-rc2-win32.zip** under [GitHub Releases](../../releases). Choose this ZIP, not the automatically generated source ZIP.
+1. Choose **Download RC2** or **Download Beta** above. Both ZIPs include the plugin.
 2. Close Winamp completely.
 3. Extract **gen_wavecue.dll** to the Winamp Plugins folder (commonly C:\Program Files (x86)\Winamp\Plugins\), replacing an older WaveCue DLL if necessary.
 4. Restart Winamp. Find the plugin under **Options > Preferences > Plug-ins > General Purpose**.

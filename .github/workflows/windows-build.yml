@@ -7,13 +7,16 @@ permissions:
   contents: write
 jobs:
   build:
+    concurrency:
+      group: wavecue-build-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: windows-2022
     env:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
     steps:
       - uses: actions/checkout@v4
       - name: Restore compiled vcpkg libraries
-        if: github.ref != 'refs/heads/release/v1.0.0-rc2'
+        if: github.ref != 'refs/heads/release/v1.0.0-rc2' && github.ref != 'refs/heads/beta'
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}\vcpkg-cache
@@ -21,8 +24,8 @@ jobs:
       - name: Prepare vcpkg cache
         shell: pwsh
         run: New-Item -ItemType Directory -Force -Path "$env:VCPKG_DEFAULT_BINARY_CACHE" | Out-Null
-      - name: Require corresponding source for RC2 packaging
-        if: github.ref == 'refs/heads/release/v1.0.0-rc2'
+      - name: Require corresponding source for public packages
+        if: github.ref == 'refs/heads/release/v1.0.0-rc2' || github.ref == 'refs/heads/beta'
         shell: pwsh
         run: |
           # Build the static dependencies from source instead of restoring binaries.
@@ -156,3 +159,32 @@ jobs:
           }
           gh release create $tag $assets --repo $env:GITHUB_REPOSITORY --prerelease --target $env:GITHUB_SHA --title 'WaveCue + Set Planner v1.0.0-rc2' --notes-file docs/RELEASE_NOTES_RC2.md
           if ($LASTEXITCODE -ne 0) { throw 'Failed to create RC2 prerelease' }
+
+      - name: Package beta with matching source and license notices
+        if: github.ref == 'refs/heads/beta'
+        shell: pwsh
+        run: ./scripts/package_release.ps1 -Version v1.0.0-beta -BuildCommit $env:GITHUB_SHA
+
+      - name: Publish the current beta only
+        if: github.ref == 'refs/heads/beta' && github.repository == 'Porte-Noir/Winamp-WaveCue'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          head=$(gh api "$repo/git/ref/heads/beta" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "Skipping superseded build"
+            exit 0
+          fi
+          tag=wavecue-beta
+          assets=(dist/WaveCue-v1.0.0-beta-win32.zip dist/WaveCue-v1.0.0-beta-source.zip dist/SHA256SUMS.txt)
+          notes="Rolling beta for classic 32-bit Winamp. Download the win32 ZIP to install. Matching source and checksums are attached. Build: $GITHUB_SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh api -X PATCH "$repo/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=false
+            gh release upload "$tag" "${assets[@]}" --clobber
+            gh release edit "$tag" --prerelease --notes "$notes"
+          else
+            gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --prerelease --title 'WaveCue Beta' --notes "$notes"
+          fi

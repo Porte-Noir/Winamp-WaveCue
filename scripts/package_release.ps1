@@ -2,7 +2,7 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$BuildCommit,
   [Parameter(Mandatory = $true)]
-  [ValidatePattern('^v\d+\.\d+\.\d+-rc\d+$')]
+  [ValidatePattern('^v\d+\.\d+\.\d+-(rc\d+|beta)$')]
   [string]$Version
 )
 $ErrorActionPreference = 'Stop'
@@ -31,7 +31,7 @@ New-Item -ItemType Directory -Force -Path $dist,$binaryRoot,$sourceRoot | Out-Nu
 Copy-Item 'build/Release/gen_wavecue.dll' $binaryRoot
 Copy-Item 'build/Release/BUILD-INFO.txt' $binaryRoot
 Copy-Item 'build/Release/SHA256SUMS.txt' (Join-Path $binaryRoot 'DLL-SHA256SUMS.txt')
-Copy-Item 'docs/RELEASE_NOTES_RC2.md' $binaryRoot
+if ($Version -eq 'v1.0.0-rc2') { Copy-Item 'docs/RELEASE_NOTES_RC2.md' $binaryRoot }
 Copy-Item 'INSTALL.md' $binaryRoot
 Copy-Item 'THIRD_PARTY_NOTICES.md' $binaryRoot
 Copy-Item 'LICENSE' (Join-Path $binaryRoot 'LICENSE.txt')
