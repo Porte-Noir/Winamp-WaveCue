@@ -2314,8 +2314,7 @@ void Paint(HWND hwnd) {
         stamp(TimeLabel(PlotDuration()),true);
     }
     RECT status{30,h-44,footerStatusRight,h-6};
-    std::wstring hint = probePreview.active() ? L"Relachez la molette pour revenir au curseur vert."
-        : DeletingMarker() ? L"DELETE : cliquez sur un repere. Cliquez de nouveau sur DELETE pour annuler."
+    std::wstring hint = DeletingMarker() ? L"DELETE : cliquez sur un repere. Cliquez de nouveau sur DELETE pour annuler."
         : g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
         : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
         : g_mode == ModeSwitch ? L"SWITCH : cliquez sur SELECTED TRACK pour lancer ce morceau a cet instant."
@@ -2325,14 +2324,16 @@ void Paint(HWND hwnd) {
         : g_mode==ModeLoopOut ? L"Cliquez pour placer LOOP OUT."
         : L"";
     constexpr UINT timeFlags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
-    if(showJump || showNav) {
+    // Keep NAV at the green anchor until the first headphone timestamp arrives.
+    const auto navMs=showNav ? cursor.cue : probePreview.anchor;
+    if(showJump || navMs>=0) {
         // Reserve the same space for either label and anchor the fractional digit.
         RECT label=status, value=status;
         label.right=label.left+55;
         value.left=label.right+3;
         value.right=std::min(value.right,value.left+94);
         Text(dc,showJump?L"JUMP":L"NAV",label,LCD,timeFlags,g_bigFont);
-        Text(dc,TimeLabel(showJump?cursor.pending:cursor.cue),value,LCD,timeFlags|DT_RIGHT,g_bigFont);
+        Text(dc,TimeLabel(showJump?cursor.pending:navMs),value,LCD,timeFlags|DT_RIGHT,g_bigFont);
     } else {
         Text(dc,hint.empty()?g_status:hint,status,MUTED,DT_WORDBREAK|DT_END_ELLIPSIS|DT_EDITCONTROL);
     }
