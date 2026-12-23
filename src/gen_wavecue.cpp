@@ -3180,7 +3180,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     switch (message) {
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
-        if (id == ID_PROPERTIES_CLOSE) { DestroyWindow(hwnd); return 0; }
+        if (id == ID_PROPERTIES_CLOSE) { SendMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
         if(id==ID_TECH_PAGE) {ShowPropertiesPage(6);return 0;}
         if((id==ID_TIMING_APPLY || id==ID_TIMING_RESET) && HIWORD(wparam)==BN_CLICKED) {
             wavecue::WheelTiming next;
@@ -3371,6 +3371,8 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_DESTROY:
         g_propertyPageControls.clear();
         g_batchProgressLabel = nullptr;
+        g_indexProgressLabel = nullptr;
+        g_analysisMetricsLabel = nullptr;
         g_earlyInDiagnosticLabel = nullptr;
         if (g_propertiesHwnd == hwnd) g_propertiesHwnd = nullptr;
         return 0;
@@ -3399,9 +3401,14 @@ void ShowPropertiesWindow() {
     RECT owner{};
     if (g_hwnd) GetWindowRect(g_hwnd, &owner);
     if (!g_propertiesBrush) g_propertiesBrush = CreateSolidBrush(RGB(47, 47, 64));
+    // Keep a common footer below the tallest page (418 px).
+    constexpr DWORD style=WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    RECT bounds{0,0,680,480};
+    if(!AdjustWindowRectEx(&bounds,style,FALSE,WS_EX_TOOLWINDOW)) return;
     HWND dialog = CreateWindowExW(WS_EX_TOOLWINDOW, className,
-        L"WaveCue Preferences", WS_POPUP | WS_CAPTION | WS_SYSMENU,
-        owner.left + 90, owner.top + 90, 690, 475, g_hwnd, nullptr,
+        L"WaveCue Preferences", style,
+        owner.left + 90, owner.top + 90, bounds.right-bounds.left, bounds.bottom-bounds.top,
+        g_hwnd, nullptr,
         g_plugin.hDllInstance, nullptr);
     if (!dialog) return;
     g_propertiesHwnd = dialog;
@@ -3424,6 +3431,16 @@ void ShowPropertiesWindow() {
         if (button && g_font)
             SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
     }
+    // Like the tabs, this button survives page changes.
+    RECT client{};
+    GetClientRect(dialog,&client);
+    HWND closeButton=CreateWindowExW(0,L"BUTTON",L"Close",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        client.right-128,client.bottom-54,100,29,dialog,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_PROPERTIES_CLOSE)),
+        g_plugin.hDllInstance,nullptr);
+    if(closeButton && g_font)
+        SendMessageW(closeButton,WM_SETFONT,reinterpret_cast<WPARAM>(g_font),TRUE);
     ShowPropertiesPage(g_propertiesPage);
     ShowWindow(dialog, SW_SHOW);
     UpdateWindow(dialog);
@@ -3604,7 +3621,8 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         if(probePreview.active()) return 0;
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         if (pt.x >= 22 && pt.x < 142 && pt.y >= 5 && pt.y < 39) {
-            ShowPropertiesWindow();
+            if(IsWindow(g_propertiesHwnd)) SendMessageW(g_propertiesHwnd,WM_CLOSE,0,0);
+            else ShowPropertiesWindow();
             return 0;
         }
         SetFocus(hwnd);
