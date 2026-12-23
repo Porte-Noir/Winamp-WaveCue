@@ -16,13 +16,13 @@ int main() {
     CHECK(display_time(251872)==L"4:11.8");
     CHECK(display_time(3600123,true)==L"~01:00:00.1");
     CHECK(display_time(-1,true)==L"--:--:--.-");
-    CHECK(navigationForeground(true,false,false,false));
-    CHECK(navigationForeground(false,true,false,false));
-    CHECK(navigationForeground(false,false,true,false));
-    CHECK(!navigationForeground(false,false,false,false));
-    CHECK(!navigationForeground(true,false,false,true));
-    CHECK(!navigationForeground(false,true,false,true));
-    CHECK(!navigationForeground(false,false,true,true));
+    // A Winamp skin may own a different top-level window in the same process.
+    CHECK(navigationForeground(42,42,false,false));
+    CHECK(!navigationForeground(0,42,false,false));
+    CHECK(!navigationForeground(17,42,false,false)); // Explorer
+    CHECK(!navigationForeground(42,42,true,false));  // Planner, Catalogue, dialogs
+    CHECK(!navigationForeground(42,42,false,true));  // menu or move/resize
+    CHECK(!navigationForeground(42,42,true,true));
     const auto silent=cursorState(false,1200,2300,3400,-1);
     CHECK(silent.cue==1200 && silent.pending==-1);
     CHECK(cursorState(false,-1,-1,-1,-1).cue==-1);

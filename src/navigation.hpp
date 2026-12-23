@@ -4,8 +4,9 @@
 #include <cstdint>
 
 namespace wavecue {
-inline bool navigationForeground(bool player, bool playlist, bool wavecue, bool menu) {
-    return !menu && (player || playlist || wavecue);
+inline bool navigationForeground(uint32_t foregroundProcess, uint32_t winampProcess,
+                                 bool toolOrDialog, bool menuOrMove) {
+    return foregroundProcess!=0 && foregroundProcess==winampProcess && !toolOrDialog && !menuOrMove;
 }
 
 struct CursorState {

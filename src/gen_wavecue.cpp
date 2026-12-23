@@ -1689,16 +1689,21 @@ void PollWinamp() {
     if (!active) g_skipSent = false;
 }
 
-// Only the three main windows own navigation. Dialogs and scrolling tools
-// keep their input, even when owned by Winamp or WaveCue.
+// Skins can put the player and playlist in separate top-level hosts.
+bool IsNavigationTool(HWND window);
+
 bool NavigationForeground() {
     const HWND fg=GetForegroundWindow();
     if(!g_hwnd || !fg || !IsWindowVisible(g_hwnd) || IsIconic(fg)) return false;
+    DWORD pid=0;
+    const DWORD thread=GetWindowThreadProcessId(fg,&pid);
+    const DWORD winampPid=GetCurrentProcessId();
+    if(!thread || pid!=winampPid) return false;
     GUITHREADINFO info{};
     info.cbSize=sizeof(info);
-    const bool menu=GetGUIThreadInfo(GetCurrentThreadId(),&info) &&
+    const bool menu=GetGUIThreadInfo(thread,&info) &&
         (info.flags & (GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE|GUI_INMOVESIZE));
-    return wavecue::navigationForeground(fg==g_winamp,InPlaylist(fg),fg==g_hwnd,menu);
+    return wavecue::navigationForeground(pid,winampPid,IsNavigationTool(fg),menu);
 }
 
 bool CanProbe() {
@@ -1776,6 +1781,8 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
 // for our 170 ms display timer. Keep timer polling as a fallback.
 LRESULT CALLBACK WinampEventProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
                                   UINT_PTR subclassId, DWORD_PTR refData) {
+    if(message==WM_ACTIVATE && g_hwnd)
+        PostMessageW(g_hwnd,WM_WAVE_INPUT_UPDATE,0,0);
     if(message==WM_WA_IPC && lp==IPC_JUMPTOTIME && !loopSeeking) {
         loopRun.previous=-1;
         loopRun.seekDeadline=0;
@@ -2808,6 +2815,16 @@ void SaveAnalysisPreferences() {
 #include "set_planner.inc"
 #include "wave_library.inc"
 
+bool IsNavigationTool(HWND window) {
+    // Check owners too, so popups of an excluded tool keep normal scrolling.
+    for(HWND w=window; w; w=GetWindow(w,GW_OWNER)) {
+        if(w==spWindow || w==wlWindow || w==g_propertiesHwnd) return true;
+        if(w==g_hwnd || w==g_winamp || w==playlistWindow) break;
+        if(GetClassLongPtrW(w,GCW_ATOM)==32770) return true; // standard dialog
+    }
+    return false;
+}
+
 HWND ToolWindow(int id) {
     return id==ID_PREF_PLANNER_OPEN ? spWindow : wlWindow;
 }
@@ -3545,9 +3562,10 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         Layout(LOWORD(lparam), HIWORD(lparam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_ACTIVATE:
     case WM_ACTIVATEAPP:
-        if(!wparam) UpdateMouseRouting(false);
-        else PostMessageW(hwnd,WM_WAVE_INPUT_UPDATE,0,0);
+        if(message==WM_ACTIVATEAPP && !wparam) UpdateMouseRouting(false);
+        PostMessageW(hwnd,WM_WAVE_INPUT_UPDATE,0,0);
         break;
     case WM_WAVE_INPUT_UPDATE:
         UpdateMouseRouting(NavigationForeground());

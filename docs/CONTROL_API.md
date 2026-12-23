@@ -1,14 +1,15 @@
 # Experimental WaveCue control v1
 
 Native navigation works with the API off.
-When Winamp, Playlist Editor or WaveCue is in front and WaveCue is visible,
+When Winamp (including its skin windows) or WaveCue is in front and WaveCue is visible,
 the wheel navigates Selected Track regardless of pointer location, including
-over another window. Preferences, Set Planner, Wave Catalogue and menus keep
-their own scrolling when active. Switching applications ends a middle-button
+over another window. The foreground process determines routing, regardless
+of pointer coordinates. Preferences, Set Planner, Wave Catalogue, their
+popups, standard dialogs and menus keep their own scrolling when active. Switching applications ends a middle-button
 audition. Continuous preview still uses its usual stop controls.
 
 A temporary WH_MOUSE_LL hook routes wheel and middle-button input while
-these windows are active. It posts commands with the original wheel timestamps.
+a navigation window is active. It posts commands with the original wheel timestamps.
 If unavailable, messages delivered directly to Winamp still use the local route.
 The first silent step starts at zero. Green is the silent cue cursor.
 During headphone preview orange tracks playback and remains the cue source
