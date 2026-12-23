@@ -2,7 +2,7 @@
 
 ## Install or update
 
-1. Obtain **WaveCue-v1.0.0-rc1-win32.zip** from the release's Assets.
+1. Download the RC2 or Beta **win32.zip** from [WaveCue releases](https://github.com/Porte-Noir/Winamp-WaveCue/releases).
 2. Exit Winamp completely.
 3. Extract **gen_wavecue.dll** from the archive into your Winamp **Plugins** folder (commonly C:\Program Files (x86)\Winamp\Plugins\). Replace the previous WaveCue DLL if updating.
 4. Restart classic **32-bit Winamp 5.x**.
