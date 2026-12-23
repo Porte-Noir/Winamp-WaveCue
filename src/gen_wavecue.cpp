@@ -445,10 +445,12 @@ constexpr int wheelSteps[]={250,500,1000,1500,2000,2500,3000,3500,4000,4500,5000
 constexpr int wheelLast=int(sizeof(wheelSteps)/sizeof(wheelSteps[0]))-1;
 int wheelIndex=4, wheelRemainder=0;
 int64_t wheelTarget=-1;
+bool previewFromNav=false;
 DWORD lastWheelTick=0, pendingSeekDelay=0;
 constexpr UINT_PTR wheelTimer=13, previewDisplayTimer=15;
 bool previewDisplayActive=false;
 void ResetWheel() {
+    previewFromNav=false;
     if(g_hwnd && wheelTarget>=0) KillTimer(g_hwnd,wheelTimer);
     navigation={};
     wheelTarget=-1;
@@ -2284,9 +2286,12 @@ void Paint(HWND hwnd) {
     DrawWave(dc);
     const auto cursor=CurrentCursor();
     const bool showNav=g_wave && cursor.cue>=0;
-    const bool showJump=g_wave && cursor.pending>=0 && !probePreview.active();
-    if(g_wave && probePreview.active()) {
-        const int x=XAt(probePreview.anchor);
+    // Starting at NAV is not a seek. Keep this display fallback out of cue placement.
+    const bool openingNav=previewFromNav && wheelTarget<0 && cursor.cue<0 && cursor.pending>=0;
+    const auto anchorMs=openingNav ? cursor.pending : probePreview.anchor;
+    const bool showJump=g_wave && cursor.pending>=0 && anchorMs<0;
+    if(g_wave && anchorMs>=0) {
+        const int x=XAt(anchorMs);
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(76,255,126),3);
     }
     if(showJump) {
@@ -2325,7 +2330,7 @@ void Paint(HWND hwnd) {
         : L"";
     constexpr UINT timeFlags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
     // Keep NAV at the green anchor until the first headphone timestamp arrives.
-    const auto navMs=showNav ? cursor.cue : probePreview.anchor;
+    const auto navMs=showNav ? cursor.cue : anchorMs;
     if(showJump || navMs>=0) {
         // Reserve the same space for either label and anchor the fractional digit.
         RECT label=status, value=status;
@@ -2475,6 +2480,7 @@ void ActivateButton(int id) {
             ClearMarker();
             g_mode=ModePreview;
             if(CursorVisible()) {
+                previewFromNav=true;
                 previewPlayer.start(g_selectedPath,previewEndpoint,navigation.position);
                 g_status=L"PREVIEW";
             } else g_status=L"PREVIEW : cliquez dans la waveform du titre selectionne.";
@@ -3583,6 +3589,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             const auto target=wheelTarget;
             KillTimer(hwnd,wheelTimer);
             wheelTarget=-1;
+            previewFromNav=false;
             if(g_mode==ModePreview && g_wave && !g_selectedPath.empty()) {
                 previewPlayer.start(g_selectedPath,previewEndpoint,target);
                 g_status=L"PREVIEW";
