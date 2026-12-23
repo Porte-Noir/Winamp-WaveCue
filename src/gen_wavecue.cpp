@@ -2284,21 +2284,20 @@ void Paint(HWND hwnd) {
     DrawDelaySlider(dc);
     DrawWave(dc);
     const auto cursor=CurrentCursor();
-    std::wstring times;
+    const bool showNav=g_wave && cursor.cue>=0;
+    const bool showJump=g_wave && cursor.pending>=0 && !probePreview.active();
     if(g_wave && probePreview.active()) {
         const int x=XAt(probePreview.anchor);
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(76,255,126),3);
     }
-    if(g_wave && cursor.pending>=0 && !probePreview.active()) {
+    if(showJump) {
         const int x=XAt(cursor.pending);
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(32,118,255),3);
-        times=L"JUMP  "+TimeLabel(cursor.pending);
     }
-    if(g_wave && cursor.cue>=0) {
+    if(showNav) {
         const int x=XAt(cursor.cue);
         const bool listen=g_mode==ModePreview;
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,listen?PREVIEW_ORANGE:RGB(76,255,126),listen?2:3);
-        times=L"NAV  "+TimeLabel(cursor.cue)+(times.empty()?L"":L"\n"+times);
     }
     // Draw selected-track times over the waveform, including the moving cursor.
     if(g_wave && !g_wave->rms.empty()) {
@@ -2326,11 +2325,19 @@ void Paint(HWND hwnd) {
         : g_mode==ModeLoopIn ? L"Cliquez pour placer LOOP IN."
         : g_mode==ModeLoopOut ? L"Cliquez pour placer LOOP OUT."
         : L"";
-    if(!times.empty()) {
-        const UINT format=cursor.pending>=0 && cursor.cue>=0 ? DT_LEFT : DT_SINGLELINE|DT_VCENTER;
-        Text(dc,times,status,MUTED,format|DT_END_ELLIPSIS);
+    constexpr UINT timeFlags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
+    if(showNav) {
+        RECT nav=status;
+        if(showJump) { nav.top=h-48; nav.bottom=h-22; }
+        Text(dc,L"NAV  "+TimeLabel(cursor.cue),nav,LCD,timeFlags,g_bigFont);
     }
-    else Text(dc,hint.empty()?g_status:hint,status,MUTED,DT_WORDBREAK|DT_END_ELLIPSIS|DT_EDITCONTROL);
+    if(showJump) {
+        RECT jump=status;
+        if(showNav) { jump.top=h-22; jump.bottom=h-2; }
+        Text(dc,L"JUMP  "+TimeLabel(cursor.pending),jump,MUTED,timeFlags);
+    } else if(!showNav) {
+        Text(dc,hint.empty()?g_status:hint,status,MUTED,DT_WORDBREAK|DT_END_ELLIPSIS|DT_EDITCONTROL);
+    }
     BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
     SelectObject(dc, previousBmp);
     DeleteObject(bitmap);
