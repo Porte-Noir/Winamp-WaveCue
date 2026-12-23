@@ -1852,7 +1852,7 @@ void Layout(int width, int height) {
                 footerStatusRight=x-49;
             }
             g_buttons.push_back({id,{x,height-39,x+bw,height-11},label,
-                loopModule && (id==BUTTON_HOLD || (!g_selectedPath.empty() && !!g_wave))});
+                id==BUTTON_HOLD ? loopModule : (!g_selectedPath.empty() && !!g_wave)});
         }
         x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
     }
@@ -2174,10 +2174,8 @@ void DrawWave(HDC dc) {
         Text(dc, harmonic::Camelot(g_wave->harmonicKey), keyRect, RGB(239, 216, 105),
              DT_CENTER | DT_VCENTER | DT_SINGLELINE, g_bigFont);
     }
-    if(loopModule) {
-        DrawMarker(dc,g_cues.loop_in,RGB(195,128,255),L"LOOP IN");
-        DrawMarker(dc,g_cues.loop_out,RGB(195,128,255),L"LOOP OUT");
-    }
+    DrawMarker(dc,g_cues.loop_in,RGB(195,128,255),L"LOOP IN");
+    DrawMarker(dc,g_cues.loop_out,RGB(195,128,255),L"LOOP OUT");
     if (g_cues.start_ms >= 0)
         DrawMarker(dc, g_cues.start_ms, START, L"IN");
     if (g_cues.end_ms >= 0)
@@ -2355,10 +2353,8 @@ bool MarkAtX(int x) {
             g_markerIndex = index;
         }
     };
-    if(loopModule) {
-        inspect(g_cues.loop_in, MarkerLoopIn, -1);
-        inspect(g_cues.loop_out, MarkerLoopOut, -1);
-    }
+    inspect(g_cues.loop_in, MarkerLoopIn, -1);
+    inspect(g_cues.loop_out, MarkerLoopOut, -1);
     inspect(g_cues.start_ms, MarkerStart, -1);
     inspect(g_cues.end_ms, MarkerEnd, -1);
     for (size_t i = 0; i < g_cues.marks.size(); ++i)
@@ -2412,13 +2408,11 @@ void ActivateButton(int id) {
         loopModule=!loopModule;
         loopRun={};
         KillTimer(g_hwnd,loopTimer);
-        if(g_mode==ModeLoopIn || g_mode==ModeLoopOut) g_mode=ModeNone;
-        if(g_marker==MarkerLoopIn || g_marker==MarkerLoopOut) ClearMarker();
         KillTimer(g_hwnd,TIMER_PLAYLIST_TOTAL);
         g_playlistClock.reset();
         g_playlistTotal=-1;
         g_playlistPartial=false;
-        g_status=loopModule?L"Module LOOP actif.":L"Module LOOP desactive.";
+        g_status=loopModule?L"Lecture des boucles active.":L"Boucles ignorees en lecture.";
         if(!WritePrivateProfileStringW(L"Navigation",L"LoopModule",loopModule?L"1":L"0",
             (g_dataDir+L"\\preview.ini").c_str()))
             g_status=L"LOOP : sauvegarde impossible.";
@@ -2427,7 +2421,6 @@ void ActivateButton(int id) {
         return;
     }
     if(id>=BUTTON_LOOP_IN && id<=BUTTON_AUTO_LOOP) {
-        if(!loopModule) return;
         if(id==BUTTON_HOLD && loopRun.hold) { ToggleLoopHold(); return; }
         const auto path=g_selectedPath;
         const auto ms=CurrentCursor().cue;
