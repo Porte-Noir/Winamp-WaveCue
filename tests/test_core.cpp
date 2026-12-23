@@ -238,6 +238,9 @@ int main() {
     song.end_ms=20000;
     CHECK(!run.observe(song,true,10000) && run.observe(song,true,20000));
     CHECK(playlist_timing(100000,song,true).played_ms==30000);
+    CHECK(playlist_timing(100000,song,true,false).played_ms==20000);
+    CHECK(song.has_loop() && song.auto_loop);
+    CHECK(playlist_timing(100000,song,true,true).played_ms==30000);
     song.auto_loop=false;
     run={};
     CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20000));

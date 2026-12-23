@@ -125,12 +125,12 @@ struct PlaylistTiming {
     int64_t played_ms = 0;   // duration up to an active, valid OUT (or EOF)
 };
 
-inline PlaylistTiming playlist_timing(int64_t duration, const Cues& cues, bool master_auto) {
+inline PlaylistTiming playlist_timing(int64_t duration, const Cues& cues, bool master_auto, bool loops=true) {
     if (duration <= 0) return {};
     const bool apply = master_auto && cues.auto_apply && valid_range(cues, duration);
     const int64_t start = apply && cues.start_ms >= 0 ? cues.start_ms : 0;
     const int64_t end = apply && cues.end_ms >= 0 ? cues.end_ms : duration;
-    const auto extra=master_auto && cues.auto_loop && cues.has_loop() &&
+    const auto extra=master_auto && loops && cues.auto_loop && cues.has_loop() &&
         start<cues.loop_out && cues.loop_out<=end ? cues.loop_out-cues.loop_in : 0;
     return {duration - start + extra, end - start + extra};
 }

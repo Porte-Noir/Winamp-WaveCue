@@ -146,7 +146,8 @@ Cues g_cues;
 Cues g_playbackCues;
 wavecue::LoopRun loopRun;
 constexpr UINT_PTR loopTimer=14;
-bool loopSeeking=false;
+bool loopSeeking=false, loopModule=false;
+int footerStatusRight=0;
 bool g_skipSent = false;
 bool g_masterAuto = true; // Global safety override, independent of track cues.
 bool g_earlyInEnabled = true; // Independent, persistent early decoder cue-in option.
@@ -260,7 +261,7 @@ constexpr int BUTTON_LOAD = 1, BUTTON_SEEK = 2, BUTTON_START = 3,
               BUTTON_END = 4, BUTTON_DELETE = 5, BUTTON_AUTO = 6,
               BUTTON_PLAYING_AUTO = 7, BUTTON_PLAYING_LOAD = 8, BUTTON_MASTER_AUTO = 9,
               BUTTON_STREAM_DELAY = 10, BUTTON_SWITCH = 11, BUTTON_PLAYLIST_TOTAL = 12, BUTTON_PREVIEW = 13,
-              BUTTON_LOOP_IN=14, BUTTON_LOOP_OUT=15, BUTTON_HOLD=16, BUTTON_AUTO_LOOP=17;
+              BUTTON_LOOP_IN=14, BUTTON_LOOP_OUT=15, BUTTON_HOLD=16, BUTTON_AUTO_LOOP=17, BUTTON_LOOP_MODULE=18;
 
 // All playlist-clock state is on the UI thread; no permanent scan or audio hook.
 struct PlaylistClockJob {
@@ -268,7 +269,7 @@ struct PlaylistClockJob {
     std::vector<wavecue::PlaylistTiming> timings;
     size_t next = 0;
     size_t known = 0, missing = 0, unknown = 0;
-    bool masterAuto = true, fadeKnown = false;
+    bool masterAuto = true, loops=false, fadeKnown = false;
     int64_t naturalFade = 0, stopFade = 0;
 };
 std::unique_ptr<PlaylistClockJob> g_playlistClock;
@@ -503,6 +504,7 @@ void LoadPreview() {
     auto setting=[&](const wchar_t* name,int fallback,int low,int high) {
         return std::clamp<int>(GetPrivateProfileIntW(L"Navigation",name,fallback,file.c_str()),low,high);
     };
+    loopModule=setting(L"LoopModule",0,0,1)!=0;
     accelerateWheel=setting(L"Acceleration",1,0,1)!=0;
     controlEnabled=setting(L"ControlAPI",0,0,1)!=0;
     cursorTimeout=setting(L"TimeoutMs",5000,1000,60000);
@@ -838,7 +840,7 @@ void TickPlaylistClock(HWND hwnd) {
         } else {
             const auto duration = ClockTrackDuration(path, stamp);
             if (duration > 0) {
-                job.timings.push_back(wavecue::playlist_timing(duration, LoadCues(path), job.masterAuto));
+                job.timings.push_back(wavecue::playlist_timing(duration, LoadCues(path), job.masterAuto, job.loops));
                 ++job.known;
             } else {
                 job.timings.push_back({});
@@ -856,6 +858,7 @@ void StartPlaylistClock(HWND hwnd) {
     KillTimer(hwnd, TIMER_PLAYLIST_TOTAL);
     auto job = std::make_unique<PlaylistClockJob>();
     job->masterAuto = g_masterAuto;
+    job->loops=loopModule;
     ReadClockFades(*job);
     const int count = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTLENGTH));
     if (count < 0) {
@@ -1657,7 +1660,7 @@ void PollWinamp() {
         g_recentPlayback.pop_front();
     UpdateDelayedPlayhead();
     if(positioning) { loopRun.previous=-1; return; }
-    if(state==1 && observedMs>=0 && !g_skipSent) {
+    if(loopModule && state==1 && observedMs>=0 && !g_skipSent) {
         if(loopRun.awaitingSeek(g_playbackCues,observedMs,stamp)) return;
         if(loopRun.observe(g_playbackCues,g_masterAuto,observedMs)) {
             loopSeeking=true;
@@ -1844,8 +1847,12 @@ void Layout(int width, int height) {
                 b.id==BUTTON_DELETE?BUTTON_HOLD:BUTTON_AUTO_LOOP;
             const auto label=id==BUTTON_LOOP_IN?L"LOOP IN":id==BUTTON_LOOP_OUT?L"LOOP OUT":
                 id==BUTTON_HOLD?L"HOLD":L"AUTO LOOP";
-            g_buttons.push_back({id,{x,height-76,x+bw,height-48},label,
-                id==BUTTON_HOLD || (!g_selectedPath.empty() && !!g_wave)});
+            if(id==BUTTON_LOOP_IN) {
+                g_buttons.push_back({BUTTON_LOOP_MODULE,{x-42,height-39,x-14,height-11},L"",true});
+                footerStatusRight=x-49;
+            }
+            g_buttons.push_back({id,{x,height-39,x+bw,height-11},label,
+                loopModule && (id==BUTTON_HOLD || (!g_selectedPath.empty() && !!g_wave))});
         }
         x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
     }
@@ -1869,9 +1876,14 @@ void Layout(int width, int height) {
         g_playlistClockLabel = {readoutLeft, 249, readoutRight, 278};
         g_playlistClockValue = {readoutLeft, 281, readoutRight, 309};
     }
-    g_buttons.push_back({ID_PREF_PLANNER_OPEN,{right-260,height-38,right-145,height-10},L"SET PLANNER",true});
-    g_buttons.push_back({ID_PREF_LIBRARY_OPEN,{right-138,height-38,right,height-10},L"WAVE CATALOGUE",true});
-    g_plot = {left, 322, right, std::max(365, height - 110)};
+    const bool shortTools=right-x<266;
+    const int toolsWidth=shortTools?153:260;
+    const int libraryWidth=shortTools?85:138;
+    g_buttons.push_back({ID_PREF_PLANNER_OPEN,{right-toolsWidth,height-39,right-libraryWidth-7,height-11},
+        shortTools?L"PLANNER":L"SET PLANNER",true});
+    g_buttons.push_back({ID_PREF_LIBRARY_OPEN,{right-libraryWidth,height-39,right,height-11},
+        shortTools?L"CATALOGUE":L"WAVE CATALOGUE",true});
+    g_plot = {left,322,right,std::max(365,height-50)};
 }
 
 bool ToolVisible(int id);
@@ -1886,6 +1898,7 @@ bool ButtonActive(const Button& b) {
         (b.id == BUTTON_END && g_mode == ModeEnd) ||
         (b.id == BUTTON_PREVIEW && g_mode == ModePreview) ||
         (b.id == BUTTON_DELETE && DeletingMarker()) ||
+        (b.id == BUTTON_LOOP_MODULE && loopModule) ||
         (b.id == BUTTON_LOOP_IN && g_mode==ModeLoopIn) ||
         (b.id == BUTTON_LOOP_OUT && g_mode==ModeLoopOut) ||
         (b.id == BUTTON_HOLD && loopRun.hold) ||
@@ -1897,7 +1910,7 @@ constexpr COLORREF PREVIEW_ORANGE = RGB(255,163,48);
 COLORREF ButtonColor(const Button& b) {
     if (!b.enabled) return RGB(29, 29, 40);
     if (b.id == BUTTON_PREVIEW && ButtonActive(b)) return PREVIEW_ORANGE;
-    if (b.id>=BUTTON_LOOP_IN && b.id<=BUTTON_AUTO_LOOP && ButtonActive(b)) return RGB(110,53,165);
+    if (b.id>=BUTTON_LOOP_IN && b.id<=BUTTON_LOOP_MODULE && ButtonActive(b)) return RGB(110,53,165);
     if (ButtonActive(b)) return RGB(53, 76, 53);
     return b.id == g_hover ? RGB(75, 70, 90) : RGB(53, 51, 68);
 }
@@ -1946,7 +1959,20 @@ void DrawButtons(HDC dc) {
         Line(dc, b.bounds.right - 1, b.bounds.bottom - 1, b.bounds.left, b.bounds.bottom - 1, dark);
         RECT label = b.bounds;
         if (pressed) OffsetRect(&label, 1, 1);
-        if (b.id == BUTTON_PLAYLIST_TOTAL) {
+        if(b.id==BUTTON_LOOP_MODULE) {
+            const LONG x=(label.left+label.right)/2, y=(label.top+label.bottom)/2;
+            HPEN pen=CreatePen(PS_SOLID,1,pressed?RGB(255,235,255):TEXT);
+            HGDIOBJ old=SelectObject(dc,pen);
+            for(LONG d : {-1L,1L}) {
+                const POINT arc[]={{x-8*d,y+d},{x-7*d,y-3*d},{x-4*d,y-6*d},
+                    {x-d,y-7*d},{x+2*d,y-7*d},{x+5*d,y-5*d},{x+8*d,y-d}};
+                const POINT head[]={{x+4*d,y-2*d},{x+8*d,y-d},{x+9*d,y-5*d}};
+                Polyline(dc,arc,7);
+                Polyline(dc,head,3);
+            }
+            SelectObject(dc,old);
+            DeleteObject(pen);
+        } else if (b.id == BUTTON_PLAYLIST_TOTAL) {
             // GDI stopwatch icon: no external asset, font or new dependency.
             const int cx = (label.left + label.right) / 2;
             const int cy = (label.top + label.bottom) / 2 + 1;
@@ -2148,8 +2174,10 @@ void DrawWave(HDC dc) {
         Text(dc, harmonic::Camelot(g_wave->harmonicKey), keyRect, RGB(239, 216, 105),
              DT_CENTER | DT_VCENTER | DT_SINGLELINE, g_bigFont);
     }
-    DrawMarker(dc,g_cues.loop_in,RGB(195,128,255),L"LOOP IN");
-    DrawMarker(dc,g_cues.loop_out,RGB(195,128,255),L"LOOP OUT");
+    if(loopModule) {
+        DrawMarker(dc,g_cues.loop_in,RGB(195,128,255),L"LOOP IN");
+        DrawMarker(dc,g_cues.loop_out,RGB(195,128,255),L"LOOP OUT");
+    }
     if (g_cues.start_ms >= 0)
         DrawMarker(dc, g_cues.start_ms, START, L"IN");
     if (g_cues.end_ms >= 0)
@@ -2165,6 +2193,7 @@ void DrawWave(HDC dc) {
         int x = XAt(g_playheadMs);
         Line(dc, x, g_plot.top + 1, x, g_plot.bottom - 1, RGB(246, 246, 248), 2);
     }
+    if(g_plot.top!=g_playingPlot.top) return;
     RECT base{inner.left, g_plot.bottom + 10, inner.right, g_plot.bottom + 34};
     Text(dc, L"0:00", base, MUTED, DT_SINGLELINE | DT_LEFT);
     Text(dc, TimeLabel(PlotDuration()), base, MUTED, DT_SINGLELINE | DT_RIGHT);
@@ -2265,15 +2294,30 @@ void Paint(HWND hwnd) {
     if(g_wave && cursor.pending>=0 && !probePreview.active()) {
         const int x=XAt(cursor.pending);
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(32,118,255),3);
-        times=L"JUMP > "+TimeLabel(cursor.pending)+L"   ";
+        times=L"JUMP  "+TimeLabel(cursor.pending);
     }
     if(g_wave && cursor.cue>=0) {
         const int x=XAt(cursor.cue);
         const bool listen=g_mode==ModePreview;
         Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,listen?PREVIEW_ORANGE:RGB(76,255,126),listen?2:3);
-        times=L"NAV > "+TimeLabel(cursor.cue)+L"   "+times;
+        times=L"NAV  "+TimeLabel(cursor.cue)+(times.empty()?L"":L"\n"+times);
     }
-    RECT status{22, h - 39, w - 296, h - 9};
+    // Draw selected-track times over the waveform, including the moving cursor.
+    if(g_wave && !g_wave->rms.empty()) {
+        auto stamp=[&](const std::wstring& value,bool right) {
+            SIZE size{};
+            HGDIOBJ old=SelectObject(dc,g_font);
+            GetTextExtentPoint32W(dc,value.c_str(),static_cast<int>(value.size()),&size);
+            SelectObject(dc,old);
+            const LONG x=right?g_plot.right-10-size.cx-6:g_plot.left+10;
+            RECT label{x,g_plot.bottom-size.cy-10,x+size.cx+6,g_plot.bottom-8};
+            RectFill(dc,label,RGB(22,23,29));
+            Text(dc,value,label,MUTED,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
+        };
+        stamp(L"0:00",false);
+        stamp(TimeLabel(PlotDuration()),true);
+    }
+    RECT status{30,h-44,footerStatusRight,h-6};
     std::wstring hint = probePreview.active() ? L"Relachez la molette pour revenir au curseur vert."
         : DeletingMarker() ? L"DELETE : cliquez sur un repere. Cliquez de nouveau sur DELETE pour annuler."
         : g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
@@ -2284,7 +2328,11 @@ void Paint(HWND hwnd) {
         : g_mode==ModeLoopIn ? L"Cliquez pour placer LOOP IN."
         : g_mode==ModeLoopOut ? L"Cliquez pour placer LOOP OUT."
         : L"";
-    Text(dc,times+(hint.empty()?g_status:hint),status,MUTED,DT_SINGLELINE|DT_END_ELLIPSIS|DT_VCENTER);
+    if(!times.empty()) {
+        const UINT format=cursor.pending>=0 && cursor.cue>=0 ? DT_LEFT : DT_SINGLELINE|DT_VCENTER;
+        Text(dc,times,status,MUTED,format|DT_END_ELLIPSIS);
+    }
+    else Text(dc,hint.empty()?g_status:hint,status,MUTED,DT_WORDBREAK|DT_END_ELLIPSIS|DT_EDITCONTROL);
     BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
     SelectObject(dc, previousBmp);
     DeleteObject(bitmap);
@@ -2307,8 +2355,10 @@ bool MarkAtX(int x) {
             g_markerIndex = index;
         }
     };
-    inspect(g_cues.loop_in, MarkerLoopIn, -1);
-    inspect(g_cues.loop_out, MarkerLoopOut, -1);
+    if(loopModule) {
+        inspect(g_cues.loop_in, MarkerLoopIn, -1);
+        inspect(g_cues.loop_out, MarkerLoopOut, -1);
+    }
     inspect(g_cues.start_ms, MarkerStart, -1);
     inspect(g_cues.end_ms, MarkerEnd, -1);
     for (size_t i = 0; i < g_cues.marks.size(); ++i)
@@ -2357,7 +2407,27 @@ void ToggleTool(int id);
 #include "navigation.inc"
 
 void ActivateButton(int id) {
+    if(id==BUTTON_LOOP_MODULE) {
+        if(g_dragging || g_playlistClockInTick) return;
+        loopModule=!loopModule;
+        loopRun={};
+        KillTimer(g_hwnd,loopTimer);
+        if(g_mode==ModeLoopIn || g_mode==ModeLoopOut) g_mode=ModeNone;
+        if(g_marker==MarkerLoopIn || g_marker==MarkerLoopOut) ClearMarker();
+        KillTimer(g_hwnd,TIMER_PLAYLIST_TOTAL);
+        g_playlistClock.reset();
+        g_playlistTotal=-1;
+        g_playlistPartial=false;
+        g_status=loopModule?L"Module LOOP actif.":L"Module LOOP desactive.";
+        if(!WritePrivateProfileStringW(L"Navigation",L"LoopModule",loopModule?L"1":L"0",
+            (g_dataDir+L"\\preview.ini").c_str()))
+            g_status=L"LOOP : sauvegarde impossible.";
+        RefreshButtonLayout();
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
     if(id>=BUTTON_LOOP_IN && id<=BUTTON_AUTO_LOOP) {
+        if(!loopModule) return;
         if(id==BUTTON_HOLD && loopRun.hold) { ToggleLoopHold(); return; }
         const auto path=g_selectedPath;
         const auto ms=CurrentCursor().cue;

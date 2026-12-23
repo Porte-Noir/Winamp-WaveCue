@@ -103,6 +103,7 @@ LRESULT ControlRequest(WPARAM op, LPARAM value) {
         previewPlayer.volume=int(value);
         return 1;
     }
+    if(!loopModule && op>=api::LoopIn && op<=api::ToggleAutoLoop) return 0;
     if(op==api::ToggleLoopHold && loopRun.hold) return ToggleLoopHold();
     if(g_dragging) return 0;
     SelectPlaylistItem(); // discard stale cursor even between polling ticks
