@@ -28,7 +28,10 @@ headphones or changes a queued jump. Esc still stops preview.
 
 With the green cursor visible, hold the middle mouse button anywhere to listen from green. Orange advances while green
 stays fixed. Release anywhere to stop and restart the green cursor timeout.
-Wheel motion is ignored during the hold. Esc or changing tracks cancels the
+To keep listening, tap Shift while holding the middle button, or hold Shift before
+middle-clicking. Release both in either order. The same headphone stream continues
+without a seek or restart. Esc or PREVIEW stops it. Wheel motion is ignored during
+a momentary hold and resumes once continuous preview takes over. Esc or changing tracks cancels the
 probe and clears the cursor. This gesture leaves continuous preview alone.
 
 Selecting a track is silent.
