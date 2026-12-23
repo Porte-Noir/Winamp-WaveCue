@@ -131,6 +131,7 @@ std::atomic<HWND> g_noticeHwnd{nullptr};
 HWND g_winamp = nullptr;
 bool g_winampSubclassInstalled = false;
 HFONT g_font = nullptr;
+HFONT g_loopFont = nullptr;
 HFONT g_bigFont = nullptr;
 HBRUSH g_lcdDotBrush = nullptr; // cached Winamp-style LCD background texture
 std::wstring g_dataDir;
@@ -1896,6 +1897,8 @@ void Layout(int width, int height) {
         {BUTTON_DELETE, 80, L"DELETE"},
         {BUTTON_AUTO, 125, L"AUTO IN/OUT"},
     };
+    // Center the secondary 22 px controls on the 28 px footer buttons.
+    const int loopTop=height-25-11, loopBottom=loopTop+22;
     const bool compactButtons = width < 858;
     int x = left;
     for (const auto& b : specs) {
@@ -1908,8 +1911,8 @@ void Layout(int width, int height) {
                 b.id==BUTTON_DELETE?BUTTON_HOLD:BUTTON_AUTO_LOOP;
             const auto label=id==BUTTON_LOOP_IN?L"LOOP IN":id==BUTTON_LOOP_OUT?L"LOOP OUT":
                 id==BUTTON_HOLD?L"HOLD":L"AUTO LOOP";
-            if(id==BUTTON_LOOP_IN) footerStatusRight=x-7;
-            g_buttons.push_back({id,{x,height-39,x+bw,height-11},label,
+            if(id==BUTTON_LOOP_IN) footerStatusRight=x-18;
+            g_buttons.push_back({id,{x,loopTop,x+bw,loopBottom},label,
                 id==BUTTON_HOLD || (!g_selectedPath.empty() && !!g_wave)});
         }
         x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
@@ -1937,7 +1940,7 @@ void Layout(int width, int height) {
     // Match the gap between the adjacent loop controls.
     const int loopGap=width<758?4:7;
     const int iconLeft=x-7+loopGap;
-    g_buttons.push_back({BUTTON_LOOP_MODULE,{iconLeft,height-39,iconLeft+28,height-11},L"",true});
+    g_buttons.push_back({BUTTON_LOOP_MODULE,{iconLeft,loopTop,iconLeft+28,loopBottom},L"",true});
     const int available=right-iconLeft-28-7;
     const bool shortTools=available<260;
     const bool narrow=available<153;
@@ -2079,7 +2082,8 @@ void DrawButtons(HDC dc) {
             DeleteObject(pen);
         } else {
             Text(dc, b.text, label, !b.enabled ? RGB(94, 93, 113) :
-                 pressed ? LCD : TEXT, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+                 pressed ? LCD : TEXT, DT_SINGLELINE | DT_CENTER | DT_VCENTER,
+                 (b.id>=BUTTON_LOOP_IN && b.id<=BUTTON_AUTO_LOOP) ? g_loopFont : g_font);
         }
     }
 }
@@ -3882,6 +3886,9 @@ static int PluginInit() {
     g_font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                          DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    g_loopFont = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                         DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     g_bigFont = CreateFontW(-19, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                             DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
@@ -3890,8 +3897,9 @@ static int PluginInit() {
                               1030, 670, nullptr, nullptr, g_plugin.hDllInstance, nullptr);
     if (!g_hwnd) {
         DeleteObject(g_font);
+        DeleteObject(g_loopFont);
         DeleteObject(g_bigFont);
-        g_font = g_bigFont = nullptr;
+        g_font = g_loopFont = g_bigFont = nullptr;
         UnregisterClassW(cls.lpszClassName, g_plugin.hDllInstance);
         return 1;
     }
@@ -3906,8 +3914,9 @@ static int PluginInit() {
         DestroyWindow(g_hwnd);
         g_hwnd = nullptr;
         DeleteObject(g_font);
+        DeleteObject(g_loopFont);
         DeleteObject(g_bigFont);
-        g_font = g_bigFont = nullptr;
+        g_font = g_loopFont = g_bigFont = nullptr;
         UnregisterClassW(cls.lpszClassName, g_plugin.hDllInstance);
         return 1;
     }
@@ -3970,9 +3979,10 @@ static void PluginQuit() {
     if (g_hwnd) DestroyWindow(g_hwnd);
     g_hwnd = nullptr;
     if (g_font) DeleteObject(g_font);
+    if (g_loopFont) DeleteObject(g_loopFont);
     if (g_bigFont) DeleteObject(g_bigFont);
     if (g_lcdDotBrush) DeleteObject(g_lcdDotBrush);
     g_lcdDotBrush = nullptr;
-    g_font = g_bigFont = nullptr;
+    g_font = g_loopFont = g_bigFont = nullptr;
     UnregisterClassW(L"WinampWaveCueWindow1", g_plugin.hDllInstance);
 }
