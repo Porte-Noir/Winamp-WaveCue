@@ -4,11 +4,8 @@
 #include <cstdint>
 
 namespace wavecue {
-enum class WheelRoute { Original, Waveform, Consume };
-inline WheelRoute wheelRoute(bool onPlot, bool onPlaylist, bool toPlayer, bool protect) {
-    if(onPlot || onPlaylist) return WheelRoute::Waveform;
-    if(toPlayer && protect) return WheelRoute::Consume;
-    return WheelRoute::Original;
+inline bool navigationForeground(bool player, bool playlist, bool wavecue, bool menu) {
+    return !menu && (player || playlist || wavecue);
 }
 
 struct CursorState {

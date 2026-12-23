@@ -430,7 +430,9 @@ bool InPlaylist(HWND h) {
     return h && playlistWindow && (h==playlistWindow || IsChild(playlistWindow,h));
 }
 bool protectWheelVolume=true;
-HHOOK wheelHook=nullptr;
+HHOOK wheelHook=nullptr, foregroundMouseHook=nullptr;
+bool routedMiddleDown=false;
+constexpr UINT WM_WAVE_INPUT_UPDATE=WM_APP+87, WM_WAVE_PROBE_END=WM_APP+88;
 constexpr UINT WM_WAVE_HOVER_WHEEL=WM_APP+85;
 int mouseRapidStep=5950, mouseRampMs=220;
 bool accelerateWheel=true, controlEnabled=false, lastJog=false;
@@ -534,7 +536,7 @@ void LoadPreview() {
 }
 void PollPreview(HWND hwnd) {
     if(g_mode!=ModePreview) return;
-    if(probePreview.active() && !(GetAsyncKeyState(VK_MBUTTON)&0x8000)) {
+    if(probePreview.active() && !routedMiddleDown && !(GetAsyncKeyState(VK_MBUTTON)&0x8000)) {
         EndProbe();
         return;
     }
@@ -1687,8 +1689,60 @@ void PollWinamp() {
     if (!active) g_skipSent = false;
 }
 
-// Only the Winamp UI queue. Retarget the removed message in place so that
-// preview cannot also trigger a player volume change. Never activate windows.
+// Only the three main windows own navigation. Dialogs and scrolling tools
+// keep their input, even when owned by Winamp or WaveCue.
+bool NavigationForeground() {
+    const HWND fg=GetForegroundWindow();
+    if(!g_hwnd || !fg || !IsWindowVisible(g_hwnd) || IsIconic(fg)) return false;
+    GUITHREADINFO info{};
+    info.cbSize=sizeof(info);
+    const bool menu=GetGUIThreadInfo(GetCurrentThreadId(),&info) &&
+        (info.flags & (GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE|GUI_INMOVESIZE));
+    return wavecue::navigationForeground(fg==g_winamp,InPlaylist(fg),fg==g_hwnd,menu);
+}
+
+bool CanProbe() {
+    return g_mode==ModeNone && g_wave && !g_dragging && !g_delayDragging &&
+           navigation.active(GetTickCount(),cursorTimeout) && !GetCapture();
+}
+
+// Windows can deliver wheel and middle clicks to the window under the pointer,
+// even in another process. Only post to the UI thread here, never open audio.
+LRESULT CALLBACK ForegroundMouseProc(int code, WPARAM event, LPARAM data) {
+    if(code==HC_ACTION && data && g_hwnd) {
+        if(event==WM_MBUTTONUP && routedMiddleDown) {
+            routedMiddleDown=false;
+            PostMessageW(g_hwnd,WM_WAVE_PROBE_END,0,0);
+            return 1;
+        }
+        if((event==WM_MOUSEWHEEL || event==WM_MBUTTONDOWN) && NavigationForeground()) {
+            const auto& mouse=*reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
+            if(event==WM_MOUSEWHEEL) {
+                const WPARAM keys=(GetAsyncKeyState(VK_SHIFT)&0x8000)?MK_SHIFT:0;
+                if(PostMessageW(g_hwnd,WM_WAVE_HOVER_WHEEL,
+                                MAKEWPARAM(keys,HIWORD(mouse.mouseData)),mouse.time)) return 1;
+            } else if(CanProbe() && PostMessageW(g_hwnd,WM_WAVE_PROBE,1,0)) {
+                routedMiddleDown=true;
+                return 1;
+            }
+        }
+    }
+    return CallNextHookEx(foregroundMouseHook,code,event,data);
+}
+
+void UpdateMouseRouting(bool enabled) {
+    if(enabled) {
+        if(!foregroundMouseHook)
+            foregroundMouseHook=SetWindowsHookExW(WH_MOUSE_LL,ForegroundMouseProc,g_plugin.hDllInstance,0);
+    } else {
+        if(foregroundMouseHook) UnhookWindowsHookEx(foregroundMouseHook);
+        foregroundMouseHook=nullptr;
+        routedMiddleDown=false;
+        if(probePreview.active()) EndProbe();
+    }
+}
+
+// Keep the thread-local fallback for Winamp messages and playlist protection.
 LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
     const auto result=CallNextHookEx(wheelHook,code,action,data);
     if(code!=HC_ACTION || action!=PM_REMOVE || !data || !g_hwnd) return result;
@@ -1699,30 +1753,21 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
         return result;
     }
     if(msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE && g_mode==ModePreview &&
-       InPlaylist(msg.hwnd)) {
-        msg.hwnd=g_hwnd;
-        return result;
-    }
+       NavigationForeground()) msg.hwnd=g_hwnd;
     if((msg.message==WM_MBUTTONDOWN || msg.message==WM_MBUTTONDBLCLK) &&
-       InPlaylist(msg.hwnd) && g_mode==ModeNone && g_wave &&
-       navigation.active(GetTickCount(),cursorTimeout) && !GetCapture()) {
+       NavigationForeground() && CanProbe()) {
         msg.hwnd=g_hwnd;
         msg.message=WM_WAVE_PROBE;
-        return result;
+        msg.wParam=0;
     }
-    if(msg.message!=WM_MOUSEWHEEL || !msg.hwnd) return result;
-    POINT pt{GET_X_LPARAM(msg.lParam),GET_Y_LPARAM(msg.lParam)};
-    const HWND hover=WindowFromPoint(pt);
-    const bool plot=hover==g_hwnd && ScreenToClient(g_hwnd,&pt) && PtInRect(&g_plot,pt);
-    const bool player=GetAncestor(msg.hwnd,GA_ROOT)==g_winamp;
-    const bool overList=InPlaylist(hover);
-    switch(wavecue::wheelRoute(plot,overList,player,protectWheelVolume)) {
-    case wavecue::WheelRoute::Waveform:
-        msg.hwnd=g_hwnd;
-        msg.message=WM_WAVE_HOVER_WHEEL;
-        break;
-    case wavecue::WheelRoute::Consume: msg.message=WM_NULL; msg.wParam=0; msg.lParam=0; break;
-    default: break;
+    if(msg.message==WM_MOUSEWHEEL && msg.hwnd) {
+        if(NavigationForeground()) {
+            msg.hwnd=g_hwnd;
+            msg.message=WM_WAVE_HOVER_WHEEL;
+            msg.lParam=msg.time;
+        } else if(protectWheelVolume && GetAncestor(msg.hwnd,GA_ROOT)==g_winamp) {
+            msg.message=WM_NULL;
+        }
     }
     return result;
 }
@@ -1737,9 +1782,7 @@ LRESULT CALLBACK WinampEventProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
     }
     // Also handle synchronous messages forwarded by Winamp or the skin.
     if(message==WM_MOUSEWHEEL) {
-        POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
-        if(g_hwnd && WindowFromPoint(pt)==g_hwnd && ScreenToClient(g_hwnd,&pt) && PtInRect(&g_plot,pt))
-            return SendMessageW(g_hwnd,message,wp,lp);
+        if(NavigationForeground()) return SendMessageW(g_hwnd,message,wp,lp);
         if(protectWheelVolume) return 0;
     }
     const bool playbackEvent = message == WM_WA_IPC &&
@@ -3502,11 +3545,21 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         Layout(LOWORD(lparam), HIWORD(lparam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_ACTIVATEAPP:
+        if(!wparam) UpdateMouseRouting(false);
+        else PostMessageW(hwnd,WM_WAVE_INPUT_UPDATE,0,0);
+        break;
+    case WM_WAVE_INPUT_UPDATE:
+        UpdateMouseRouting(NavigationForeground());
+        return 0;
+    case WM_WAVE_PROBE_END:
+        EndProbe();
+        return 0;
     case WM_MBUTTONDOWN:
     case WM_MBUTTONDBLCLK:
     case WM_WAVE_PROBE: {
-        POINT pt{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
-        if(message!=WM_WAVE_PROBE && !IsInPlot(pt)) break;
+        if(!NavigationForeground()) return 0;
+        if(message==WM_WAVE_PROBE && wparam && !routedMiddleDown) return 0;
         if(g_mode!=ModeNone || g_dragging || g_delayDragging || GetCapture()) return 0;
         SelectPlaylistItem();
         if(!g_wave || !CursorVisible()) return 0;
@@ -3538,12 +3591,9 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         break;
     case WM_WAVE_HOVER_WHEEL:
     case WM_MOUSEWHEEL: {
-        POINT p{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
-        ScreenToClient(hwnd,&p);
-        if(message==WM_MOUSEWHEEL && !PtInRect(&g_plot,p)) break;
-        if(g_dragging || probePreview.active()) return 0;
+        if(!NavigationForeground() || g_dragging || g_delayDragging || probePreview.active()) return 0;
         const DWORD wheelTime=message==WM_WAVE_HOVER_WHEEL?
-            static_cast<DWORD>(GetMessageTime()):GetTickCount();
+            static_cast<DWORD>(lparam):GetTickCount();
         SelectPlaylistItem();
         if(g_mode!=ModePreview && g_mode!=ModeNone) return 0;
         const bool shifted=(wparam & MK_SHIFT)!=0;
@@ -3602,6 +3652,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             return 0;
         }
         if (wparam == TIMER_POLL) {
+            UpdateMouseRouting(NavigationForeground());
             const std::wstring selectedBefore = g_selectedPath;
             const auto oldPlayhead = g_playheadMs;
             if(!IsWindow(playlistWindow))
@@ -3734,11 +3785,13 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_ERASEBKGND:
         return 1;
     case WM_CLOSE:
+        UpdateMouseRouting(false);
         loopRun.hold=false;
         StopPreview();
         ShowWindow(hwnd, SW_HIDE);
         return 0;
     case WM_DESTROY:
+        UpdateMouseRouting(false);
         StopPreview();
         KillTimer(hwnd,loopTimer);
         KillTimer(hwnd, TIMER_POLL);
@@ -3836,6 +3889,7 @@ static void PluginConfig() {
 }
 
 static void PluginQuit() {
+    UpdateMouseRouting(false);
     if(wheelHook) { UnhookWindowsHookEx(wheelHook); wheelHook=nullptr; }
     previewPlayer.shutdown();
     RemoveCueOutputGate();

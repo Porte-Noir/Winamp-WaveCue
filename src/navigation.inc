@@ -1,4 +1,4 @@
-// Called on the WaveCue window thread only. No system-wide input hooks.
+// Called on the WaveCue window thread only.
 bool CursorVisible() {
     return navigation.active(GetTickCount(),cursorTimeout);
 }

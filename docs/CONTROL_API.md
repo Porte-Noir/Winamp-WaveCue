@@ -1,8 +1,16 @@
 # Experimental WaveCue control v1
 
 Native navigation works with the API off.
-On a loaded Selected Track, roll the mouse wheel with the pointer over the selected waveform or Playlist Editor. The Winamp UI thread routes
-wheel input even when its playlist has keyboard focus. The first silent step starts at zero. Green is the silent cue cursor.
+When Winamp, Playlist Editor or WaveCue is in front and WaveCue is visible,
+the wheel navigates Selected Track regardless of pointer location, including
+over another window. Preferences, Set Planner, Wave Catalogue and menus keep
+their own scrolling when active. Switching applications ends a middle-button
+audition. Continuous preview still uses its usual stop controls.
+
+A temporary WH_MOUSE_LL hook routes wheel and middle-button input while
+these windows are active. It posts commands with the original wheel timestamps.
+If unavailable, messages delivered directly to Winamp still use the local route.
+The first silent step starts at zero. Green is the silent cue cursor.
 During headphone preview orange tracks playback and remains the cue source
 even after the navigation timeout. Blue marks only the next seek. After
 the configured delay (default 300 ms) without wheel input the jump starts. Blue clears when audio starts.
@@ -17,15 +25,13 @@ one marker deletion. Click IN, OUT or a cue to remove it. A miss keeps
 deletion armed. Press DELETE again to cancel. Neither action interrupts
 headphones or changes a queued jump. Esc still stops preview.
 
-With the green cursor visible, hold the middle mouse button over Selected
-Track or Playlist Editor to listen from green. Orange advances while green
+With the green cursor visible, hold the middle mouse button anywhere to listen from green. Orange advances while green
 stays fixed. Release anywhere to stop and restart the green cursor timeout.
 Wheel motion is ignored during the hold. Esc or changing tracks cancels the
 probe and clears the cursor. This gesture leaves continuous preview alone.
 
 Selecting a track is silent.
-Choose a separate headphone output in Audio Preview. With the pointer over
-Playlist Editor or Selected Track, Shift + wheel starts headphone preview at
+Choose a separate headphone output in Audio Preview. Shift + wheel starts headphone preview at
 the resulting cursor position. Release Shift to continue seeking with the wheel.
 For an uncached track the first gesture starts at zero and requests the waveform.
 Esc or a different selected track stops preview.
@@ -174,6 +180,10 @@ gaps or overshoot. Allow room before EOF and test off air.
 - Test matching cue OUT and LOOP OUT, then move cue OUT earlier. Check master
   off, SEEK past the boundary, DELETE and the narrowest window size.
 
+- With Winamp, Playlist Editor and WaveCue in front in turn, test wheel,
+  Shift + wheel and middle hold over the title, toolbar and desktop.
+  Switch to Explorer during a hold. Verify headphones stop and Explorer scrolls.
+  Verify ordinary scrolling in Preferences and the catalogue.
 - With API off, test fixed steps, inversion, partial detents, timeout, old
   click placement and Esc. Verify API version returns zero.
 - Turn acceleration on. Test slow, rapid and reverse motion near both ends.
