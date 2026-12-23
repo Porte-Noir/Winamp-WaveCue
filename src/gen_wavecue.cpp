@@ -1910,7 +1910,7 @@ void Layout(int width, int height) {
                 id==BUTTON_HOLD?L"HOLD":L"AUTO LOOP";
             if(id==BUTTON_LOOP_IN) footerStatusRight=x-7;
             g_buttons.push_back({id,{x,height-39,x+bw,height-11},label,
-                id==BUTTON_HOLD ? loopModule : (!g_selectedPath.empty() && !!g_wave)});
+                id==BUTTON_HOLD || (!g_selectedPath.empty() && !!g_wave)});
         }
         x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
     }
@@ -2495,6 +2495,11 @@ void ActivateButton(int id) {
         return;
     }
     if(id>=BUTTON_LOOP_IN && id<=BUTTON_AUTO_LOOP) {
+        if(id==BUTTON_HOLD && !loopModule) {
+            g_status=L"HOLD : LOOP OFF";
+            InvalidateRect(g_hwnd,nullptr,FALSE);
+            return;
+        }
         if(id==BUTTON_HOLD && loopRun.hold) { ToggleLoopHold(); return; }
         const auto path=g_selectedPath;
         const auto ms=CurrentCursor().cue;

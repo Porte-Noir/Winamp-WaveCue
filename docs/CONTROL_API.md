@@ -149,7 +149,8 @@ or off. It starts off and remembers the choice across tracks and restarts
 (LoopModule in the Navigation section of preview.ini). While off, playback
 and the playlist clock ignore repetitions. Both waveforms still show loops.
 Editing and AUTO LOOP remain available, including API commands 30, 31 and
-33. HOLD is disabled and command 32 returns zero. Regular cue settings remain active.
+33. HOLD stays clickable and displays HOLD : LOOP OFF without arming a repeat.
+Command 32 returns zero. Regular cue settings remain active.
 Switching off clears HOLD and cancels pending loop checks without deleting
 markers or the per-track AUTO LOOP setting. Recalculate playlist time after
 changing the switch. Master automation must also be on for live jumps.
@@ -177,7 +178,8 @@ gaps or overshoot. Allow room before EOF and test off air.
 
 - With the two-arrow switch off, place, drag and delete loop markers, then
   save a pair with AUTO LOOP on. Verify playback crosses OUT without jumping
-  and reopening the track shows both markers. Check HOLD is disabled.
+  and reopening the track shows both markers. Click HOLD and check that it looks enabled, shows LOOP OFF and stays unlatched.
+  Enable loop playback and verify HOLD is still off.
 - Enable the two-arrow button. Set two loop markers on B while A plays. Verify preview passes OUT normally.
   Play B and verify one repeat. Toggle HOLD on and off across several passes.
   Restart and check the two positions and AUTO LOOP survive while HOLD is off.
