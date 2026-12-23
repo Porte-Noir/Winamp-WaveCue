@@ -1898,9 +1898,12 @@ void Layout(int width, int height) {
         {BUTTON_DELETE, 80, L"DELETE"},
         {BUTTON_AUTO, 125, L"AUTO IN/OUT"},
     };
-    // Center the secondary 22 px controls on the 28 px footer buttons.
-    const int loopTop=height-25-11, loopBottom=loopTop+22;
     const bool compactButtons = width < 858;
+    // Reserve the end of the AUTO IN/OUT column for the loop switch.
+    const int loopTop=height-40, loopBottom=loopTop+22;
+    constexpr int iconWidth=28;
+    const int iconGap=compactButtons?7:8;
+    const int loopOffset=compactButtons?14:24;
     int x = left;
     for (const auto& b : specs) {
         const int bw=b.w-(compactButtons?(b.id==BUTTON_LOAD?(width<758?58:55):b.id==BUTTON_AUTO?21:7):0);
@@ -1911,9 +1914,11 @@ void Layout(int width, int height) {
             const int id=b.id==BUTTON_START?BUTTON_LOOP_IN:b.id==BUTTON_END?BUTTON_LOOP_OUT:
                 b.id==BUTTON_DELETE?BUTTON_HOLD:BUTTON_AUTO_LOOP;
             const auto label=id==BUTTON_LOOP_IN?L"LOOP IN":id==BUTTON_LOOP_OUT?L"LOOP OUT":
-                id==BUTTON_HOLD?L"HOLD":L"AUTO LOOP";
-            if(id==BUTTON_LOOP_IN) footerStatusRight=x-18;
-            g_buttons.push_back({id,{x,loopTop,x+bw,loopBottom},label,
+                id==BUTTON_HOLD?L"HOLD":L"AUTO";
+            const int loopLeft=x+loopOffset;
+            const int loopRight=id==BUTTON_AUTO_LOOP?x+bw-iconWidth-iconGap:loopLeft+bw;
+            if(id==BUTTON_LOOP_IN) footerStatusRight=loopLeft-18;
+            g_buttons.push_back({id,{loopLeft,loopTop,loopRight,loopBottom},label,
                 id==BUTTON_HOLD || (!g_selectedPath.empty() && !!g_wave)});
         }
         x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
@@ -1938,11 +1943,9 @@ void Layout(int width, int height) {
         g_playlistClockLabel = {readoutLeft, 249, readoutRight, 278};
         g_playlistClockValue = {readoutLeft, 281, readoutRight, 309};
     }
-    // Match the gap between the adjacent loop controls.
-    const int loopGap=width<758?4:7;
-    const int iconLeft=x-7+loopGap;
-    g_buttons.push_back({BUTTON_LOOP_MODULE,{iconLeft,loopTop,iconLeft+28,loopBottom},L"",true});
-    const int available=right-iconLeft-28-7;
+    const int iconRight=x-7; // Exclude the trailing gap after AUTO IN/OUT.
+    g_buttons.push_back({BUTTON_LOOP_MODULE,{iconRight-iconWidth,loopTop,iconRight,loopBottom},L"",true});
+    const int available=right-iconRight-7;
     const bool shortTools=available<260;
     const bool narrow=available<153;
     const int toolsWidth=narrow?131:shortTools?153:260;

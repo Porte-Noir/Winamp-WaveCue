@@ -147,7 +147,7 @@ playback position to simulate editor selection.
 
 ## Main playback loops
 
-The two-arrow button to the right of AUTO LOOP switches loop playback on
+The footer labels AUTO LOOP as AUTO. The two-arrow button to its right switches loop playback on
 or off. It starts off and remembers the choice across tracks and restarts
 (LoopModule in the Navigation section of preview.ini). While off, playback
 and the playlist clock ignore repetitions. Both waveforms still show loops.
