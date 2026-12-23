@@ -184,6 +184,10 @@ gaps or overshoot. Allow room before EOF and test off air.
   Shift + wheel and middle hold over the title, toolbar and desktop.
   Switch to Explorer during a hold. Verify headphones stop and Explorer scrolls.
   Verify ordinary scrolling in Preferences and the catalogue.
+- Open a long Set Planner list with no selected rows. Scroll before clicking
+  a row, after clicking the background, after dragging the scrollbar and
+  after using Import. Verify the selection, WaveCue cursor and volume stay
+  unchanged. Repeat with several rows selected and with a non-scrolling list.
 - With API off, test fixed steps, inversion, partial detents, timeout, old
   click placement and Esc. Verify API version returns zero.
 - Turn acceleration on. Test slow, rapid and reverse motion near both ends.

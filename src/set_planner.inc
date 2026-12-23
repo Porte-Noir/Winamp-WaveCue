@@ -813,6 +813,18 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(hint&&g_font)SendMessageW(hint,WM_SETFONT,(WPARAM)g_font,TRUE);
         return 0;
     }
+    case WM_MOUSEWHEEL: {
+        // On Windows 7 the wheel follows keyboard focus. A button or the
+        // background can own it even after the list scrollbar was dragged.
+        static bool forwarding=false;
+        if(!forwarding && spList && IsWindow(spList)) {
+            // A list without a usable scrollbar can bubble the message back.
+            forwarding=true;
+            SendMessageW(spList,WM_MOUSEWHEEL,wp,lp);
+            forwarding=false;
+        }
+        return 0;
+    }
     case WM_TIMER:
         if(wp==SP_NUMBER_TIMER) {SpUpdateTrackNumber();return 0;}
         break;
