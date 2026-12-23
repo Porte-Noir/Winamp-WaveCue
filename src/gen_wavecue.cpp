@@ -1847,10 +1847,7 @@ void Layout(int width, int height) {
                 b.id==BUTTON_DELETE?BUTTON_HOLD:BUTTON_AUTO_LOOP;
             const auto label=id==BUTTON_LOOP_IN?L"LOOP IN":id==BUTTON_LOOP_OUT?L"LOOP OUT":
                 id==BUTTON_HOLD?L"HOLD":L"AUTO LOOP";
-            if(id==BUTTON_LOOP_IN) {
-                g_buttons.push_back({BUTTON_LOOP_MODULE,{x-42,height-39,x-14,height-11},L"",true});
-                footerStatusRight=x-49;
-            }
+            if(id==BUTTON_LOOP_IN) footerStatusRight=x-7;
             g_buttons.push_back({id,{x,height-39,x+bw,height-11},label,
                 id==BUTTON_HOLD ? loopModule : (!g_selectedPath.empty() && !!g_wave)});
         }
@@ -1876,13 +1873,19 @@ void Layout(int width, int height) {
         g_playlistClockLabel = {readoutLeft, 249, readoutRight, 278};
         g_playlistClockValue = {readoutLeft, 281, readoutRight, 309};
     }
-    const bool shortTools=right-x<266;
-    const int toolsWidth=shortTools?153:260;
-    const int libraryWidth=shortTools?85:138;
+    // Match the gap between the adjacent loop controls.
+    const int loopGap=width<758?4:7;
+    const int iconLeft=x-7+loopGap;
+    g_buttons.push_back({BUTTON_LOOP_MODULE,{iconLeft,height-39,iconLeft+28,height-11},L"",true});
+    const int available=right-iconLeft-28-7;
+    const bool shortTools=available<260;
+    const bool narrow=available<153;
+    const int toolsWidth=narrow?131:shortTools?153:260;
+    const int libraryWidth=narrow?70:shortTools?85:138;
     g_buttons.push_back({ID_PREF_PLANNER_OPEN,{right-toolsWidth,height-39,right-libraryWidth-7,height-11},
-        shortTools?L"PLANNER":L"SET PLANNER",true});
+        narrow?L"PLAN":shortTools?L"PLANNER":L"SET PLANNER",true});
     g_buttons.push_back({ID_PREF_LIBRARY_OPEN,{right-libraryWidth,height-39,right,height-11},
-        shortTools?L"CATALOGUE":L"WAVE CATALOGUE",true});
+        narrow?L"LIBRARY":shortTools?L"CATALOGUE":L"WAVE CATALOGUE",true});
     g_plot = {left,322,right,std::max(365,height-50)};
 }
 
