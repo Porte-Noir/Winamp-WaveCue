@@ -15,8 +15,11 @@ The first silent step starts at zero. Green is the silent cue cursor.
 During headphone preview orange tracks playback and remains the cue source
 even after the navigation timeout. Blue marks only the next seek. After
 the configured delay (default 300 ms) without wheel input the jump starts. Blue clears when audio starts.
-SET IN and SET OUT use orange while listening or green in silence. During
-decoder startup there is no audible position and cue requests are ignored.
+During PREVIEW, click SET IN or SET OUT, then click the selected waveform
+to place the cue without seeking or cancelling a queued jump. Click the same
+button again to cancel. An invalid placement leaves the button armed.
+Shift-click either button to use orange immediately, as do API commands 11/12.
+These cursor actions require an audible position. Silent NAV still uses green.
 Esc or a selection change clears navigation and preview. After the silent
 cursor expires, click-to-place is available again.
 Editing cues updates normal Auto IN/OUT rules, including for the live file.
@@ -197,9 +200,11 @@ gaps or overshoot. Allow room before EOF and test off air.
 - With API off, test fixed steps, inversion, partial detents, timeout, old
   click placement and Esc. Verify API version returns zero.
 - Turn acceleration on. Test slow, rapid and reverse motion near both ends.
-- Play A, select B, monitor B on separate headphones. Set IN while blue is
+- Play A, select B, monitor B on separate headphones. Click SET IN and place
+  it away from orange. Verify uninterrupted playback and the clicked position.
+  Cancel SET OUT with a second click. Shift-click SET IN while blue is
   pending and check it follows orange. After the jump verify blue disappears.
-  Wait past the timeout, set OUT at orange and verify A continues.
+  Wait past the timeout, Shift-click SET OUT at orange and verify A continues.
 - During preview, arm DELETE, miss a marker, then remove it. Verify orange
   keeps moving, the next normal click seeks and a second DELETE cancels
   when armed. Repeat with the keyboard. Check silent deletion stays active.

@@ -244,9 +244,10 @@ constexpr COLORREF END = RGB(234, 112, 126);
 RECT g_plot = {34, 130, 1040, 435};
 enum Mode { ModeNone, ModeSeek, ModeStart, ModeEnd, ModeDelete, ModeSwitch, ModePreview, ModeLoopIn, ModeLoopOut };
 Mode g_mode = ModeNone;
-bool previewDeleteArmed=false;
+// A one-shot edit can coexist with headphone playback.
+Mode previewEdit=ModeNone;
 bool DeletingMarker() {
-    return g_mode==ModeDelete || (g_mode==ModePreview && previewDeleteArmed);
+    return g_mode==ModeDelete || (g_mode==ModePreview && previewEdit==ModeDelete);
 }
 enum Marker { MarkerNone, MarkerCue, MarkerStart, MarkerEnd, MarkerLoopIn, MarkerLoopOut };
 Marker g_marker = MarkerNone;
@@ -472,7 +473,7 @@ void ShowPropertiesWindow();
 void ShowPropertiesPage(int page);
 void StopPreview(bool restoreProbe=false) {
     const bool captured=probePreview.active() && g_hwnd && GetCapture()==g_hwnd;
-    previewDeleteArmed=false;
+    previewEdit=ModeNone;
     ResetWheel();
     if(previewDisplayActive && g_hwnd) KillTimer(g_hwnd,previewDisplayTimer);
     previewDisplayActive=false;
@@ -1961,8 +1962,8 @@ bool ButtonActive(const Button& b) {
         (b.id == BUTTON_STREAM_DELAY && g_streamDelayEnabled) ||
         (b.id == BUTTON_SEEK && g_mode == ModeSeek) ||
         (b.id == BUTTON_SWITCH && g_mode == ModeSwitch) ||
-        (b.id == BUTTON_START && g_mode == ModeStart) ||
-        (b.id == BUTTON_END && g_mode == ModeEnd) ||
+        (b.id == BUTTON_START && (g_mode == ModeStart || (g_mode==ModePreview && previewEdit==ModeStart))) ||
+        (b.id == BUTTON_END && (g_mode == ModeEnd || (g_mode==ModePreview && previewEdit==ModeEnd))) ||
         (b.id == BUTTON_PREVIEW && g_mode == ModePreview) ||
         (b.id == BUTTON_DELETE && DeletingMarker()) ||
         (b.id == BUTTON_LOOP_MODULE && loopModule) ||
@@ -2480,7 +2481,7 @@ bool MoveMarker(int64_t ms) {
 void ToggleTool(int id);
 #include "navigation.inc"
 
-void ActivateButton(int id) {
+void ActivateButton(int id, bool shifted=false) {
     if(id==BUTTON_LOOP_MODULE) {
         if(g_dragging || g_playlistClockInTick) return;
         loopModule=!loopModule;
@@ -2511,7 +2512,7 @@ void ActivateButton(int id) {
         if(path!=g_selectedPath) return;
         if(id==BUTTON_HOLD) { ToggleLoopHold(); return; }
         if(id==BUTTON_AUTO_LOOP) { ToggleAutoLoop(); return; }
-        previewDeleteArmed=false;
+        previewEdit=ModeNone;
         if(ms>=0) { PlaceLoop(id==BUTTON_LOOP_IN,ms); return; }
         if(g_mode==ModePreview) return;
         const auto mode=id==BUTTON_LOOP_IN?ModeLoopIn:ModeLoopOut;
@@ -2521,18 +2522,27 @@ void ActivateButton(int id) {
         return;
     }
     if(g_mode==ModePreview && id==BUTTON_DELETE) {
-        previewDeleteArmed=!previewDeleteArmed;
-        g_status=previewDeleteArmed ? L"DELETE : choisissez un repere." : L"PREVIEW";
+        previewEdit=previewEdit==ModeDelete?ModeNone:ModeDelete;
+        g_status=previewEdit==ModeDelete ? L"DELETE : choisissez un repere." : L"PREVIEW";
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return;
     }
     if((id==BUTTON_START || id==BUTTON_END) && (g_mode==ModePreview || CursorVisible())) {
-        previewDeleteArmed=false;
         const auto ms=CurrentCursor().cue;
         const auto path=g_selectedPath;
         const auto row=g_selectedIndex;
         SelectPlaylistItem();
-        if(row==g_selectedIndex && path==g_selectedPath) PlaceCursorCue(id==BUTTON_START,ms);
+        if(row!=g_selectedIndex || path!=g_selectedPath) return;
+        if(g_mode==ModePreview && !shifted) {
+            const Mode target=id==BUTTON_START?ModeStart:ModeEnd;
+            previewEdit=previewEdit==target?ModeNone:target;
+            ClearMarker();
+            InvalidateRect(g_hwnd,nullptr,FALSE);
+        } else {
+            previewEdit=ModeNone;
+            PlaceCursorCue(id==BUTTON_START,ms);
+            InvalidateRect(g_hwnd,nullptr,FALSE);
+        }
         return;
     }
     if(id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK || id==BUTTON_DELETE)
@@ -2681,10 +2691,19 @@ void ClickPlot(POINT pt) {
     if (!g_wave || !IsInPlot(pt)) return;
     // SEEK is armed for the playing panel only.
     if (g_mode == ModeSeek) return;
+    // Consume the placement before ResetWheel or preview seeking.
+    if(g_mode==ModePreview && (previewEdit==ModeStart || previewEdit==ModeEnd)) {
+        const bool start=previewEdit==ModeStart;
+        SelectPlaylistItem();
+        if(g_mode!=ModePreview || !g_wave) return;
+        if(PlaceCursorCue(start,MsAt(pt.x))) previewEdit=ModeNone;
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
     // A delete click (including a miss) must never seek or cancel a queued jump.
     if (DeletingMarker()) {
         if (MarkAtX(pt.x)) {
-            previewDeleteArmed=false;
+            previewEdit=ModeNone;
             RemoveMarker();
         } else g_status = L"Pour supprimer, cliquez sur une ligne coloree.";
         InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -3737,7 +3756,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         }
         SetFocus(hwnd);
         int button = ButtonUnder(pt);
-        if (button) ActivateButton(button);
+        if (button) ActivateButton(button,(wparam & MK_SHIFT)!=0);
         else if (ClickBpmBadge(pt)) return 0;
         else if (g_mode == ModeSeek && PtInRect(&g_playingPlot, pt) &&
                  g_playingWave && g_playingWave->duration_ms > 0) {
