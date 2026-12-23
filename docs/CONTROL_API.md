@@ -15,10 +15,10 @@ The first silent step starts at zero. Green is the silent cue cursor.
 During headphone preview orange tracks playback and remains the cue source
 even after the navigation timeout. Blue marks only the next seek. After
 the configured delay (default 300 ms) without wheel input the jump starts. Blue clears when audio starts.
-During PREVIEW, click SET IN or SET OUT, then click the selected waveform
+During PREVIEW, click SET IN, SET OUT, LOOP IN or LOOP OUT, then click the selected waveform
 to place the cue without seeking or cancelling a queued jump. Click the same
 button again to cancel. An invalid placement leaves the button armed.
-Shift-click either button to use orange immediately, as do API commands 11/12.
+Shift-click any of these buttons to use orange immediately, as do API commands 11/12 and 30/31.
 These cursor actions require an audible position. Silent NAV still uses green.
 Esc or a selection change clears navigation and preview. After the silent
 cursor expires, click-to-place is available again.
@@ -202,6 +202,8 @@ gaps or overshoot. Allow room before EOF and test off air.
 - Turn acceleration on. Test slow, rapid and reverse motion near both ends.
 - Play A, select B, monitor B on separate headphones. Click SET IN and place
   it away from orange. Verify uninterrupted playback and the clicked position.
+  Repeat with LOOP IN and LOOP OUT with loop playback off and on. Verify
+  Shift-click captures orange, and a second plain click cancels placement.
   Cancel SET OUT with a second click. Shift-click SET IN while blue is
   pending and check it follows orange. After the jump verify blue disappears.
   Wait past the timeout, Shift-click SET OUT at orange and verify A continues.
