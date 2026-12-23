@@ -1,5 +1,5 @@
 // Persistent file formats, cue settings and waveform/metadata cache.
-// Included inside the plugin namespace; serialized formats remain unchanged.
+// Included inside the plugin namespace; unknown cue keys are ignored by older builds.
 bool ReadFileStamp(const std::wstring& path, FileStamp& out) {
     WIN32_FILE_ATTRIBUTE_DATA d{};
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return false;
@@ -34,6 +34,9 @@ Cues LoadCues(const std::wstring& path) {
         if (sscanf_s(line, "S=%lld", &ms) == 1 && ms >= 0) result.start_ms = ms;
         else if (sscanf_s(line, "E=%lld", &ms) == 1 && ms >= 0) result.end_ms = ms;
         else if (sscanf_s(line, "A=%lld", &ms) == 1) result.auto_apply = (ms == 1);
+        else if (sscanf_s(line, "LI=%lld", &ms) == 1 && ms >= 0 && ms<=INT32_MAX) result.loop_in=ms;
+        else if (sscanf_s(line, "LO=%lld", &ms) == 1 && ms > 0 && ms<=INT32_MAX) result.loop_out=ms;
+        else if (sscanf_s(line, "LA=%lld", &ms) == 1) result.auto_loop=(ms==1);
         else if (sscanf_s(line, "C=%lld", &ms) == 1 && ms >= 0 && result.marks.size() < 10000)
             result.marks.push_back(ms);
     }
@@ -51,6 +54,9 @@ void SaveCues(const std::wstring& path, const Cues& c) {
     if (c.start_ms >= 0) fprintf(f, "S=%lld\n", static_cast<long long>(c.start_ms));
     if (c.end_ms >= 0) fprintf(f, "E=%lld\n", static_cast<long long>(c.end_ms));
     fprintf(f, "A=%d\n", c.auto_apply ? 1 : 0);
+    if(c.loop_in>=0) fprintf(f,"LI=%lld\n",static_cast<long long>(c.loop_in));
+    if(c.loop_out>=0) fprintf(f,"LO=%lld\n",static_cast<long long>(c.loop_out));
+    fprintf(f,"LA=%d\n",c.auto_loop?1:0);
     for (auto ms : c.marks) fprintf(f, "C=%lld\n", static_cast<long long>(ms));
     if (fclose(f) == 0) {
         if (!MoveFileExW(temp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))

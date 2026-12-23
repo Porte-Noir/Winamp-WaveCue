@@ -1,3 +1,5 @@
+#include "../src/navigation.hpp"
+#include "../src/control_v1.hpp"
 #include "../src/preview_audio.hpp"
 #include "../src/core.hpp"
 #include "../src/planner_search.hpp"
@@ -6,6 +8,168 @@
 #include <iostream>
 int main() {
     using namespace wavecue;
+    CHECK(display_time(0)==L"0:00.0");
+    CHECK(display_time(99)==L"0:00.0");
+    CHECK(display_time(100)==L"0:00.1");
+    CHECK(display_time(59999)==L"0:59.9");
+    CHECK(display_time(60000)==L"1:00.0");
+    CHECK(display_time(251872)==L"4:11.8");
+    CHECK(display_time(3600123,true)==L"~01:00:00.1");
+    CHECK(display_time(-1,true)==L"--:--:--.-");
+    // A Winamp skin may own a different top-level window in the same process.
+    CHECK(navigationForeground(42,42,false,false));
+    CHECK(!navigationForeground(0,42,false,false));
+    CHECK(!navigationForeground(17,42,false,false)); // Explorer
+    CHECK(!navigationForeground(42,42,true,false));  // Planner, Catalogue, dialogs
+    CHECK(!navigationForeground(42,42,false,true));  // menu or move/resize
+    CHECK(!navigationForeground(42,42,true,true));
+    const auto silent=cursorState(false,1200,2300,3400,-1);
+    CHECK(silent.cue==1200 && silent.pending==-1);
+    CHECK(cursorState(false,-1,-1,-1,-1).cue==-1);
+    const auto seek=cursorState(true,8000,3100,8000,0);
+    CHECK(seek.cue==3100 && seek.pending==8000);
+    const auto loading=cursorState(true,8000,-1,-1,8000);
+    CHECK(loading.cue==-1 && loading.pending==8000);
+    const auto heard=cursorState(true,8000,8300,-1,8000);
+    CHECK(heard.cue==8300 && heard.pending==-1);
+    CHECK(cursorState(true,-1,15100,-1,8000).cue==15100);
+    MomentaryPreview probe;
+    Navigation point;
+    CHECK(!probe.begin(point,100,5000));
+    point.position=0;
+    CHECK(probe.begin(point,100,5000));
+    CHECK(!probe.begin(point,110,5000));
+    point={}; // timer expires during a long hold
+    probe.finish(point,8000,true);
+    CHECK(!probe.active() && point.position==0 && point.active(12999,5000));
+    CHECK(!probe.begin(point,13000,5000));
+    point.position=65432;
+    point.last=14000;
+    CHECK(probe.begin(point,14001,5000));
+    probe.finish(point,14002,true);
+    CHECK(point.position==65432 && point.direction==0);
+    CHECK(probe.begin(point,14003,5000));
+    probe.finish(point,14004,false); // track change
+    CHECK(!probe.active() && point.position==-1);
+    probe.finish(point,14005,true);
+    CHECK(point.position==-1);
+    WheelTiming timing;
+    CHECK(timing.valid(220) && timing.seek==300 && timing.launch==80);
+    timing={20,30,50,60,45,120};
+    CHECK(timing.valid(220));
+    for(unsigned gap : {20u,30u,50u,55u,60u}) {
+        Navigation n;
+        n.move(1,0,1000,120000,0,250,15000,220,5000,true,timing);
+        n.move(1,gap,1000,120000,0,250,15000,220,5000,true,timing);
+        CHECK(n.position==1250+(gap==20?5950:gap<=50?1900:gap==55?1075:250));
+    }
+    Navigation customLaunch;
+    for(unsigned t : {0u,44u,89u})
+        customLaunch.move(1,t,0,120000,0,250,15000,220,5000,true,timing);
+    CHECK(customLaunch.position==21900 && !customLaunch.launching);
+    timing.midEnd=timing.slow;
+    CHECK(!timing.valid(220));
+    timing.deriveMiddle();
+    CHECK(timing.valid(220) && timing.midEnd==50 && timing.midStart==30);
+    timing.seek=9;
+    CHECK(!timing.valid(220));
+    timing.seek=2001;
+    CHECK(!timing.valid(220));
+    timing={};
+    timing.midStart=timing.fast;
+    CHECK(!timing.valid(220));
+    timing={};
+    timing.midEnd=timing.midStart-1;
+    CHECK(!timing.valid(220));
+    timing={};
+    timing.launch=221;
+    CHECK(!timing.valid(220));
+    Navigation launch;
+    auto wheel=[&](int steps,uint32_t t) {
+        launch.move(steps,t,0,120000,0,250,15000,220,5000,true);
+    };
+    for(unsigned t : {0u,25u,75u,154u,189u,239u}) wheel(1,t);
+    CHECK(launch.position==60000);
+    wheel(1,319); CHECK(launch.position==60250); // exactly 80 ms
+    wheel(1,359); CHECK(launch.position==62150); // adaptive mode resumes
+    launch={};
+    wheel(2,0); wheel(-1,10); CHECK(launch.position==19750);
+    wheel(1,20); CHECK(launch.position==20000);
+    wheel(-100,30); CHECK(launch.position==0);
+    wheel(1,40); CHECK(launch.position==10000);
+    launch={};
+    wheel(-1,0); CHECK(launch.position==0);
+    wheel(6,20); CHECK(launch.position==60000);
+    wheel(9,40); CHECK(launch.position==119999);
+    launch={};
+    wheel(1,UINT32_MAX-20); wheel(1,15); CHECK(launch.position==20000);
+    launch={};
+    launch.move(1,0,0,120000,1500,250,15000,220,5000,true);
+    CHECK(launch.position==1500);
+    launch={};
+    launch.move(1,0,0,120000,0,250,5000,220,5000,true);
+    CHECK(launch.position==5000);
+
+    // Test ordinary acceleration starting one second into the track.
+    Navigation mouse;
+    auto travel=[&]() { return mouse.position-1000; };
+    auto roll=[&](int n,uint32_t t) {
+        mouse.move(n,t,1000,120000,0,250,15000,220,5000,true);
+    };
+    int64_t previous=30000;
+    for(unsigned gap=1;gap<=100;++gap) {
+        mouse={};
+        roll(1,0);
+        CHECK(travel()==250);
+        roll(1,gap);
+        const auto step=travel()-250;
+        for(unsigned i=2;i<6;++i) {
+            const auto before=travel();
+            roll(1,i*gap);
+            CHECK(travel()-before==step);
+        }
+        CHECK(travel()<=previous && travel()>=1500);
+        if(gap<=25) CHECK(travel()==30000);
+        if(gap>=35 && gap<=55) CHECK(travel()==9750);
+        if(gap==60) CHECK(step==1075);
+        if(gap==64) CHECK(step==415);
+        if(gap>=65) CHECK(travel()==1500);
+        previous=travel();
+    }
+    mouse={};
+    for(unsigned t : {0u,35u,90u,125u,180u,216u}) roll(1,t);
+    CHECK(travel()==9750);
+    roll(-1,235); CHECK(travel()==9500);
+    roll(-1,455); CHECK(travel()==9250);
+    mouse={};
+    roll(6,10); CHECK(travel()==1500);
+    roll(2,90); CHECK(travel()==5300);
+    roll(1,90); CHECK(travel()==7200);
+    mouse={};
+    for(unsigned i=0;i<6;++i) roll(1,UINT32_MAX-25+i*10);
+    CHECK(travel()==30000);
+    roll(1,125); CHECK(travel()==30250);
+    mouse.move(2,130,0,120000,1500,250,15000,220,5000,true);
+    CHECK(travel()==33250);
+    Navigation limited;
+    for(unsigned i=0;i<10;i++) limited.move(1,i*10,1000,120000,0,500,2000,220,5000,true);
+    CHECK(limited.position==19500);
+    Navigation nav;
+    auto turn=[&](int delta,uint32_t t,int fixed=0) {
+        nav.move(delta,t,0,60000,fixed,250,15000,400,5000);
+    };
+    turn(1,0); CHECK(nav.position==250);
+    turn(1,40); CHECK(nav.position==15250);
+    turn(-1,50); CHECK(nav.position==15000);
+    turn(-1,500); CHECK(nav.position==14750);
+    turn(-1,720); CHECK(nav.position==12814);
+    turn(-127,730); CHECK(nav.position==0);
+    turn(127,740,1500); CHECK(nav.position==59999);
+    CHECK(nav.active(5739,5000) && !nav.active(5740,5000));
+    turn(1,5740); CHECK(nav.position==250);
+    turn(2,5750,1500); CHECK(nav.position==3250);
+    turn(1,UINT32_MAX-19); turn(1,20); CHECK(nav.position==15250);
+    CHECK(control::Next-control::Previous==4);
     CHECK(!preview::can_open(L"song.flac",L""));
     CHECK(!preview::can_open(L"https://example.com/song",L"headset"));
     CHECK(preview::can_open(L"song.flac",L"headset"));
@@ -44,6 +208,54 @@ int main() {
     tidy(c);
     CHECK((c.marks == std::vector<int64_t>{1000, 2000}));
     Cues cut; cut.auto_apply = true; cut.start_ms = 10000; cut.end_ms = 70000;
+    Cues song;
+    CHECK(!set_loop(song,true,-1,100000));
+    CHECK(set_loop(song,true,10000,100000));
+    CHECK(!set_loop(song,false,10000,100000));
+    CHECK(!set_loop(song,false,100001,100000));
+    CHECK(set_loop(song,false,20000,100000) && song.auto_loop);
+    CHECK(!set_loop(song,true,21000,100000));
+    LoopRun run;
+    CHECK(!run.observe(song,true,21000)); // armed behind playback
+    CHECK(!run.observe(song,true,19999));
+    CHECK(run.observe(song,true,20000));
+    run.seekDeadline=1500;
+    CHECK(run.awaitingSeek(song,20005,501));
+    CHECK(!run.awaitingSeek(song,10000,502));
+    CHECK(!run.awaitingSeek(song,20005,503));
+    run.seekDeadline=1500;
+    CHECK(!run.awaitingSeek(song,20005,1500));
+    CHECK(!run.observe(song,true,20005)); // stale notification
+    CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20010));
+    run.hold=true;
+    for(int i=0;i<3;++i) {
+        CHECK(!run.observe(song,true,10000));
+        CHECK(run.observe(song,true,20001));
+    }
+    run.hold=false;
+    CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20000));
+    run={};
+    CHECK(!run.observe(song,true,15000) && !run.observe(song,false,20000));
+    CHECK(!run.observe(song,true,20100));
+    CHECK(playlist_timing(100000,song,true).played_ms==110000);
+    CHECK(playlist_timing(100000,song,false).played_ms==100000);
+    song.auto_apply=true;
+    song.end_ms=19000;
+    CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20000));
+    CHECK(playlist_timing(100000,song,true).played_ms==19000);
+    song.end_ms=20000;
+    CHECK(!run.observe(song,true,10000) && run.observe(song,true,20000));
+    CHECK(playlist_timing(100000,song,true).played_ms==30000);
+    CHECK(playlist_timing(100000,song,true,false).played_ms==20000);
+    CHECK(song.has_loop() && song.auto_loop);
+    CHECK(playlist_timing(100000,song,true,true).played_ms==30000);
+    song.auto_loop=false;
+    run={};
+    CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20000));
+    run.hold=true;
+    CHECK(!run.observe(song,true,10000) && run.observe(song,true,20000));
+    song.loop_in=-1;
+    CHECK(!run.enabled(song,true));
     const auto full = playlist_timing(120000, Cues{}, true);
     const auto cropped = playlist_timing(100000, cut, true);
     CHECK(cropped.full_ms == 90000 && cropped.played_ms == 60000);

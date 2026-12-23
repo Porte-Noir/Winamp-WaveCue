@@ -39,6 +39,8 @@
 #include <functiondiscoverykeys_devpkey.h>
 #undef INITGUID
 #include <wrl/client.h>
+#include "navigation.hpp"
+#include "control_v1.hpp"
 #include "preview_audio.hpp"
 #include "core.hpp"
 #include "planner_search.hpp"
@@ -129,6 +131,7 @@ std::atomic<HWND> g_noticeHwnd{nullptr};
 HWND g_winamp = nullptr;
 bool g_winampSubclassInstalled = false;
 HFONT g_font = nullptr;
+HFONT g_loopFont = nullptr;
 HFONT g_bigFont = nullptr;
 HBRUSH g_lcdDotBrush = nullptr; // cached Winamp-style LCD background texture
 std::wstring g_dataDir;
@@ -142,6 +145,10 @@ std::wstring g_playingPath;
 int64_t g_playheadMs = -1;
 Cues g_cues;
 Cues g_playbackCues;
+wavecue::LoopRun loopRun;
+constexpr UINT_PTR loopTimer=14;
+bool loopSeeking=false, loopModule=false;
+int footerStatusRight=0;
 bool g_skipSent = false;
 bool g_masterAuto = true; // Global safety override, independent of track cues.
 bool g_earlyInEnabled = true; // Independent, persistent early decoder cue-in option.
@@ -235,9 +242,14 @@ constexpr COLORREF START = RGB(127, 220, 105);
 constexpr COLORREF END = RGB(234, 112, 126);
 
 RECT g_plot = {34, 130, 1040, 435};
-enum Mode { ModeNone, ModeSeek, ModeStart, ModeEnd, ModeDelete, ModeSwitch, ModePreview };
+enum Mode { ModeNone, ModeSeek, ModeStart, ModeEnd, ModeDelete, ModeSwitch, ModePreview, ModeLoopIn, ModeLoopOut };
 Mode g_mode = ModeNone;
-enum Marker { MarkerNone, MarkerCue, MarkerStart, MarkerEnd };
+// A one-shot edit can coexist with headphone playback.
+Mode previewEdit=ModeNone;
+bool DeletingMarker() {
+    return g_mode==ModeDelete || (g_mode==ModePreview && previewEdit==ModeDelete);
+}
+enum Marker { MarkerNone, MarkerCue, MarkerStart, MarkerEnd, MarkerLoopIn, MarkerLoopOut };
 Marker g_marker = MarkerNone;
 int g_markerIndex = -1;
 bool g_dragging = false;
@@ -250,7 +262,8 @@ int g_hover = 0;
 constexpr int BUTTON_LOAD = 1, BUTTON_SEEK = 2, BUTTON_START = 3,
               BUTTON_END = 4, BUTTON_DELETE = 5, BUTTON_AUTO = 6,
               BUTTON_PLAYING_AUTO = 7, BUTTON_PLAYING_LOAD = 8, BUTTON_MASTER_AUTO = 9,
-              BUTTON_STREAM_DELAY = 10, BUTTON_SWITCH = 11, BUTTON_PLAYLIST_TOTAL = 12, BUTTON_PREVIEW = 13;
+              BUTTON_STREAM_DELAY = 10, BUTTON_SWITCH = 11, BUTTON_PLAYLIST_TOTAL = 12, BUTTON_PREVIEW = 13,
+              BUTTON_LOOP_IN=14, BUTTON_LOOP_OUT=15, BUTTON_HOLD=16, BUTTON_AUTO_LOOP=17, BUTTON_LOOP_MODULE=18;
 
 // All playlist-clock state is on the UI thread; no permanent scan or audio hook.
 struct PlaylistClockJob {
@@ -258,7 +271,7 @@ struct PlaylistClockJob {
     std::vector<wavecue::PlaylistTiming> timings;
     size_t next = 0;
     size_t known = 0, missing = 0, unknown = 0;
-    bool masterAuto = true, fadeKnown = false;
+    bool masterAuto = true, loops=false, fadeKnown = false;
     int64_t naturalFade = 0, stopFade = 0;
 };
 std::unique_ptr<PlaylistClockJob> g_playlistClock;
@@ -273,12 +286,7 @@ std::wstring FileLabel(const std::wstring& path) {
 }
 
 std::wstring TimeLabel(int64_t ms) {
-    if (ms < 0) return L"--:--";
-    wchar_t buf[64]{};
-    uint64_t v = static_cast<uint64_t>(ms);
-    swprintf_s(buf, 64, L"%llu:%02llu.%03llu", v / 60000,
-               (v / 1000) % 60, v % 1000);
-    return buf;
+    return wavecue::display_time(ms);
 }
 
 void SetRmsDisplayGain(WaveData& wave);
@@ -309,7 +317,13 @@ void UpdateDelayedPlayhead() {
 void CommitCues() {
     wavecue::tidy(g_cues);
     SaveCues(g_selectedPath, g_cues);
-    if (g_selectedPath == g_playingPath) g_playbackCues = g_cues;
+    if (!g_selectedPath.empty() && !_wcsicmp(g_selectedPath.c_str(),g_playingPath.c_str())) {
+        if(g_playbackCues.loop_in!=g_cues.loop_in || g_playbackCues.loop_out!=g_cues.loop_out ||
+           g_playbackCues.auto_loop!=g_cues.auto_loop) {
+            loopRun={};
+        }
+        g_playbackCues = g_cues;
+    }
 }
 
 bool AnalysisComplete(const WaveData& wave, const Task& task) {
@@ -396,19 +410,102 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 #include "audio_decode.inc"
 #include "preview_engine.inc"
 
-constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242;
+constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
+constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
+constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
+wavecue::WheelTiming wheelTiming;
+struct TimingField {
+    const wchar_t *key, *label;
+    int wavecue::WheelTiming::*member;
+};
+constexpr TimingField timingFields[]={
+    {L"MouseFastMs", L"Fast up to", &wavecue::WheelTiming::fast},
+    {L"MouseMidStartMs", L"Medium from", &wavecue::WheelTiming::midStart},
+    {L"MouseMidEndMs", L"Medium to", &wavecue::WheelTiming::midEnd},
+    {L"MouseSlowMs", L"Fine from", &wavecue::WheelTiming::slow},
+    {L"MouseLaunchMs", L"Launch pause", &wavecue::WheelTiming::launch},
+    {L"PreviewSeekMs", L"Seek delay", &wavecue::WheelTiming::seek}
+};
+bool blockPlaylistDoubleClick=true;
+HWND playlistWindow=nullptr;
+bool InPlaylist(HWND h) {
+    return h && playlistWindow && (h==playlistWindow || IsChild(playlistWindow,h));
+}
+bool protectWheelVolume=true;
+HHOOK wheelHook=nullptr, foregroundMouseHook=nullptr;
+bool routedMiddleDown=false;
+constexpr UINT WM_WAVE_INPUT_UPDATE=WM_APP+87, WM_WAVE_PROBE_END=WM_APP+88;
+constexpr UINT WM_WAVE_HOVER_WHEEL=WM_APP+85;
+int mouseRapidStep=5950, mouseRampMs=220;
+bool accelerateWheel=true, controlEnabled=false, lastJog=false;
+int minStep=250, maxStep=15000, rampMs=400;
+DWORD cursorTimeout=5000;
+wavecue::Navigation navigation;
+wavecue::MomentaryPreview probePreview;
+constexpr UINT WM_WAVE_PROBE=WM_APP+86;
+bool invertPreviewWheel=false;
+constexpr int legacyWheelSteps[]={250,500,1000,2000,5000,10000,15000,30000};
+constexpr int wheelSteps[]={250,500,1000,1500,2000,2500,3000,3500,4000,4500,5000,10000,15000,30000};
+constexpr int wheelLast=int(sizeof(wheelSteps)/sizeof(wheelSteps[0]))-1;
+int wheelIndex=4, wheelRemainder=0;
+int64_t wheelTarget=-1;
+bool previewFromNav=false;
+DWORD lastWheelTick=0, pendingSeekDelay=0;
+constexpr UINT_PTR wheelTimer=13, previewDisplayTimer=15;
+bool previewDisplayActive=false;
+void ResetWheel() {
+    previewFromNav=false;
+    if(g_hwnd && wheelTarget>=0) KillTimer(g_hwnd,wheelTimer);
+    navigation={};
+    wheelTarget=-1;
+    wheelRemainder=0;
+}
 audition::Player previewPlayer;
+wavecue::CursorState CurrentCursor() {
+    return wavecue::cursorState(g_mode==ModePreview,
+        navigation.active(GetTickCount(),cursorTimeout)?navigation.position:-1,
+        previewPlayer.positionMs.load(),wheelTarget,
+        previewPlayer.status.load()==audition::Result::Playing?previewPlayer.requestedMs:-1);
+}
 std::wstring previewEndpoint;
 std::vector<audition::Endpoint> previewDevices;
 void ShowPropertiesWindow();
 void ShowPropertiesPage(int page);
-void StopPreview() {
+void StopPreview(bool restoreProbe=false) {
+    const bool captured=probePreview.active() && g_hwnd && GetCapture()==g_hwnd;
+    previewEdit=ModeNone;
+    ResetWheel();
+    if(previewDisplayActive && g_hwnd) KillTimer(g_hwnd,previewDisplayTimer);
+    previewDisplayActive=false;
     previewPlayer.stop();
     if(g_mode==ModePreview) g_mode=ModeNone;
+    probePreview.finish(navigation,GetTickCount(),restoreProbe);
+    if(captured) ReleaseCapture();
+}
+// Detach the return point without stopping or seeking the headphone stream.
+void KeepProbePlaying() {
+    if(!probePreview.active()) return;
+    probePreview.finish(navigation,GetTickCount(),false);
+    previewFromNav=true;
+    if(GetCapture()==g_hwnd) ReleaseCapture();
+    InvalidateRect(g_hwnd,nullptr,FALSE);
+}
+
+void EndProbe() {
+    if(!probePreview.active()) return;
+    StopPreview(true);
+    g_status=L"";
+    InvalidateRect(g_hwnd,nullptr,FALSE);
 }
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
-    if(!WritePrivateProfileStringW(L"Preview",L"Endpoint",previewEndpoint.c_str(),file.c_str()) ||
+    if(!WritePrivateProfileStringW(L"Navigation",L"BlockPlaylistDoubleClick",blockPlaylistDoubleClick?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Navigation",L"ProtectWheelVolume",protectWheelVolume?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Navigation",L"Acceleration",accelerateWheel?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Navigation",L"ControlAPI",controlEnabled?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Preview",L"InvertWheel",invertPreviewWheel?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Preview",L"WheelStepMs",std::to_wstring(wheelSteps[wheelIndex]).c_str(),file.c_str()) ||
+       !WritePrivateProfileStringW(L"Preview",L"Endpoint",previewEndpoint.c_str(),file.c_str()) ||
        !WritePrivateProfileStringW(L"Preview",L"Volume",std::to_wstring(previewPlayer.volume.load()).c_str(),file.c_str()))
         g_status=L"PREVIEW : sauvegarde des preferences impossible.";
 }
@@ -417,14 +514,56 @@ void LoadPreview() {
     wchar_t id[1024]{};
     GetPrivateProfileStringW(L"Preview",L"Endpoint",L"",id,1024,file.c_str());
     previewEndpoint=id;
+    auto setting=[&](const wchar_t* name,int fallback,int low,int high) {
+        return std::clamp<int>(GetPrivateProfileIntW(L"Navigation",name,fallback,file.c_str()),low,high);
+    };
+    loopModule=setting(L"LoopModule",0,0,1)!=0;
+    accelerateWheel=setting(L"Acceleration",1,0,1)!=0;
+    controlEnabled=setting(L"ControlAPI",0,0,1)!=0;
+    cursorTimeout=setting(L"TimeoutMs",5000,1000,60000);
+    minStep=setting(L"MinStepMs",250,1,30000);
+    maxStep=setting(L"MaxStepMs",15000,minStep,30000);
+    blockPlaylistDoubleClick=setting(L"BlockPlaylistDoubleClick",1,0,1)!=0;
+    protectWheelVolume=setting(L"ProtectWheelVolume",1,0,1)!=0;
+    mouseRapidStep=setting(L"MouseRapidStepMs",5950,1,30000);
+    mouseRampMs=setting(L"MouseRampMs",220,100,1000);
+    wheelTiming={};
+    for(const auto& field:timingFields) {
+        int& value=wheelTiming.*field.member;
+        value=setting(field.key,value,0,9999);
+    }
+    if(!wheelTiming.valid(mouseRampMs)) {
+        wheelTiming.deriveMiddle();
+        if(!wheelTiming.valid(mouseRampMs)) wheelTiming={};
+    } else if(GetPrivateProfileIntW(L"Navigation",L"MouseMidStartMs",0,file.c_str())==0) {
+        wheelTiming.deriveMiddle(); // legacy overrides only had the outer thresholds
+    }
+    rampMs=setting(L"RampMs",400,100,1000);
+    invertPreviewWheel=GetPrivateProfileIntW(L"Preview",L"InvertWheel",0,file.c_str())!=0;
+    const int legacyIndex=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"WheelIndex",3,file.c_str()),0,7);
+    const int savedStep=GetPrivateProfileIntW(L"Preview",L"WheelStepMs",legacyWheelSteps[legacyIndex],file.c_str());
+    for(int i=0;i<=wheelLast;++i) if(wheelSteps[i]==savedStep) {wheelIndex=i;break;}
     previewPlayer.volume=std::clamp<int>(GetPrivateProfileIntW(L"Preview",L"Volume",25,file.c_str()),0,100);
 }
 void PollPreview(HWND hwnd) {
     if(g_mode!=ModePreview) return;
+    if(probePreview.active() && !routedMiddleDown && !(GetAsyncKeyState(VK_MBUTTON)&0x8000)) {
+        EndProbe();
+        return;
+    }
     const auto state=previewPlayer.status.load();
-    if(state==audition::Result::Idle) return;
-    if(state==audition::Result::Playing) {InvalidateRect(hwnd,&g_plot,FALSE);return;}
-    StopPreview();
+    if(state==audition::Result::Idle || (state==audition::Result::Finished && wheelTarget>=0)) return;
+    if(state==audition::Result::Playing) {
+        if(!previewDisplayActive)
+            previewDisplayActive=SetTimer(hwnd,previewDisplayTimer,100,nullptr)!=0;
+        InvalidateRect(hwnd,&g_plot,FALSE);
+        RECT band{};
+        GetClientRect(hwnd,&band);
+        band.top=band.bottom-54;
+        InvalidateRect(hwnd,&band,FALSE);
+        return;
+    }
+    StopPreview(true);
     g_status=state==audition::Result::Finished?L"PREVIEW : fin du titre.":
         state==audition::Result::OutputError?L"PREVIEW : sortie indisponible. Verifiez Audio Preview.":
         L"PREVIEW : lecture impossible. Verifiez le fichier ou le format.";
@@ -674,11 +813,7 @@ int64_t ClockTrackDuration(const std::wstring& path, const FileStamp& stamp) {
 
 std::wstring PlaylistClockText() {
     if (g_playlistClock) return L"CALCULATING...";
-    if (g_playlistTotal < 0) return L"--:--:--";
-    const uint64_t sec = static_cast<uint64_t>(g_playlistTotal + 500) / 1000;
-    wchar_t buf[32]{};
-    swprintf_s(buf, 32, L"~%02llu:%02llu:%02llu", sec / 3600, (sec / 60) % 60, sec % 60);
-    return buf;
+    return wavecue::display_time(g_playlistTotal,true);
 }
 
 void FinishPlaylistClock(HWND hwnd) {
@@ -716,7 +851,7 @@ void TickPlaylistClock(HWND hwnd) {
         } else {
             const auto duration = ClockTrackDuration(path, stamp);
             if (duration > 0) {
-                job.timings.push_back(wavecue::playlist_timing(duration, LoadCues(path), job.masterAuto));
+                job.timings.push_back(wavecue::playlist_timing(duration, LoadCues(path), job.masterAuto, job.loops));
                 ++job.known;
             } else {
                 job.timings.push_back({});
@@ -734,6 +869,7 @@ void StartPlaylistClock(HWND hwnd) {
     KillTimer(hwnd, TIMER_PLAYLIST_TOTAL);
     auto job = std::make_unique<PlaylistClockJob>();
     job->masterAuto = g_masterAuto;
+    job->loops=loopModule;
     ReadClockFades(*job);
     const int count = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTLENGTH));
     if (count < 0) {
@@ -1430,7 +1566,7 @@ void RequestPlayingLoad() {
 }
 
 void PollWinamp() {
-    if (!g_winamp || !IsWindow(g_winamp)) return;
+    if (loopSeeking || !g_winamp || !IsWindow(g_winamp)) return;
     const int playing = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTPOS));
     const std::wstring playPath = playing >= 0 ? PlaylistPath(playing) : L"";
     const int state = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_ISPLAYING));
@@ -1440,6 +1576,11 @@ void PollWinamp() {
     const bool fileChanged = _wcsicmp(g_playingPath.c_str(), playPath.c_str()) != 0;
     const int64_t observedMs = active
         ? static_cast<int64_t>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETOUTPUTTIME)) : -1;
+    if(fileChanged || !active || (g_wasStopped && state==1)) {
+        if(loopRun.hold && g_hwnd) InvalidateRect(g_hwnd,nullptr,FALSE);
+        loopRun={};
+    }
+    bool positioning=false;
     g_playingIndex = playing; // Always keep the current index for Seek.
     if (fileChanged) {
         g_playingPath = playPath;
@@ -1491,6 +1632,7 @@ void PollWinamp() {
             g_switchPendingPath.clear();
         } else if (state == 1 && observedMs >= 0 &&
                    _wcsicmp(playPath.c_str(), g_switchPendingPath.c_str()) == 0) {
+            positioning=true;
             const int64_t targetMs = g_switchPendingMs;
             g_switchPendingMs = -1;
             g_switchPendingPath.clear();
@@ -1511,6 +1653,7 @@ void PollWinamp() {
             const bool alreadyConfirmed = g_earlyInEnabled &&
                 g_earlyConfirmed.load() == g_playbackCues.start_ms &&
                 _wcsicmp(playPath.c_str(), g_earlyCuePath.c_str()) == 0;
+            positioning=true;
             if (!alreadyConfirmed)
                 SendMessageW(g_winamp, WM_WA_IPC,
                              static_cast<WPARAM>(g_playbackCues.start_ms), IPC_JUMPTOTIME);
@@ -1527,6 +1670,28 @@ void PollWinamp() {
     while (!g_recentPlayback.empty() && stamp - g_recentPlayback.front().tick > 65000)
         g_recentPlayback.pop_front();
     UpdateDelayedPlayhead();
+    if(positioning) { loopRun.previous=-1; return; }
+    if(loopModule && state==1 && observedMs>=0 && !g_skipSent) {
+        if(loopRun.awaitingSeek(g_playbackCues,observedMs,stamp)) return;
+        if(loopRun.observe(g_playbackCues,g_masterAuto,observedMs)) {
+            loopSeeking=true;
+            const auto result=SendMessageW(g_winamp,WM_WA_IPC,
+                static_cast<WPARAM>(g_playbackCues.loop_in),IPC_JUMPTOTIME);
+            loopSeeking=false;
+            if(result==0) {
+                loopRun.seekDeadline=GetTickCount64()+1000;
+                if(g_hwnd) SetTimer(g_hwnd,loopTimer,15,nullptr);
+                return;
+            }
+            loopRun.hold=false;
+            g_status=L"LOOP : Winamp a refuse le saut.";
+            if(g_hwnd) InvalidateRect(g_hwnd,nullptr,FALSE);
+        }
+        // Wake near OUT without permanently increasing the 170 ms polling rate.
+        const auto left=g_playbackCues.loop_out-observedMs;
+        if(g_hwnd && left>0 && left<=220 && loopRun.enabled(g_playbackCues,g_masterAuto))
+            SetTimer(g_hwnd,loopTimer,static_cast<UINT>(left),nullptr);
+    }
     if (g_masterAuto && g_playbackCues.auto_apply && state == 1 && g_playbackCues.end_ms >= 0 && !g_skipSent &&
         g_playheadMs >= g_playbackCues.end_ms) {
         g_skipSent = true;
@@ -1535,10 +1700,113 @@ void PollWinamp() {
     if (!active) g_skipSent = false;
 }
 
+// Skins can put the player and playlist in separate top-level hosts.
+bool IsNavigationTool(HWND window);
+
+bool NavigationForeground() {
+    const HWND fg=GetForegroundWindow();
+    if(!g_hwnd || !fg || !IsWindowVisible(g_hwnd) || IsIconic(fg)) return false;
+    DWORD pid=0;
+    const DWORD thread=GetWindowThreadProcessId(fg,&pid);
+    const DWORD winampPid=GetCurrentProcessId();
+    if(!thread || pid!=winampPid) return false;
+    GUITHREADINFO info{};
+    info.cbSize=sizeof(info);
+    const bool menu=GetGUIThreadInfo(thread,&info) &&
+        (info.flags & (GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE|GUI_INMOVESIZE));
+    return wavecue::navigationForeground(pid,winampPid,IsNavigationTool(fg),menu);
+}
+
+bool CanProbe() {
+    return g_mode==ModeNone && g_wave && !g_dragging && !g_delayDragging &&
+           navigation.active(GetTickCount(),cursorTimeout) && !GetCapture();
+}
+
+// Windows can deliver wheel and middle clicks to the window under the pointer,
+// even in another process. Only post to the UI thread here, never open audio.
+LRESULT CALLBACK ForegroundMouseProc(int code, WPARAM event, LPARAM data) {
+    if(code==HC_ACTION && data && g_hwnd) {
+        if(event==WM_MBUTTONUP && routedMiddleDown) {
+            routedMiddleDown=false;
+            const bool keep=(GetAsyncKeyState(VK_SHIFT)&0x8000) && NavigationForeground();
+            PostMessageW(g_hwnd,WM_WAVE_PROBE_END,keep?MK_SHIFT:0,0);
+            return 1;
+        }
+        if((event==WM_MOUSEWHEEL || event==WM_MBUTTONDOWN) && NavigationForeground()) {
+            const auto& mouse=*reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
+            const WPARAM keys=(GetAsyncKeyState(VK_SHIFT)&0x8000)?MK_SHIFT:0;
+            if(event==WM_MOUSEWHEEL) {
+                if(PostMessageW(g_hwnd,WM_WAVE_HOVER_WHEEL,
+                                MAKEWPARAM(keys,HIWORD(mouse.mouseData)),mouse.time)) return 1;
+            } else if(CanProbe() && PostMessageW(g_hwnd,WM_WAVE_PROBE,keys,1)) {
+                routedMiddleDown=true;
+                return 1;
+            }
+        }
+    }
+    return CallNextHookEx(foregroundMouseHook,code,event,data);
+}
+
+void UpdateMouseRouting(bool enabled) {
+    if(enabled) {
+        if(!foregroundMouseHook)
+            foregroundMouseHook=SetWindowsHookExW(WH_MOUSE_LL,ForegroundMouseProc,g_plugin.hDllInstance,0);
+    } else {
+        if(foregroundMouseHook) UnhookWindowsHookEx(foregroundMouseHook);
+        foregroundMouseHook=nullptr;
+        routedMiddleDown=false;
+        if(probePreview.active()) EndProbe();
+    }
+}
+
+// Keep the thread-local fallback for Winamp messages and playlist protection.
+LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
+    const auto result=CallNextHookEx(wheelHook,code,action,data);
+    if(code!=HC_ACTION || action!=PM_REMOVE || !data || !g_hwnd) return result;
+    auto& msg=*reinterpret_cast<MSG*>(data);
+    // Keep the ordinary down/up pair so selection and dragging still work.
+    if(msg.message==WM_LBUTTONDBLCLK && blockPlaylistDoubleClick && InPlaylist(msg.hwnd)) {
+        msg.message=WM_LBUTTONDOWN;
+        return result;
+    }
+    if(msg.message==WM_KEYDOWN && msg.wParam==VK_SHIFT && probePreview.active() &&
+       NavigationForeground()) KeepProbePlaying();
+    if(msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE && g_mode==ModePreview &&
+       NavigationForeground()) msg.hwnd=g_hwnd;
+    if((msg.message==WM_MBUTTONDOWN || msg.message==WM_MBUTTONDBLCLK) &&
+       NavigationForeground() && CanProbe()) {
+        msg.hwnd=g_hwnd;
+        msg.message=WM_WAVE_PROBE;
+        msg.wParam&=MK_SHIFT;
+        msg.lParam=0;
+    }
+    if(msg.message==WM_MOUSEWHEEL && msg.hwnd) {
+        if(NavigationForeground()) {
+            msg.hwnd=g_hwnd;
+            msg.message=WM_WAVE_HOVER_WHEEL;
+            msg.lParam=msg.time;
+        } else if(protectWheelVolume && GetAncestor(msg.hwnd,GA_ROOT)==g_winamp) {
+            msg.message=WM_NULL;
+        }
+    }
+    return result;
+}
+
 // Winamp sends playback-status notifications immediately rather than waiting
 // for our 170 ms display timer. Keep timer polling as a fallback.
 LRESULT CALLBACK WinampEventProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
                                   UINT_PTR subclassId, DWORD_PTR refData) {
+    if(message==WM_ACTIVATE && g_hwnd)
+        PostMessageW(g_hwnd,WM_WAVE_INPUT_UPDATE,0,0);
+    if(message==WM_WA_IPC && lp==IPC_JUMPTOTIME && !loopSeeking) {
+        loopRun.previous=-1;
+        loopRun.seekDeadline=0;
+    }
+    // Also handle synchronous messages forwarded by Winamp or the skin.
+    if(message==WM_MOUSEWHEEL) {
+        if(NavigationForeground()) return SendMessageW(g_hwnd,message,wp,lp);
+        if(protectWheelVolume) return 0;
+    }
     const bool playbackEvent = message == WM_WA_IPC &&
         lp == IPC_CB_MISC && wp == IPC_CB_MISC_STATUS;
     LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
@@ -1631,12 +1899,28 @@ void Layout(int width, int height) {
         {BUTTON_AUTO, 125, L"AUTO IN/OUT"},
     };
     const bool compactButtons = width < 858;
+    // Reserve the end of the AUTO IN/OUT column for the loop switch.
+    const int loopTop=height-40, loopBottom=loopTop+22;
+    constexpr int iconWidth=28;
+    const int iconGap=compactButtons?7:8;
+    const int loopOffset=compactButtons?14:24;
     int x = left;
     for (const auto& b : specs) {
         const int bw=b.w-(compactButtons?(b.id==BUTTON_LOAD?(width<758?58:55):b.id==BUTTON_AUTO?21:7):0);
         g_buttons.push_back({b.id, {x, 281, x + bw, 309},
             (compactButtons && b.id==BUTTON_LOAD)?L"LOAD WAVE":b.label, (b.id == BUTTON_LOAD || b.id == BUTTON_AUTO)
                 ? !g_selectedPath.empty() : !g_selectedPath.empty() && !!g_wave});
+        if(b.id==BUTTON_START || b.id==BUTTON_END || b.id==BUTTON_DELETE || b.id==BUTTON_AUTO) {
+            const int id=b.id==BUTTON_START?BUTTON_LOOP_IN:b.id==BUTTON_END?BUTTON_LOOP_OUT:
+                b.id==BUTTON_DELETE?BUTTON_HOLD:BUTTON_AUTO_LOOP;
+            const auto label=id==BUTTON_LOOP_IN?L"LOOP IN":id==BUTTON_LOOP_OUT?L"LOOP OUT":
+                id==BUTTON_HOLD?L"HOLD":L"AUTO";
+            const int loopLeft=x+loopOffset;
+            const int loopRight=id==BUTTON_AUTO_LOOP?x+bw-iconWidth-iconGap:loopLeft+bw;
+            if(id==BUTTON_LOOP_IN) footerStatusRight=loopLeft-18;
+            g_buttons.push_back({id,{loopLeft,loopTop,loopRight,loopBottom},label,
+                id==BUTTON_HOLD || (!g_selectedPath.empty() && !!g_wave)});
+        }
         x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
     }
 
@@ -1659,19 +1943,38 @@ void Layout(int width, int height) {
         g_playlistClockLabel = {readoutLeft, 249, readoutRight, 278};
         g_playlistClockValue = {readoutLeft, 281, readoutRight, 309};
     }
-    g_plot = {left, 322, right, std::max(426, height - 82)};
+    const int iconRight=x-7; // Exclude the trailing gap after AUTO IN/OUT.
+    g_buttons.push_back({BUTTON_LOOP_MODULE,{iconRight-iconWidth,loopTop,iconRight,loopBottom},L"",true});
+    const int available=right-iconRight-7;
+    const bool shortTools=available<260;
+    const bool narrow=available<153;
+    const int toolsWidth=narrow?131:shortTools?153:260;
+    const int libraryWidth=narrow?70:shortTools?85:138;
+    g_buttons.push_back({ID_PREF_PLANNER_OPEN,{right-toolsWidth,height-39,right-libraryWidth-7,height-11},
+        narrow?L"PLAN":shortTools?L"PLANNER":L"SET PLANNER",true});
+    g_buttons.push_back({ID_PREF_LIBRARY_OPEN,{right-libraryWidth,height-39,right,height-11},
+        narrow?L"LIBRARY":shortTools?L"CATALOGUE":L"WAVE CATALOGUE",true});
+    g_plot = {left,322,right,std::max(365,height-50)};
 }
 
+bool ToolVisible(int id);
 bool ButtonActive(const Button& b) {
+    if(b.id==ID_PREF_PLANNER_OPEN || b.id==ID_PREF_LIBRARY_OPEN) return ToolVisible(b.id);
+    const Mode edit=g_mode==ModePreview?previewEdit:g_mode;
     return (b.id == BUTTON_PLAYLIST_TOTAL && g_playlistClock) ||
         (b.id == BUTTON_MASTER_AUTO && g_masterAuto) ||
         (b.id == BUTTON_STREAM_DELAY && g_streamDelayEnabled) ||
         (b.id == BUTTON_SEEK && g_mode == ModeSeek) ||
         (b.id == BUTTON_SWITCH && g_mode == ModeSwitch) ||
-        (b.id == BUTTON_START && g_mode == ModeStart) ||
-        (b.id == BUTTON_END && g_mode == ModeEnd) ||
+        (b.id == BUTTON_START && edit==ModeStart) ||
+        (b.id == BUTTON_END && edit==ModeEnd) ||
         (b.id == BUTTON_PREVIEW && g_mode == ModePreview) ||
-        (b.id == BUTTON_DELETE && g_mode == ModeDelete) ||
+        (b.id == BUTTON_DELETE && DeletingMarker()) ||
+        (b.id == BUTTON_LOOP_MODULE && loopModule) ||
+        (b.id == BUTTON_LOOP_IN && edit==ModeLoopIn) ||
+        (b.id == BUTTON_LOOP_OUT && edit==ModeLoopOut) ||
+        (b.id == BUTTON_HOLD && loopRun.hold) ||
+        (b.id == BUTTON_AUTO_LOOP && g_cues.auto_loop) ||
         (b.id == BUTTON_AUTO && g_cues.auto_apply) ||
         (b.id == BUTTON_PLAYING_AUTO && g_playbackCues.auto_apply);
 }
@@ -1679,6 +1982,7 @@ constexpr COLORREF PREVIEW_ORANGE = RGB(255,163,48);
 COLORREF ButtonColor(const Button& b) {
     if (!b.enabled) return RGB(29, 29, 40);
     if (b.id == BUTTON_PREVIEW && ButtonActive(b)) return PREVIEW_ORANGE;
+    if (b.id>=BUTTON_LOOP_IN && b.id<=BUTTON_LOOP_MODULE && ButtonActive(b)) return RGB(110,53,165);
     if (ButtonActive(b)) return RGB(53, 76, 53);
     return b.id == g_hover ? RGB(75, 70, 90) : RGB(53, 51, 68);
 }
@@ -1727,7 +2031,20 @@ void DrawButtons(HDC dc) {
         Line(dc, b.bounds.right - 1, b.bounds.bottom - 1, b.bounds.left, b.bounds.bottom - 1, dark);
         RECT label = b.bounds;
         if (pressed) OffsetRect(&label, 1, 1);
-        if (b.id == BUTTON_PLAYLIST_TOTAL) {
+        if(b.id==BUTTON_LOOP_MODULE) {
+            const LONG x=(label.left+label.right)/2, y=(label.top+label.bottom)/2;
+            HPEN pen=CreatePen(PS_SOLID,1,pressed?RGB(255,235,255):TEXT);
+            HGDIOBJ old=SelectObject(dc,pen);
+            for(LONG d : {-1L,1L}) {
+                const POINT arc[]={{x-8*d,y+d},{x-7*d,y-3*d},{x-4*d,y-6*d},
+                    {x-d,y-7*d},{x+2*d,y-7*d},{x+5*d,y-5*d},{x+8*d,y-d}};
+                const POINT head[]={{x+4*d,y-2*d},{x+8*d,y-d},{x+9*d,y-5*d}};
+                Polyline(dc,arc,7);
+                Polyline(dc,head,3);
+            }
+            SelectObject(dc,old);
+            DeleteObject(pen);
+        } else if (b.id == BUTTON_PLAYLIST_TOTAL) {
             // GDI stopwatch icon: no external asset, font or new dependency.
             const int cx = (label.left + label.right) / 2;
             const int cy = (label.top + label.bottom) / 2 + 1;
@@ -1770,7 +2087,8 @@ void DrawButtons(HDC dc) {
             DeleteObject(pen);
         } else {
             Text(dc, b.text, label, !b.enabled ? RGB(94, 93, 113) :
-                 pressed ? LCD : TEXT, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+                 pressed ? LCD : TEXT, DT_SINGLELINE | DT_CENTER | DT_VCENTER,
+                 (b.id>=BUTTON_LOOP_IN && b.id<=BUTTON_AUTO_LOOP) ? g_loopFont : g_font);
         }
     }
 }
@@ -1779,7 +2097,8 @@ void DrawMarker(HDC dc, int64_t ms, COLORREF color, const wchar_t* label, bool l
     if (ms < 0 || !g_wave) return;
     int x = XAt(ms);
     Line(dc, x, g_plot.top + 2, x, g_plot.bottom - 2, color, large ? 2 : 1);
-    RECT tag{x + 3, g_plot.top + 4, x + 74, g_plot.top + 24};
+    const int tagTop=g_plot.top+(color==RGB(195,128,255)?27:4);
+    RECT tag{x + 3, tagTop, x + 74, tagTop+20};
     if (tag.right > g_plot.right) { tag.left = x - 73; tag.right = x - 2; }
     Text(dc, label, tag, color, DT_LEFT | DT_SINGLELINE);
 }
@@ -1928,6 +2247,8 @@ void DrawWave(HDC dc) {
         Text(dc, harmonic::Camelot(g_wave->harmonicKey), keyRect, RGB(239, 216, 105),
              DT_CENTER | DT_VCENTER | DT_SINGLELINE, g_bigFont);
     }
+    DrawMarker(dc,g_cues.loop_in,RGB(195,128,255),L"LOOP IN");
+    DrawMarker(dc,g_cues.loop_out,RGB(195,128,255),L"LOOP OUT");
     if (g_cues.start_ms >= 0)
         DrawMarker(dc, g_cues.start_ms, START, L"IN");
     if (g_cues.end_ms >= 0)
@@ -1943,8 +2264,9 @@ void DrawWave(HDC dc) {
         int x = XAt(g_playheadMs);
         Line(dc, x, g_plot.top + 1, x, g_plot.bottom - 1, RGB(246, 246, 248), 2);
     }
+    if(g_plot.top!=g_playingPlot.top) return;
     RECT base{inner.left, g_plot.bottom + 10, inner.right, g_plot.bottom + 34};
-    Text(dc, L"0:00", base, MUTED, DT_SINGLELINE | DT_LEFT);
+    Text(dc, TimeLabel(0), base, MUTED, DT_SINGLELINE | DT_LEFT);
     Text(dc, TimeLabel(PlotDuration()), base, MUTED, DT_SINGLELINE | DT_RIGHT);
 }
 
@@ -2034,23 +2356,64 @@ void Paint(HWND hwnd) {
     }
     DrawDelaySlider(dc);
     DrawWave(dc);
-    const auto previewMs=previewPlayer.positionMs.load();
-    if(g_mode==ModePreview && g_wave && previewMs>=0) {
-        const int x=XAt(previewMs);
-        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,PREVIEW_ORANGE,2);
+    const auto cursor=CurrentCursor();
+    const bool showNav=g_wave && cursor.cue>=0;
+    // Starting at NAV is not a seek. Keep this display fallback out of cue placement.
+    const bool openingNav=previewFromNav && wheelTarget<0 && cursor.cue<0 && cursor.pending>=0;
+    const auto anchorMs=openingNav ? cursor.pending : probePreview.anchor;
+    const bool showJump=g_wave && cursor.pending>=0 && anchorMs<0;
+    if(g_wave && anchorMs>=0) {
+        const int x=XAt(anchorMs);
+        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(76,255,126),3);
     }
-    RECT status{22, h - 53, w - 22, h - 31};
-    Text(dc, g_status, status, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
-    RECT tip{22, h - 29, w - 22, h - 7};
-    std::wstring hint = g_mode == ModePreview ? L"PREVIEW : cliquez dans SELECTED TRACK pour ecouter. PREVIEW ou Echap pour arreter."
+    if(showJump) {
+        const int x=XAt(cursor.pending);
+        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,RGB(32,118,255),3);
+    }
+    if(showNav) {
+        const int x=XAt(cursor.cue);
+        const bool listen=g_mode==ModePreview;
+        Line(dc,x,g_plot.top+1,x,g_plot.bottom-1,listen?PREVIEW_ORANGE:RGB(76,255,126),listen?2:3);
+    }
+    // Draw selected-track times over the waveform, including the moving cursor.
+    if(g_wave && !g_wave->rms.empty()) {
+        auto stamp=[&](const std::wstring& value,bool right) {
+            SIZE size{};
+            HGDIOBJ old=SelectObject(dc,g_font);
+            GetTextExtentPoint32W(dc,value.c_str(),static_cast<int>(value.size()),&size);
+            SelectObject(dc,old);
+            const LONG x=right?g_plot.right-10-size.cx-6:g_plot.left+10;
+            RECT label{x,g_plot.bottom-size.cy-10,x+size.cx+6,g_plot.bottom-8};
+            RectFill(dc,label,RGB(22,23,29));
+            Text(dc,value,label,MUTED,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
+        };
+        stamp(TimeLabel(0),false);
+        stamp(TimeLabel(PlotDuration()),true);
+    }
+    RECT status{30,h-44,footerStatusRight,h-6};
+    std::wstring hint = DeletingMarker() ? L"DELETE : cliquez sur un repere. Cliquez de nouveau sur DELETE pour annuler."
+        : g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
         : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
         : g_mode == ModeSwitch ? L"SWITCH : cliquez sur SELECTED TRACK pour lancer ce morceau a cet instant."
         : g_mode == ModeStart ? L"Cliquez sur la waveform pour placer IN."
         : g_mode == ModeEnd ? L"Cliquez sur la waveform pour placer OUT."
-        : g_mode == ModeDelete ? L"DELETE : cliquez sur un repere pour supprimer SANS deplacer la lecture."
-        : L"Lecture protegee : activez SEEK pour sauter. Les anciens reperes restent disponibles pour suppression.";
-    Line(dc, 22, h - 58, w - 22, h - 58, BORDER);
-    Text(dc, hint, tip, MUTED, DT_SINGLELINE | DT_END_ELLIPSIS);
+        : g_mode==ModeLoopIn ? L"Cliquez pour placer LOOP IN."
+        : g_mode==ModeLoopOut ? L"Cliquez pour placer LOOP OUT."
+        : L"";
+    constexpr UINT timeFlags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
+    // Keep NAV at the green anchor until the first headphone timestamp arrives.
+    const auto navMs=showNav ? cursor.cue : anchorMs;
+    if(showJump || navMs>=0) {
+        // Reserve the same space for either label and anchor the fractional digit.
+        RECT label=status, value=status;
+        label.right=label.left+55;
+        value.left=label.right+3;
+        value.right=std::min(value.right,value.left+94);
+        Text(dc,showJump?L"JUMP":L"NAV",label,LCD,timeFlags,g_bigFont);
+        Text(dc,TimeLabel(showJump?cursor.pending:navMs),value,LCD,timeFlags|DT_RIGHT,g_bigFont);
+    } else {
+        Text(dc,hint.empty()?g_status:hint,status,MUTED,DT_WORDBREAK|DT_END_ELLIPSIS|DT_EDITCONTROL);
+    }
     BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
     SelectObject(dc, previousBmp);
     DeleteObject(bitmap);
@@ -2073,6 +2436,8 @@ bool MarkAtX(int x) {
             g_markerIndex = index;
         }
     };
+    inspect(g_cues.loop_in, MarkerLoopIn, -1);
+    inspect(g_cues.loop_out, MarkerLoopOut, -1);
     inspect(g_cues.start_ms, MarkerStart, -1);
     inspect(g_cues.end_ms, MarkerEnd, -1);
     for (size_t i = 0; i < g_cues.marks.size(); ++i)
@@ -2082,6 +2447,8 @@ bool MarkAtX(int x) {
 
 void RemoveMarker() {
     switch (g_marker) {
+    case MarkerLoopIn: g_cues.loop_in=-1; g_cues.auto_loop=false; break;
+    case MarkerLoopOut: g_cues.loop_out=-1; g_cues.auto_loop=false; break;
     case MarkerStart: g_cues.start_ms = -1; break;
     case MarkerEnd: g_cues.end_ms = -1; break;
     case MarkerCue:
@@ -2100,6 +2467,8 @@ bool MoveMarker(int64_t ms) {
     if (!g_wave) return false;
     bool valid = false;
     switch (g_marker) {
+    case MarkerLoopIn: case MarkerLoopOut:
+        valid=wavecue::set_loop(g_cues,g_marker==MarkerLoopIn,ms,PlotDuration()); break;
     case MarkerStart: valid = wavecue::set_start(g_cues, ms, PlotDuration()); break;
     case MarkerEnd: valid = wavecue::set_end(g_cues, ms, PlotDuration()); break;
     case MarkerCue:
@@ -2113,9 +2482,77 @@ bool MoveMarker(int64_t ms) {
     return valid;
 }
 
-void ActivateButton(int id) {
-    if(g_mode==ModePreview && (id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK ||
-        id==BUTTON_START || id==BUTTON_END || id==BUTTON_DELETE)) StopPreview();
+void ToggleTool(int id);
+#include "navigation.inc"
+
+void ActivateButton(int id, bool shifted=false) {
+    if(id==BUTTON_LOOP_MODULE) {
+        if(g_dragging || g_playlistClockInTick) return;
+        loopModule=!loopModule;
+        loopRun={};
+        KillTimer(g_hwnd,loopTimer);
+        KillTimer(g_hwnd,TIMER_PLAYLIST_TOTAL);
+        g_playlistClock.reset();
+        g_playlistTotal=-1;
+        g_playlistPartial=false;
+        g_status=loopModule?L"Lecture des boucles active.":L"Boucles ignorees en lecture.";
+        if(!WritePrivateProfileStringW(L"Navigation",L"LoopModule",loopModule?L"1":L"0",
+            (g_dataDir+L"\\preview.ini").c_str()))
+            g_status=L"LOOP : sauvegarde impossible.";
+        RefreshButtonLayout();
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
+    const bool loopBoundary=id==BUTTON_LOOP_IN || id==BUTTON_LOOP_OUT;
+    if((id==BUTTON_START || id==BUTTON_END || loopBoundary) &&
+       (g_mode==ModePreview || CursorVisible())) {
+        const auto ms=CurrentCursor().cue;
+        const auto path=g_selectedPath;
+        const auto row=g_selectedIndex;
+        SelectPlaylistItem();
+        if(row!=g_selectedIndex || path!=g_selectedPath) return;
+        if(g_mode==ModePreview && !shifted) {
+            const Mode target=loopBoundary ? (id==BUTTON_LOOP_IN?ModeLoopIn:ModeLoopOut)
+                                           : (id==BUTTON_START?ModeStart:ModeEnd);
+            previewEdit=previewEdit==target?ModeNone:target;
+            ClearMarker();
+            InvalidateRect(g_hwnd,nullptr,FALSE);
+        } else {
+            previewEdit=ModeNone;
+            if(loopBoundary) PlaceLoop(id==BUTTON_LOOP_IN,ms);
+            else PlaceCursorCue(id==BUTTON_START,ms);
+            InvalidateRect(g_hwnd,nullptr,FALSE);
+        }
+        return;
+    }
+    if(id>=BUTTON_LOOP_IN && id<=BUTTON_AUTO_LOOP) {
+        if(id==BUTTON_HOLD && !loopModule) {
+            g_status=L"HOLD : LOOP OFF";
+            InvalidateRect(g_hwnd,nullptr,FALSE);
+            return;
+        }
+        if(id==BUTTON_HOLD && loopRun.hold) { ToggleLoopHold(); return; }
+        const auto path=g_selectedPath;
+        SelectPlaylistItem();
+        if(path!=g_selectedPath) return;
+        if(id==BUTTON_HOLD) { ToggleLoopHold(); return; }
+        if(id==BUTTON_AUTO_LOOP) { ToggleAutoLoop(); return; }
+        const auto mode=id==BUTTON_LOOP_IN?ModeLoopIn:ModeLoopOut;
+        g_mode=g_mode==mode?ModeNone:mode;
+        ClearMarker();
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
+    if(g_mode==ModePreview && id==BUTTON_DELETE) {
+        previewEdit=previewEdit==ModeDelete?ModeNone:ModeDelete;
+        g_status=previewEdit==ModeDelete ? L"DELETE : choisissez un repere." : L"PREVIEW";
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
+    if(id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK || id==BUTTON_DELETE)
+        ResetWheel();
+    if(id==ID_PREF_PLANNER_OPEN || id==ID_PREF_LIBRARY_OPEN) {ToggleTool(id);return;}
+    if(g_mode==ModePreview && (id==BUTTON_LOAD || id==BUTTON_SWITCH || id==BUTTON_SEEK)) StopPreview();
     switch (id) {
     case BUTTON_PREVIEW:
         if(g_mode==ModePreview) {
@@ -2128,7 +2565,11 @@ void ActivateButton(int id) {
         } else {
             ClearMarker();
             g_mode=ModePreview;
-            g_status=L"PREVIEW : cliquez dans la waveform du titre selectionne.";
+            if(CursorVisible()) {
+                previewFromNav=true;
+                previewPlayer.start(g_selectedPath,previewEndpoint,navigation.position);
+                g_status=L"PREVIEW";
+            } else g_status=L"PREVIEW : cliquez dans la waveform du titre selectionne.";
         }
         break;
     case BUTTON_PLAYLIST_TOTAL: StartPlaylistClock(g_hwnd); break;
@@ -2143,6 +2584,9 @@ void ActivateButton(int id) {
         break;
     case BUTTON_MASTER_AUTO:
         g_masterAuto = !g_masterAuto;
+        loopRun.hold=false;
+        loopRun.previous=-1;
+        loopRun.seekDeadline=0;
         g_cueHookAuto.store(g_masterAuto && g_earlyInEnabled);
         if (!g_masterAuto) {
             g_earlyRequest.store(0);
@@ -2156,8 +2600,8 @@ void ActivateButton(int id) {
         g_skipSent = g_masterAuto && g_playbackCues.end_ms >= 0 &&
                      g_playheadMs >= g_playbackCues.end_ms;
         g_status = g_masterAuto
-            ? L"Auto IN/OUT global actif. Les reglages des chansons sont conserves."
-            : L"Auto IN/OUT global suspendu. Lecture Winamp normale.";
+            ? L"Auto IN/OUT et boucles actifs. Les reglages des chansons sont conserves."
+            : L"Auto IN/OUT et boucles suspendus. Lecture Winamp normale.";
         RefreshButtonLayout();
         break;
     case BUTTON_LOAD: RequestLoad(); break;
@@ -2251,18 +2695,38 @@ void ClickPlot(POINT pt) {
     if (!g_wave || !IsInPlot(pt)) return;
     // SEEK is armed for the playing panel only.
     if (g_mode == ModeSeek) return;
+    // Consume the placement before ResetWheel or preview seeking.
+    const bool loopBoundary=previewEdit==ModeLoopIn || previewEdit==ModeLoopOut;
+    if(g_mode==ModePreview && (previewEdit==ModeStart || previewEdit==ModeEnd || loopBoundary)) {
+        const bool start=previewEdit==ModeStart || previewEdit==ModeLoopIn;
+        SelectPlaylistItem();
+        if(g_mode!=ModePreview || !g_wave) return;
+        const auto ms=MsAt(pt.x);
+        const bool placed=loopBoundary?PlaceLoop(start,ms):PlaceCursorCue(start,ms);
+        if(placed) previewEdit=ModeNone;
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
+    // A delete click (including a miss) must never seek or cancel a queued jump.
+    if (DeletingMarker()) {
+        if (MarkAtX(pt.x)) {
+            previewEdit=ModeNone;
+            RemoveMarker();
+        } else g_status = L"Pour supprimer, cliquez sur une ligne coloree.";
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    ResetWheel();
     const int64_t ms = MsAt(pt.x);
     if(g_mode==ModePreview) {
         previewPlayer.start(g_selectedPath,previewEndpoint,ms);
-        g_status=L"PREVIEW : "+TimeLabel(ms);
+        g_status=L"PREVIEW";
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return;
     }
     bool ok = true;
-    if (g_mode == ModeDelete) {
-        if (MarkAtX(pt.x)) RemoveMarker();
-        else g_status = L"Pour supprimer, cliquez sur une ligne coloree.";
-        InvalidateRect(g_hwnd, nullptr, FALSE);
+    if(g_mode==ModeLoopIn || g_mode==ModeLoopOut) {
+        if(PlaceLoop(g_mode==ModeLoopIn,ms)) g_mode=ModeNone;
         return;
     }
     if (g_mode == ModeSwitch) {
@@ -2299,7 +2763,7 @@ void ClickPlot(POINT pt) {
             SetCapture(g_hwnd);
         } else {
             ClearMarker();
-            g_status = L"Lecture protegee : activez SEEK avant un deplacement.";
+            g_status.clear();
         }
         InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
@@ -2398,6 +2862,40 @@ void SaveAnalysisPreferences() {
 
 #include "set_planner.inc"
 #include "wave_library.inc"
+
+bool IsNavigationTool(HWND window) {
+    // Check owners too, so popups of an excluded tool keep normal scrolling.
+    for(HWND w=window; w; w=GetWindow(w,GW_OWNER)) {
+        if(w==spWindow || w==wlWindow || w==g_propertiesHwnd) return true;
+        if(w==g_hwnd || w==g_winamp || w==playlistWindow) break;
+        if(GetClassLongPtrW(w,GCW_ATOM)==32770) return true; // standard dialog
+    }
+    return false;
+}
+
+HWND ToolWindow(int id) {
+    return id==ID_PREF_PLANNER_OPEN ? spWindow : wlWindow;
+}
+bool ToolVisible(int id) {
+    HWND tool=ToolWindow(id);
+    return tool && IsWindowVisible(tool) && !IsIconic(tool);
+}
+void RefreshToolButtons() {
+    static int previous=-1;
+    const int state=(ToolVisible(ID_PREF_PLANNER_OPEN)?1:0) |
+                    (ToolVisible(ID_PREF_LIBRARY_OPEN)?2:0);
+    if(previous==state) return;
+    previous=state;
+    for(const auto& button:g_buttons)
+        if(button.id==ID_PREF_PLANNER_OPEN || button.id==ID_PREF_LIBRARY_OPEN)
+            InvalidateRect(g_hwnd,&button.bounds,FALSE);
+}
+void ToggleTool(int id) {
+    if(ToolVisible(id)) SendMessageW(ToolWindow(id),WM_CLOSE,0,0);
+    else if(id==ID_PREF_PLANNER_OPEN) ShowSetPlanner();
+    else ShowWaveLibrary();
+    RefreshToolButtons();
+}
 
 void CancelBatch() {
     {
@@ -2704,9 +3202,9 @@ void ShowPropertiesPage(int page) {
         WlIndexStatus();
     } else if(page==5) {
         AddPrefControl(SS_LEFT,L"STATIC",L"Audio Preview",218,20,420,24);
-        AddPrefControl(SS_LEFT,L"STATIC",L"Headphone output (WASAPI)",219,66,420,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Headphone output (WASAPI)",219,49,420,24);
         HWND outputs=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,L"COMBOBOX",L"",
-            219,94,421,235,ID_PREVIEW_DEVICE);
+            219,72,421,235,ID_PREVIEW_DEVICE);
         previewDevices=audition::devices();
         SendMessageW(outputs,CB_ADDSTRING,0,(LPARAM)L"Disabled - select an output");
         int selected=0;
@@ -2718,22 +3216,59 @@ void ShowPropertiesPage(int page) {
             if(dev.id==previewEndpoint) selected=int(idx);
         }
         SendMessageW(outputs,CB_SETCURSEL,selected,0);
-        AddPrefControl(SS_LEFT,L"STATIC",L"Preview volume",219,150,420,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Preview volume",219,121,155,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Fixed step per notch",389,121,245,24);
+        HWND wheel=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,L"COMBOBOX",L"",
+            389,145,180,230,ID_WHEEL_STEP);
+        for(int step:wheelSteps) {
+            auto label=step<1000?std::to_wstring(step)+L" ms":std::to_wstring(step/1000)+(step%1000?L".5 s":L" s");
+            SendMessageW(wheel,CB_ADDSTRING,0,(LPARAM)label.c_str());
+        }
+        SendMessageW(wheel,CB_SETCURSEL,wheelIndex,0);
+        HWND reverse=AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP,L"BUTTON",
+            L"Invert mouse wheel direction",219,177,425,24,ID_WHEEL_INVERT);
+        SendMessageW(reverse,BM_SETCHECK,invertPreviewWheel?BST_CHECKED:BST_UNCHECKED,0);
         HWND volume=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,L"COMBOBOX",L"",
-            219,177,130,230,ID_PREVIEW_VOLUME);
+            219,145,130,230,ID_PREVIEW_VOLUME);
         for(int i=0;i<=100;i+=5) {
             const auto label=std::to_wstring(i)+L" %";
             SendMessageW(volume,CB_ADDSTRING,0,(LPARAM)label.c_str());
         }
         SendMessageW(volume,CB_SETCURSEL,previewPlayer.volume.load()/5,0);
-        AddPrefControl(SS_LEFT,L"STATIC",
-            L"Choose a different output from your live Winamp mix.\r\n"
-            L"PREVIEW then click the selected waveform to listen.\r\n"
-            L"Click again to seek. PREVIEW or Esc stops playback.\r\n"
-            L"If the output is unavailable, preview stops.",
-            219,237,425,115);
-        if(!selected && !previewEndpoint.empty())
-            AddPrefControl(SS_LEFT,L"STATIC",L"Saved output disconnected or unavailable.",219,355,423,40);
+        HWND accel=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Accelerate wheel by rotation speed",219,201,425,24,ID_ACCEL);
+        SendMessageW(accel,BM_SETCHECK,accelerateWheel?BST_CHECKED:BST_UNCHECKED,0);
+        EnableWindow(wheel,!accelerateWheel);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Wheel timing (ms between notches)",219,232,425,22);
+        int i=0;
+        for(const auto& field:timingFields) {
+            const int x=219+218*(i%2), y=257+29*(i/2);
+            AddPrefControl(SS_LEFT,L"STATIC",field.label,x,y+2,135,22);
+            HWND box=AddPrefControl(WS_BORDER|WS_TABSTOP|ES_NUMBER|ES_CENTER,L"EDIT",
+                std::to_wstring(wheelTiming.*field.member).c_str(),x+137,y,61,23,ID_TIMING_FIRST+i);
+            SendMessageW(box,EM_SETLIMITTEXT,4,0);
+            ++i;
+        }
+        AddPrefControl(BS_OWNERDRAW|WS_TABSTOP,L"BUTTON",L"Apply timing",219,347,194,28,ID_TIMING_APPLY);
+        AddPrefControl(BS_OWNERDRAW|WS_TABSTOP,L"BUTTON",L"Reset timing",437,347,198,28,ID_TIMING_RESET);
+        AddPrefControl(SS_LEFT,L"STATIC",!selected && !previewEndpoint.empty()?
+            L"Saved output disconnected or unavailable.":
+            L"Shift + wheel or Shift + middle click: preview. Esc: stop.",219,384,430,24);
+    } else if(page==6) {
+        AddPrefControl(SS_LEFT,L"STATIC",L"Technical Preferences",218,20,420,24);
+        HWND apiBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Enable local control API (experimental)",219,67,425,25,ID_CONTROL);
+        SendMessageW(apiBox,BM_SETCHECK,controlEnabled?BST_CHECKED:BST_UNCHECKED,0);
+        HWND guard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Block Winamp volume changes by mouse wheel",219,151,425,25,ID_PROTECT_VOLUME);
+        SendMessageW(guard,BM_SETCHECK,protectWheelVolume?BST_CHECKED:BST_UNCHECKED,0);
+        HWND clickGuard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Block double-click playback in Playlist Editor",219,184,425,25,ID_BLOCK_DOUBLE_CLICK);
+        SendMessageW(clickGuard,BM_SETCHECK,blockPlaylistDoubleClick?BST_CHECKED:BST_UNCHECKED,0);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Enable only on a trusted desktop.",237,98,408,24);
+        AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
+            L"Winamp input routing available.":
+            L"Warning: wheel routing or protection unavailable.",219,231,430,44);
     } else {
         AddPrefControl(SS_LEFT, L"STATIC", L"WaveCue - About",
             218, 20, 420, 24);
@@ -2758,13 +3293,58 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     switch (message) {
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
-        if (id == ID_PROPERTIES_CLOSE) { DestroyWindow(hwnd); return 0; }
+        if (id == ID_PROPERTIES_CLOSE) { SendMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
+        if(id==ID_TECH_PAGE) {ShowPropertiesPage(6);return 0;}
+        if((id==ID_TIMING_APPLY || id==ID_TIMING_RESET) && HIWORD(wparam)==BN_CLICKED) {
+            wavecue::WheelTiming next;
+            if(id==ID_TIMING_APPLY) {
+                int i=0;
+                for(const auto& field:timingFields)
+                    next.*field.member=int(GetDlgItemInt(hwnd,ID_TIMING_FIRST+i++,nullptr,FALSE));
+                if(!next.valid(mouseRampMs)) {
+                    const auto note=L"Fast < Medium from <= Medium to < Fine < "+
+                        std::to_wstring(mouseRampMs)+L" ms.\nLaunch pause: 1 to "+
+                        std::to_wstring(mouseRampMs)+L" ms. Seek delay: 10 to 2000 ms.";
+                    MessageBoxW(hwnd,note.c_str(),L"Check wheel timing",MB_OK|MB_ICONWARNING);
+                    return 0;
+                }
+            }
+            const auto file=g_dataDir+L"\\preview.ini";
+            int i=0;
+            for(const auto& field:timingFields) {
+                const int value=next.*field.member;
+                if(!WritePrivateProfileStringW(L"Navigation",field.key,std::to_wstring(value).c_str(),file.c_str())) {
+                    MessageBoxW(hwnd,L"Could not save all timing values.",L"Audio Preview",MB_OK|MB_ICONWARNING);
+                    return 0;
+                }
+                SetDlgItemInt(hwnd,ID_TIMING_FIRST+i++,value,FALSE);
+            }
+            wheelTiming=next;
+            navigation.direction=0;
+            return 0;
+        }
+        if((id==ID_ACCEL || id==ID_CONTROL || id==ID_PROTECT_VOLUME || id==ID_BLOCK_DOUBLE_CLICK) && HIWORD(wparam)==BN_CLICKED) {
+            const bool checked=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
+            if(id==ID_BLOCK_DOUBLE_CLICK) blockPlaylistDoubleClick=checked;
+            else if(id==ID_PROTECT_VOLUME) protectWheelVolume=checked;
+            else if(id==ID_CONTROL) controlEnabled=checked;
+            else { accelerateWheel=checked; navigation.direction=0; EnableWindow(GetDlgItem(hwnd,ID_WHEEL_STEP),!checked); }
+            SavePreview();
+            return 0;
+        }
+        if(id==ID_WHEEL_INVERT && HIWORD(wparam)==BN_CLICKED) {
+            invertPreviewWheel=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
+            wheelRemainder=0;
+            SavePreview();
+            return 0;
+        }
         if(id==ID_PREVIEW_PAGE) {ShowPropertiesPage(5);return 0;}
-        if((id==ID_PREVIEW_DEVICE || id==ID_PREVIEW_VOLUME) && HIWORD(wparam)==CBN_SELCHANGE) {
+        if((id==ID_PREVIEW_DEVICE || id==ID_PREVIEW_VOLUME || id==ID_WHEEL_STEP) && HIWORD(wparam)==CBN_SELCHANGE) {
             HWND combo=reinterpret_cast<HWND>(lparam);
             const LRESULT idx=SendMessageW(combo,CB_GETCURSEL,0,0);
             if(idx<0) return 0;
-            if(id==ID_PREVIEW_VOLUME) previewPlayer.volume=std::clamp<int>(int(idx)*5,0,100);
+            if(id==ID_WHEEL_STEP) wheelIndex=std::clamp<int>(int(idx),0,wheelLast);
+            else if(id==ID_PREVIEW_VOLUME) previewPlayer.volume=std::clamp<int>(int(idx)*5,0,100);
             else {
                 StopPreview();
                 const auto key=SendMessageW(combo,CB_GETITEMDATA,idx,0);
@@ -2837,10 +3417,11 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             g_propertiesPage == 0 ? ID_PREF_GENERAL :
             g_propertiesPage == 1 ? ID_PREF_ANALYSIS :
             g_propertiesPage == 2 ? ID_PREF_PLANNER :
-            g_propertiesPage == 4 ? ID_PREF_LIBRARY : g_propertiesPage==5 ? ID_PREVIEW_PAGE : ID_PREF_ABOUT);
+            g_propertiesPage == 4 ? ID_PREF_LIBRARY : g_propertiesPage==5 ? ID_PREVIEW_PAGE :
+            g_propertiesPage==6 ? ID_TECH_PAGE : ID_PREF_ABOUT);
         const bool nav = item->CtlID == ID_PREF_GENERAL ||
             item->CtlID == ID_PREF_ANALYSIS || item->CtlID == ID_PREF_PLANNER ||
-             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREVIEW_PAGE || item->CtlID == ID_PREF_ABOUT;
+             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREVIEW_PAGE || item->CtlID == ID_TECH_PAGE || item->CtlID == ID_PREF_ABOUT;
         const bool pressed = (item->itemState & ODS_SELECTED) != 0;
         HBRUSH background = CreateSolidBrush(
             pressed ? RGB(53, 76, 53) : selected && nav ? RGB(53, 76, 53) :
@@ -2903,6 +3484,8 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_DESTROY:
         g_propertyPageControls.clear();
         g_batchProgressLabel = nullptr;
+        g_indexProgressLabel = nullptr;
+        g_analysisMetricsLabel = nullptr;
         g_earlyInDiagnosticLabel = nullptr;
         if (g_propertiesHwnd == hwnd) g_propertiesHwnd = nullptr;
         return 0;
@@ -2931,30 +3514,46 @@ void ShowPropertiesWindow() {
     RECT owner{};
     if (g_hwnd) GetWindowRect(g_hwnd, &owner);
     if (!g_propertiesBrush) g_propertiesBrush = CreateSolidBrush(RGB(47, 47, 64));
+    // Keep a common footer below the tallest page (418 px).
+    constexpr DWORD style=WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    RECT bounds{0,0,680,480};
+    if(!AdjustWindowRectEx(&bounds,style,FALSE,WS_EX_TOOLWINDOW)) return;
     HWND dialog = CreateWindowExW(WS_EX_TOOLWINDOW, className,
-        L"WaveCue Preferences", WS_POPUP | WS_CAPTION | WS_SYSMENU,
-        owner.left + 90, owner.top + 90, 690, 475, g_hwnd, nullptr,
+        L"WaveCue Preferences", style,
+        owner.left + 90, owner.top + 90, bounds.right-bounds.left, bounds.bottom-bounds.top,
+        g_hwnd, nullptr,
         g_plugin.hDllInstance, nullptr);
     if (!dialog) return;
     g_propertiesHwnd = dialog;
     const struct { const wchar_t* title; int id; } tabs[] = {
-        {L"General Preferences", ID_PREF_GENERAL},
-        {L"Analysis", ID_PREF_ANALYSIS},
         {L"Set Planner", ID_PREF_PLANNER},
         {L"Wave Catalogue", ID_PREF_LIBRARY},
+        {L"General Preferences", ID_PREF_GENERAL},
+        {L"Analysis", ID_PREF_ANALYSIS},
         {L"Audio Preview", ID_PREVIEW_PAGE},
+        {L"Technical", ID_TECH_PAGE},
         {L"About WaveCue", ID_PREF_ABOUT}
     };
     for (const auto& tab : tabs) {
         const int i=static_cast<int>(&tab-tabs);
         HWND button = CreateWindowExW(0, L"BUTTON", tab.title,
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            17, 39 + i * 35, 168, 29, dialog,
+            17, 39 + i * 35 + (i>=2?14:0), 168, 29, dialog,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(tab.id)),
             g_plugin.hDllInstance, nullptr);
         if (button && g_font)
             SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
     }
+    // Like the tabs, this button survives page changes.
+    RECT client{};
+    GetClientRect(dialog,&client);
+    HWND closeButton=CreateWindowExW(0,L"BUTTON",L"Close",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        client.right-128,client.bottom-54,100,29,dialog,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_PROPERTIES_CLOSE)),
+        g_plugin.hDllInstance,nullptr);
+    if(closeButton && g_font)
+        SendMessageW(closeButton,WM_SETFONT,reinterpret_cast<WPARAM>(g_font),TRUE);
     ShowPropertiesPage(g_propertiesPage);
     ShowWindow(dialog, SW_SHOW);
     UpdateWindow(dialog);
@@ -2972,6 +3571,8 @@ void ShowPropertiesMenu(HWND hwnd, POINT pt) {
 }
 
 LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    static const UINT controlMessage=RegisterWindowMessageW(wavecue::control::message);
+    if(controlMessage && message==controlMessage) return ControlRequest(wparam,lparam);
     switch (message) {
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
@@ -3009,18 +3610,137 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         Layout(LOWORD(lparam), HIWORD(lparam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_ACTIVATE:
+    case WM_ACTIVATEAPP:
+        if(message==WM_ACTIVATEAPP && !wparam) UpdateMouseRouting(false);
+        PostMessageW(hwnd,WM_WAVE_INPUT_UPDATE,0,0);
+        break;
+    case WM_WAVE_INPUT_UPDATE:
+        UpdateMouseRouting(NavigationForeground());
+        return 0;
+    case WM_WAVE_PROBE_END:
+        if((wparam & MK_SHIFT) && NavigationForeground()) KeepProbePlaying();
+        else EndProbe();
+        return 0;
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK:
+    case WM_WAVE_PROBE: {
+        if(!NavigationForeground()) return 0;
+        const bool keep=(wparam & MK_SHIFT)!=0;
+        // A short Shift-click can be fully released before this message runs.
+        if(message==WM_WAVE_PROBE && lparam && !routedMiddleDown && !keep) return 0;
+        if(g_mode!=ModeNone || g_dragging || g_delayDragging || GetCapture()) return 0;
+        SelectPlaylistItem();
+        if(!g_wave || !CursorVisible()) return 0;
+        if(!wavecue::preview::can_open(g_selectedPath,previewEndpoint)) {
+            g_status=L"PREVIEW : choisissez un titre local et une sortie casque.";
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
+        SetCapture(hwnd);
+        if(GetCapture()!=hwnd) return 0;
+        if(!probePreview.begin(navigation,GetTickCount(),cursorTimeout)) {
+            ReleaseCapture();
+            return 0;
+        }
+        ClearMarker();
+        g_mode=ModePreview;
+        previewPlayer.start(g_selectedPath,previewEndpoint,probePreview.anchor);
+        if(keep) KeepProbePlaying();
+        g_status=L"PREVIEW";
+        InvalidateRect(hwnd,nullptr,FALSE);
+        return 0;
+    }
+    case WM_MBUTTONUP:
+        if(probePreview.active() && (wparam & MK_SHIFT) && NavigationForeground()) {
+            KeepProbePlaying();
+            return 0;
+        }
+        [[fallthrough]];
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+        if(probePreview.active()) {
+            EndProbe();
+            return 0;
+        }
+        break;
+    case WM_WAVE_HOVER_WHEEL:
+    case WM_MOUSEWHEEL: {
+        if(!NavigationForeground() || g_dragging || g_delayDragging || probePreview.active()) return 0;
+        const DWORD wheelTime=message==WM_WAVE_HOVER_WHEEL?
+            static_cast<DWORD>(lparam):GetTickCount();
+        SelectPlaylistItem();
+        if(g_mode!=ModePreview && g_mode!=ModeNone) return 0;
+        const bool shifted=(wparam & MK_SHIFT)!=0;
+        if(!g_wave && !shifted) return 0;
+        wheelRemainder+=GET_WHEEL_DELTA_WPARAM(wparam);
+        const int steps=(invertPreviewWheel?-1:1)*(wheelRemainder/WHEEL_DELTA);
+        wheelRemainder%=WHEEL_DELTA;
+        if(!steps) return 0;
+        const bool startPreview=shifted && g_mode==ModeNone;
+        if(startPreview) {
+            if(!wavecue::preview::can_open(g_selectedPath,previewEndpoint)) {
+                g_status=L"PREVIEW : choisissez un titre local et une sortie casque.";
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
+            ClearMarker();
+            g_mode=ModePreview;
+            if(!g_wave) {
+                // Audition immediately while the selected waveform is being built.
+                previewPlayer.start(g_selectedPath,previewEndpoint,0);
+                if(!SelectedLoading()) RequestLoad();
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
+        }
+        if(!NavigateSelected(steps,false,wheelTime) && startPreview) StopPreview();
+        return 0;
+    }
     case WM_TIMER:
+        if(wparam==previewDisplayTimer) {
+            if(previewDisplayActive) PollPreview(hwnd);
+            return 0;
+        }
+        if(wparam==loopTimer) {
+            KillTimer(hwnd,loopTimer);
+            PollWinamp();
+            return 0;
+        }
+        if(wparam==wheelTimer) {
+            if(wheelTarget<0 || GetTickCount()-lastWheelTick<pendingSeekDelay) return 0;
+            SelectPlaylistItem();
+            if(wheelTarget<0) return 0;
+            const auto target=wheelTarget;
+            KillTimer(hwnd,wheelTimer);
+            wheelTarget=-1;
+            previewFromNav=false;
+            if(g_mode==ModePreview && g_wave && !g_selectedPath.empty()) {
+                previewPlayer.start(g_selectedPath,previewEndpoint,target);
+                g_status=L"PREVIEW";
+            }
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
         if (wparam == TIMER_PLAYLIST_TOTAL) {
             TickPlaylistClock(hwnd);
             return 0;
         }
         if (wparam == TIMER_POLL) {
+            UpdateMouseRouting(NavigationForeground());
             const std::wstring selectedBefore = g_selectedPath;
             const auto oldPlayhead = g_playheadMs;
+            if(!IsWindow(playlistWindow))
+                playlistWindow=reinterpret_cast<HWND>(SendMessageW(g_winamp,WM_WA_IPC,1,260));
             SelectPlaylistItem();
             PollWinamp();
             UpdateCueGateStatus();
-            PollPreview(hwnd);
+            if(!previewDisplayActive) PollPreview(hwnd);
+            if(navigation.position>=0 && !CursorVisible()) {
+                navigation={};
+                InvalidateRect(hwnd,nullptr,FALSE);
+            }
+            RefreshToolButtons();
             if (selectedBefore == g_selectedPath &&
                 (oldPlayhead != g_playheadMs || SelectedLoading()))
                 InvalidateRect(hwnd, &g_plot, FALSE);
@@ -3034,14 +3754,16 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         WlIndexStatus();
         return 0;
     case WM_LBUTTONDOWN: {
+        if(probePreview.active()) return 0;
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         if (pt.x >= 22 && pt.x < 142 && pt.y >= 5 && pt.y < 39) {
-            ShowPropertiesWindow();
+            if(IsWindow(g_propertiesHwnd)) SendMessageW(g_propertiesHwnd,WM_CLOSE,0,0);
+            else ShowPropertiesWindow();
             return 0;
         }
         SetFocus(hwnd);
         int button = ButtonUnder(pt);
-        if (button) ActivateButton(button);
+        if (button) ActivateButton(button,(wparam & MK_SHIFT)!=0);
         else if (ClickBpmBadge(pt)) return 0;
         else if (g_mode == ModeSeek && PtInRect(&g_playingPlot, pt) &&
                  g_playingWave && g_playingWave->duration_ms > 0) {
@@ -3111,12 +3833,19 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     }
     case WM_KEYDOWN:
         if (wparam == VK_ESCAPE) {
+            loopRun.hold=false;
+            ResetWheel();
             if(g_mode==ModePreview) {StopPreview();g_status=L"PREVIEW : arrete.";}
             g_mode = ModeNone;
             ClearMarker();
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (wparam == VK_DELETE) {
-            if(g_mode==ModePreview) StopPreview();
+            if(probePreview.active()) return 0;
+            if(g_mode==ModePreview) {
+                if(!(lparam & (1L<<30))) ActivateButton(BUTTON_DELETE);
+                return 0;
+            }
+            ResetWheel();
             if (g_marker != MarkerNone) RemoveMarker();
             else {
                 g_mode = ModeDelete;
@@ -3131,11 +3860,15 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_ERASEBKGND:
         return 1;
     case WM_CLOSE:
+        UpdateMouseRouting(false);
+        loopRun.hold=false;
         StopPreview();
         ShowWindow(hwnd, SW_HIDE);
         return 0;
     case WM_DESTROY:
+        UpdateMouseRouting(false);
         StopPreview();
+        KillTimer(hwnd,loopTimer);
         KillTimer(hwnd, TIMER_POLL);
         KillTimer(hwnd, TIMER_PLAYLIST_TOTAL);
         g_playlistClock.reset();
@@ -3179,6 +3912,9 @@ static int PluginInit() {
     g_font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                          DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    g_loopFont = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                         DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     g_bigFont = CreateFontW(-19, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                             DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
@@ -3187,8 +3923,9 @@ static int PluginInit() {
                               1030, 670, nullptr, nullptr, g_plugin.hDllInstance, nullptr);
     if (!g_hwnd) {
         DeleteObject(g_font);
+        DeleteObject(g_loopFont);
         DeleteObject(g_bigFont);
-        g_font = g_bigFont = nullptr;
+        g_font = g_loopFont = g_bigFont = nullptr;
         UnregisterClassW(cls.lpszClassName, g_plugin.hDllInstance);
         return 1;
     }
@@ -3203,14 +3940,19 @@ static int PluginInit() {
         DestroyWindow(g_hwnd);
         g_hwnd = nullptr;
         DeleteObject(g_font);
+        DeleteObject(g_loopFont);
         DeleteObject(g_bigFont);
-        g_font = g_bigFont = nullptr;
+        g_font = g_loopFont = g_bigFont = nullptr;
         UnregisterClassW(cls.lpszClassName, g_plugin.hDllInstance);
         return 1;
     }
     // Hook the official 5.x playback-status notification on the same UI thread.
     // This removes up to 170 ms of polling latency at the beginning of a song.
     g_winampSubclassInstalled = SetWindowSubclass(g_winamp, WinampEventProc, 1, 0) != FALSE;
+    // Winamp SDK IPC_GETWND_PE = 1, IPC_GETWND = 260.
+    playlistWindow=reinterpret_cast<HWND>(SendMessageW(g_winamp,WM_WA_IPC,1,260));
+    if(!IsWindow(playlistWindow)) playlistWindow=nullptr;
+    wheelHook=SetWindowsHookExW(WH_GETMESSAGE,WaveWheelProc,nullptr,GetCurrentThreadId());
     // The general-purpose plugin can initialize before the output module.
     SelectPlaylistItem();
     PollWinamp();
@@ -3227,6 +3969,8 @@ static void PluginConfig() {
 }
 
 static void PluginQuit() {
+    UpdateMouseRouting(false);
+    if(wheelHook) { UnhookWindowsHookEx(wheelHook); wheelHook=nullptr; }
     previewPlayer.shutdown();
     RemoveCueOutputGate();
     if (g_winampSubclassInstalled && g_winamp && IsWindow(g_winamp)) {
@@ -3261,9 +4005,10 @@ static void PluginQuit() {
     if (g_hwnd) DestroyWindow(g_hwnd);
     g_hwnd = nullptr;
     if (g_font) DeleteObject(g_font);
+    if (g_loopFont) DeleteObject(g_loopFont);
     if (g_bigFont) DeleteObject(g_bigFont);
     if (g_lcdDotBrush) DeleteObject(g_lcdDotBrush);
     g_lcdDotBrush = nullptr;
-    g_font = g_bigFont = nullptr;
+    g_font = g_loopFont = g_bigFont = nullptr;
     UnregisterClassW(L"WinampWaveCueWindow1", g_plugin.hDllInstance);
 }
