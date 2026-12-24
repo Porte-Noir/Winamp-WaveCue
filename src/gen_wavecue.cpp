@@ -418,6 +418,7 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 
 constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
 constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
+constexpr int ID_EARLY_PAGE=1259;
 constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
 wavecue::WheelTiming wheelTiming;
 struct TimingField {
@@ -1310,11 +1311,7 @@ void UpdateEarlyInDiagnostic(bool force=false) {
     const wavecue::CueDiagnostic state{g_earlyInEnabled,g_masterAuto,
         g_earlyInEnabled ? CurrentCueOutput() : wavecue::CueOutputSelection::Unknown,
         g_attachedOutputAbi,g_cueGateStatus==CueGateStatus::Waiting,attached,kCueDecoderCount};
-    if(g_propertiesPage==0) {
-        SetCueDiagnosticText(g_earlyInDiagnosticLabel,state.summary().c_str());
-        return;
-    }
-    SetCueDiagnosticText(g_earlyInDiagnosticLabel,state.output().c_str());
+    SetCueDiagnosticText(g_earlyInDiagnosticLabel,state.summary().c_str());
     for(size_t i=0;i<kCueDecoderCount;++i) {
         const auto& decoder=g_cueDecoders[i];
         HWND label=GetDlgItem(g_propertiesHwnd,ID_CUE_DECODER_FIRST+static_cast<int>(i));
@@ -3226,26 +3223,16 @@ void ShowPropertiesPage(int page) {
             L"Analyse automatiquement les nouveaux titres locaux.\r\n"
             L"Les fichiers deja en cache s'affichent immediatement.",
             237, 96, 415, 48);
-        HWND early = AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP, L"BUTTON",
-            L"Early Cue-In (DirectSound)", 219, 155, 425, 25, ID_PREF_EARLY_IN);
-        SendMessageW(early, BM_SETCHECK, g_earlyInEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
-        AddPrefControl(SS_LEFT, L"STATIC",
-            L"Early start for IN, SWITCH and SEEK from stop.\r\n"
-            L"Uses a normal seek if unavailable.",
-            237, 185, 415, 42);
-        g_earlyInDiagnosticLabel = AddPrefControl(SS_LEFT, L"STATIC",
-            L"", 237, 234, 415, 24);
-        UpdateEarlyInDiagnostic(true);
-        AddPrefControl(SS_LEFT, L"STATIC", L"Playlist preloading", 218, 268, 420, 24);
+        AddPrefControl(SS_LEFT, L"STATIC", L"Playlist preloading", 218, 168, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
             L"Maximum : 30 titres locaux non analyses par lot.",
-            219, 300, 425, 24);
+            219, 200, 425, 24);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Batch Load",
-            219, 338, 199, 29, ID_PREF_BATCH);
+            219, 238, 199, 29, ID_PREF_BATCH);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Cancel",
-            429, 338, 100, 29, ID_PREF_BATCH_CANCEL);
+            429, 238, 100, 29, ID_PREF_BATCH_CANCEL);
         g_batchProgressLabel = AddPrefControl(SS_LEFT, L"STATIC",
-            L"", 219, 380, 400, 24);
+            L"", 219, 280, 400, 24);
         UpdatePropertiesProgress();
     } else if (page == 1) {
         AddPrefControl(SS_LEFT, L"STATIC", L"Analysis Preferences",
@@ -3379,11 +3366,21 @@ void ShowPropertiesPage(int page) {
         AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
             L"Winamp input routing available.":
             L"Warning: wheel routing or protection unavailable.",219,217,430,24);
-        AddPrefControl(SS_LEFT,L"STATIC",L"Early Cue-In Diagnostics",219,251,425,22);
-        AddPrefControl(SS_LEFT,L"STATIC",L"DirectSound",219,277,110,21);
-        g_earlyInDiagnosticLabel=AddPrefControl(SS_LEFT,L"STATIC",L"",337,277,310,21);
+    } else if(page==7) {
+        AddPrefControl(SS_LEFT,L"STATIC",L"Early Cue-In",218,20,420,24);
+        HWND early=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Enable Early Cue-In (DirectSound)",219,67,425,25,ID_PREF_EARLY_IN);
+        SendMessageW(early,BM_SETCHECK,g_earlyInEnabled?BST_CHECKED:BST_UNCHECKED,0);
+        AddPrefControl(SS_LEFT,L"STATIC",
+            L"Applies SET IN, SWITCH and SEEK from stop before\r\n"
+            L"buffering. Uses a normal seek when unavailable.",
+            237,98,415,46);
+        g_earlyInDiagnosticLabel=AddPrefControl(SS_LEFT,L"STATIC",L"",219,163,430,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Format",219,207,110,22);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Input module",337,207,155,22);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Status",496,207,151,22);
         for(size_t i=0;i<kCueDecoderCount;++i) {
-            const int y=301+23*static_cast<int>(i);
+            const int y=239+29*static_cast<int>(i);
             AddPrefControl(SS_LEFT,L"STATIC",g_cueDecoders[i].label,219,y,110,21);
             AddPrefControl(SS_LEFT,L"STATIC",g_cueDecoders[i].dll,337,y,155,21);
             AddPrefControl(SS_LEFT,L"STATIC",L"",496,y,151,21,
@@ -3415,6 +3412,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         if (id == ID_PROPERTIES_CLOSE) { SendMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
+        if(id==ID_EARLY_PAGE) {ShowPropertiesPage(7);return 0;}
         if(id==ID_TECH_PAGE) {ShowPropertiesPage(6);return 0;}
         if((id==ID_TIMING_APPLY || id==ID_TIMING_RESET) && HIWORD(wparam)==BN_CLICKED) {
             wavecue::WheelTiming next;
@@ -3540,10 +3538,11 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             g_propertiesPage == 1 ? ID_PREF_ANALYSIS :
             g_propertiesPage == 2 ? ID_PREF_PLANNER :
             g_propertiesPage == 4 ? ID_PREF_LIBRARY : g_propertiesPage==5 ? ID_PREVIEW_PAGE :
-            g_propertiesPage==6 ? ID_TECH_PAGE : ID_PREF_ABOUT);
+            g_propertiesPage==6 ? ID_TECH_PAGE : g_propertiesPage==7 ? ID_EARLY_PAGE : ID_PREF_ABOUT);
         const bool nav = item->CtlID == ID_PREF_GENERAL ||
             item->CtlID == ID_PREF_ANALYSIS || item->CtlID == ID_PREF_PLANNER ||
-             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREVIEW_PAGE || item->CtlID == ID_TECH_PAGE || item->CtlID == ID_PREF_ABOUT;
+             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREVIEW_PAGE || item->CtlID == ID_TECH_PAGE ||
+            item->CtlID == ID_EARLY_PAGE || item->CtlID == ID_PREF_ABOUT;
         const bool pressed = (item->itemState & ODS_SELECTED) != 0;
         HBRUSH background = CreateSolidBrush(
             pressed ? RGB(53, 76, 53) : selected && nav ? RGB(53, 76, 53) :
@@ -3653,6 +3652,7 @@ void ShowPropertiesWindow() {
         {L"General Preferences", ID_PREF_GENERAL},
         {L"Analysis", ID_PREF_ANALYSIS},
         {L"Audio Preview", ID_PREVIEW_PAGE},
+        {L"Early Cue-In", ID_EARLY_PAGE},
         {L"Technical", ID_TECH_PAGE},
         {L"About WaveCue", ID_PREF_ABOUT}
     };

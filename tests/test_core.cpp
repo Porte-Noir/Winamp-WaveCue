@@ -34,7 +34,7 @@ int main() {
         d.waiting=true;
         CHECK(d.output()==L"Waiting for output");
         d.enabled=false;
-        CHECK(d.output()==L"Disabled in General");
+        CHECK(d.output()==L"Disabled");
         CHECK(std::wstring(d.decoder(true,true))==L"Disabled");
     }
     CHECK(manualStartAction(0,true,1234,false,0)==StartAction::Ready);

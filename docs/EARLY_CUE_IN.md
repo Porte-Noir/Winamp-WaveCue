@@ -7,10 +7,10 @@ The host versions below are test targets. Record results per installation.
 
 ## Inspect a system
 
-Enable WaveCue Auto and **General Preferences → Early Cue-In (DirectSound)**.
-General shows the installed count. **Technical → Early Cue-In Diagnostics**
-shows the output interface and five native input modules. The display updates
-on the UI thread about once per second while either page is open. It reads
+Enable WaveCue Auto and open **Preferences → Early Cue-In**, between Audio
+Preview and Technical. Enable Early Cue-In on this page to see the output
+interface, attachment count and five native input modules. The display updates
+on the UI thread about once per second while this page is open. It reads
 installation state and the selected output. It never opens a file for testing,
 loads an absent DLL or creates a listening history.
 
@@ -25,11 +25,11 @@ loads an absent DLL or creates a listening history.
 | Not selected | Another output is selected, even if DirectSound remains resident. |
 | Waiting for Winamp / Waiting for output | Selection or module initialization is pending. |
 | Unavailable | Inspect InstallCueOutputGate validation. Retry after a restart. |
-| Disabled | Enable the option in General Preferences. |
+| Disabled | Enable the option on this page. |
 
 An attached module can remain pinned after an output change. A different
 decoder may handle the same extension. Restart Winamp after replacing DLLs.
-For a bug report, include the Technical panel and test record below. Omit
+For a bug report, include the Early Cue-In panel and test record below. Omit
 personal paths and track names.
 
 ## Source map and invariants
@@ -103,7 +103,7 @@ builds as available. Test Windows 7 SP1 where supported.
       duplicate jumps and extended silence. Repeat at zero with IN saved.
 - [ ] Check live SEEK, LOOP, JUMP, SET OUT fades and isolated preview.
 - [ ] Toggle master Auto and Early Cue-In independently. Switch output
-      away and back while stopped. Reopen Technical and check the count.
+      away and back while stopped. Reopen Early Cue-In and check the count.
 - [ ] Check a missing decoder, a filename containing accents and a restart.
       Confirm ordinary playback remains usable when early start is unavailable.
 

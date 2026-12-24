@@ -15,7 +15,7 @@ struct CueDiagnostic {
         return enabled && master && selection==CueOutputSelection::DirectSound && outputAbi!=0;
     }
     std::wstring output() const {
-        if(!enabled) return L"Disabled in General";
+        if(!enabled) return L"Disabled";
         if(selection==CueOutputSelection::Unknown) return L"Waiting for Winamp";
         if(selection==CueOutputSelection::Other) return L"Not selected";
         if(!outputAbi) return waiting ? L"Waiting for output" : L"Unavailable";
