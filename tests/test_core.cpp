@@ -233,11 +233,19 @@ int main() {
     SessionHolds prepared;
     CHECK(!prepared.toggle(L"jump",jump));
     CHECK(prepared.toggle(L"A",song) && prepared.toggle(L"B",song));
-    prepared.leave(L"a"); // skipped before first return
+    CHECK(!prepared.transportChanged(L"a",false,true)); // Stop before first repeat
+    CHECK(!prepared.transportChanged(L"a",true,false)); // skip before first repeat
     CHECK(prepared.armed(L"A") && prepared.armed(L"b"));
     prepared.fired(L"B");
     CHECK(prepared.armed(L"B"));
-    prepared.leave(L"B");
+    CHECK(!prepared.transportChanged(L"B",false,false)); // Pause / resume
+    CHECK(prepared.armed(L"B"));
+    CHECK(prepared.transportChanged(L"B",false,true)); // Stop on the same file
+    CHECK(!prepared.transportChanged(L"B",false,false)); // restart
+    CHECK(!prepared.armed(L"B") && prepared.armed(L"A"));
+    CHECK(prepared.toggle(L"B",song));
+    prepared.fired(L"B");
+    CHECK(prepared.transportChanged(L"B",true,false));
     CHECK(prepared.armed(L"A") && !prepared.armed(L"B"));
     CHECK(prepared.toggle(L"A",song) && !prepared.armed(L"A"));
     CHECK(prepared.toggle(L"A",song));

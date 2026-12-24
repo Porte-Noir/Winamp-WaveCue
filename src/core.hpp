@@ -68,9 +68,14 @@ public:
         auto it=files.find(path);
         if(it!=files.end()) it->second=true;
     }
-    void leave(const std::wstring& path) {
+    bool leave(const std::wstring& path) {
         auto it=files.find(path);
-        if(it!=files.end() && it->second) files.erase(it);
+        if(it==files.end() || !it->second) return false;
+        files.erase(it);
+        return true;
+    }
+    bool transportChanged(const std::wstring& path, bool fileChanged, bool stopped) {
+        return (fileChanged || stopped) && leave(path);
     }
 };
 

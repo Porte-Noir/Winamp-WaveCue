@@ -72,6 +72,7 @@
 #define IPC_GETPLAYLISTFILE 211
 #define IPC_GETPLAYLISTFILEW 214
 #define IPC_PLAYLIST_GET_NEXT_SELECTED 3029
+#define WINAMP_BUTTON4 40047
 #define WINAMP_BUTTON5 40048
 #define WM_WAVE_RESULT (WM_APP + 24)
 #define TIMER_POLL 11
@@ -1579,7 +1580,9 @@ void PollWinamp() {
     const int64_t observedMs = active
         ? static_cast<int64_t>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETOUTPUTTIME)) : -1;
     if(fileChanged || !active || (g_wasStopped && state==1)) {
-        if(fileChanged) holds.leave(g_playingPath);
+        // Stop ends a pass even when Winamp keeps the same playlist row.
+        if(holds.transportChanged(g_playingPath,fileChanged,state==0) && g_hwnd)
+            InvalidateRect(g_hwnd,nullptr,FALSE);
         loopRun={};
     }
     bool positioning=false;
@@ -1813,8 +1816,10 @@ LRESULT CALLBACK WinampEventProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
         if(NavigationForeground()) return SendMessageW(g_hwnd,message,wp,lp);
         if(protectWheelVolume) return 0;
     }
-    const bool playbackEvent = message == WM_WA_IPC &&
-        lp == IPC_CB_MISC && wp == IPC_CB_MISC_STATUS;
+    // Sample STOP after Winamp handles it, even if Play follows before the next tick.
+    const bool playbackEvent = (message == WM_WA_IPC &&
+        lp == IPC_CB_MISC && wp == IPC_CB_MISC_STATUS) ||
+        (message == WM_COMMAND && LOWORD(wp)==WINAMP_BUTTON4);
     LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
     if (playbackEvent && g_hwnd && IsWindow(g_hwnd)) PollWinamp();
     return result;

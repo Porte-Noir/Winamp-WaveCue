@@ -161,8 +161,8 @@ skip. Manual HOLD time is excluded. Recalculate after editing.
 
 HOLD toggles repetition for the selected file, including before playback
 and with AUTO off. Multiple files can be prepared independently. A successful
-backward seek under HOLD marks that file as fired. Leaving the track clears
-only a fired HOLD. Skipping a prepared file before it repeats preserves it.
+backward seek under HOLD marks that file as fired. Stopping or leaving the track clears
+only a fired HOLD. Pause preserves it. Skipping a prepared file before it repeats preserves it.
 Esc or closing the panel releases a fired HOLD on the playing track.
 Deleting a boundary or converting the loop to JUMP clears its HOLD.
 All HOLD states are memory-only and reset on plugin shutdown.
@@ -178,7 +178,8 @@ gaps or overshoot. Allow room before EOF and test off air.
 
 - Arm HOLD on B and C while A plays. Skip B before LINK IN and verify it
   stays armed. Return to B, let it repeat, then switch to A. Verify B clears
-  and C stays armed. Restart Winamp and verify C clears while links remain.
+  and C stays armed. Repeat with Stop then Play on B instead of switching to A.
+  Verify Pause keeps HOLD. Restart Winamp and verify C clears while links remain.
 - Test both marker orders on the same track. Check forward jumps with AUTO
   enabled, disabled and with the circular switch off. Verify the headphone
   preview ignores both directions and playlist time reflects the active link.
