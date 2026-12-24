@@ -224,14 +224,32 @@ int main() {
     CHECK(!forward.observe(jump,true,19500));
     CHECK(forward.observe(jump,true,20003));
     CHECK(!forward.observe(jump,true,50001));
-    forward.hold=true;
+    // AUTO alone is one-shot. HOLD can be armed after that first jump.
     CHECK(!forward.observe(jump,true,19000) && !forward.observe(jump,true,20000));
+    SessionHolds jumpHolds;
+    CHECK(!jumpHolds.toggle(L"J",Cues{}));
+    CHECK(jumpHolds.toggle(L"J",jump));
+    CHECK(!jumpHolds.transportChanged(L"J",false,true)); // not fired under HOLD yet
+    forward.hold=jumpHolds.armed(L"J");
+    for(int pass=0;pass<3;++pass) {
+        jump.auto_loop=pass==0;
+        forward.previous=-1; // manual SEEK
+        CHECK(!forward.observe(jump,true,19000));
+        CHECK(forward.observe(jump,true,20000));
+        jumpHolds.fired(L"J");
+        CHECK(!forward.observe(jump,true,20001));
+        CHECK(!forward.observe(jump,true,50000));
+    }
+    CHECK(jumpHolds.transportChanged(L"J",false,true));
+    forward.hold=jumpHolds.armed(L"J");
+    jump.auto_loop=true;
+    CHECK(!forward.hold && !forward.observe(jump,true,19000) && !forward.observe(jump,true,20000));
     jump.auto_apply=true;
     jump.end_ms=40000;
     CHECK(playlist_timing(100000,jump,true).played_ms==40000);
     CHECK(!LoopRun{}.enabled(jump,true));
     SessionHolds prepared;
-    CHECK(!prepared.toggle(L"jump",jump));
+
     CHECK(prepared.toggle(L"A",song) && prepared.toggle(L"B",song));
     CHECK(!prepared.transportChanged(L"a",false,true)); // Stop before first repeat
     CHECK(!prepared.transportChanged(L"a",true,false)); // skip before first repeat

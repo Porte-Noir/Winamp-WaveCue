@@ -45,7 +45,7 @@ inline bool set_link(Cues& c, bool entry, int64_t ms, int64_t duration) {
     return true;
 }
 
-// One entry per armed audio file, never serialized. A successful return
+// One entry per armed audio file, never serialized. A successful link traversal
 // changes the entry from prepared to fired until that track is left.
 class SessionHolds {
     struct Less {
@@ -60,7 +60,7 @@ public:
     void clear(const std::wstring& path) { files.erase(path); }
     bool toggle(const std::wstring& path,const Cues& c) {
         if(files.erase(path)) return true;
-        if(path.empty() || !c.has_loop()) return false;
+        if(path.empty() || !c.has_link()) return false;
         files.emplace(path,false);
         return true;
     }
@@ -92,7 +92,7 @@ struct LoopRun {
         return false;
     }
     bool enabled(const Cues& c, bool master) const {
-        return master && c.has_link() && ((hold && c.has_loop()) || (c.auto_loop && !used)) &&
+        return master && c.has_link() && (hold || (c.auto_loop && !used)) &&
             !(c.auto_apply && c.end_ms>=0 && c.end_ms<std::max(c.link_in,c.link_out));
     }
     bool observe(const Cues& c, bool master, int64_t now) {

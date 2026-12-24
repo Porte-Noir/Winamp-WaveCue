@@ -69,7 +69,7 @@ bool ToggleAutoLoop() {
 bool ToggleLoopHold() {
     if(g_dragging) return false;
     const bool ok=holds.toggle(g_selectedPath,g_cues);
-    if(!ok) g_status=g_cues.jumps()?L"HOLD : LOOP uniquement.":L"Placez une boucle.";
+    if(!ok) g_status=L"Placez LINK IN et LINK OUT.";
     else g_status=holds.armed(g_selectedPath)?L"HOLD : arme.":L"HOLD : desactive.";
     InvalidateRect(g_hwnd,nullptr,FALSE);
     return ok;

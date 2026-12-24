@@ -317,7 +317,7 @@ void UpdateDelayedPlayhead() {
 }
 
 void CommitCues() {
-    if(!g_cues.has_loop()) holds.clear(g_selectedPath);
+    if(!g_cues.has_link()) holds.clear(g_selectedPath);
     wavecue::tidy(g_cues);
     SaveCues(g_selectedPath, g_cues);
     if (!g_selectedPath.empty() && !_wcsicmp(g_selectedPath.c_str(),g_playingPath.c_str())) {
@@ -1703,10 +1703,9 @@ void PollWinamp() {
                 static_cast<WPARAM>(g_playbackCues.link_out),IPC_JUMPTOTIME);
             loopSeeking=false;
             if(result==0) {
-                if(g_playbackCues.has_loop()) {
-                    if(loopRun.hold) holds.fired(playPath);
-                    loopRun.seekDeadline=GetTickCount64()+1000;
-                }
+                if(loopRun.hold) holds.fired(playPath);
+                // Only a backward seek must wait for a timestamp below LINK IN.
+                if(g_playbackCues.has_loop()) loopRun.seekDeadline=GetTickCount64()+1000;
                 if(g_hwnd) SetTimer(g_hwnd,loopTimer,15,nullptr);
                 return;
             }
@@ -1714,7 +1713,7 @@ void PollWinamp() {
             g_status=L"LINK : Winamp a refuse le saut.";
             if(g_hwnd) InvalidateRect(g_hwnd,nullptr,FALSE);
         }
-        // Wake near OUT without permanently increasing the 170 ms polling rate.
+        // Wake near LINK IN without permanently increasing the 170 ms polling rate.
         const auto left=g_playbackCues.link_in-observedMs;
         if(g_hwnd && left>0 && left<=220 && loopRun.enabled(g_playbackCues,g_masterAuto))
             SetTimer(g_hwnd,loopTimer,static_cast<UINT>(left),nullptr);

@@ -165,12 +165,14 @@ active cue OUT takes priority. A jump past that limit is ignored.
 The playlist estimate adds one automatic loop or subtracts one automatic
 skip. Manual HOLD time is excluded. Recalculate after editing.
 
-HOLD toggles repetition for the selected file, including before playback
-and with AUTO off. Multiple files can be prepared independently. A successful
-backward seek under HOLD marks that file as fired. Stopping or leaving the track clears
+HOLD enables every crossing of LINK IN on the selected file. Arm it before playback
+or after an AUTO jump, even with AUTO off. A LOOP returns automatically.
+For JUMP, use SEEK to return before LINK IN for each new test. Playback
+continues forward after LINK OUT. Multiple files can be prepared independently.
+A successful link seek under HOLD marks that file as fired. Stopping or leaving the track clears
 only a fired HOLD. Pause preserves it. Skipping a prepared file before it repeats preserves it.
 Esc or closing the panel releases a fired HOLD on the playing track.
-Deleting a boundary or converting the loop to JUMP clears its HOLD.
+Deleting a boundary clears HOLD. Moving the markers preserves it.
 All HOLD states are memory-only and reset on plugin shutdown.
 
 Cue files store LINK_IN and LINK_OUT in milliseconds and LINK_AUTO as 0/1.
