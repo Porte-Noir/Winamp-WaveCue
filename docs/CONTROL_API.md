@@ -15,7 +15,7 @@ The first silent step starts at zero. Green is the silent cue cursor.
 During headphone preview orange tracks playback and remains the cue source
 even after the navigation timeout. Blue marks only the next seek. After
 the configured delay (default 300 ms) without wheel input the jump starts. Blue clears when audio starts.
-During PREVIEW, click SET IN, SET OUT, LOOP IN or LOOP OUT, then click the selected waveform
+During PREVIEW, click SET IN, SET OUT, LINK IN or LINK OUT, then click the selected waveform
 to place the cue without seeking or cancelling a queued jump. Click the same
 button again to cancel. An invalid placement leaves the button armed.
 Shift-click any of these buttons to use orange immediately, as do API commands 11/12 and 30/31.
@@ -138,40 +138,37 @@ Commands return 1 on acceptance. Playback commands are queued asynchronously.
 | 14, 15 | PreviewStart, PreviewStop | start at target or zero using configured endpoint, or stop and clear |
 | 16 | PreviewVolume | headphone percent 0-100 |
 | 20-24 | Previous, Play, PauseToggle, Stop, Next | explicit live transport commands |
-| 30, 31 | LoopIn, LoopOut | place selected loop boundary at orange or green |
-| 32 | ToggleLoopHold | toggle live repetition once per press |
-| 33 | ToggleAutoLoop | toggle one repeat on the selected track |
+| 30, 31 | LoopIn, LoopOut | place LINK IN, LINK OUT respectively at orange or green |
+| 32 | ToggleLoopHold | toggle selected file HOLD |
+| 33 | ToggleAutoLoop | toggle automatic link on the selected track |
 
 No playlist reordering or selection writes in v1. Avoid changing the live
 playback position to simulate editor selection.
 
-## Main playback loops
+## Main playback links
 
-The footer labels AUTO LOOP as AUTO. The two-arrow button to its right switches loop playback on
-or off. It starts off and remembers the choice across tracks and restarts
-(LoopModule in the Navigation section of preview.ini). While off, playback
-and the playlist clock ignore repetitions. Both waveforms still show loops.
-Editing and AUTO LOOP remain available, including API commands 30, 31 and
-33. HOLD stays clickable and displays HOLD : LOOP OFF without arming a repeat.
-Command 32 returns zero. Regular cue settings remain active.
-Switching off clears HOLD and cancels pending loop checks without deleting
-markers or the per-track AUTO LOOP setting. Recalculate playlist time after
-changing the switch. Master automation must also be on for live jumps.
+The circular button beside AUTO enables both kinds of link and keeps its
+setting across restarts. WaveCue master automation must also be enabled.
+While the switch is off, both waveforms still show links and editing is
+available. Neither transport nor playlist timing applies the link.
 
-Place LOOP IN and LOOP OUT on Selected Track by clicking the waveform or
-using the green or orange cursor. The violet markers can be dragged or
-removed with DELETE. Completing the pair enables AUTO LOOP. The cue file
-stores both times in milliseconds (LI, LO) and the AUTO LOOP flag (LA).
+Playback crosses LINK IN and seeks to LINK OUT. A backward link is a violet
+LOOP, a forward link is a yellow JUMP. Equal positions are invalid.
+Completing a pair enables AUTO for one traversal per playback. An earlier
+active cue OUT takes priority. A jump past that limit is ignored.
+The playlist estimate adds one automatic loop or subtracts one automatic
+skip. Manual HOLD time is excluded. Recalculate after editing.
 
-Only the main Winamp transport jumps. Passing LOOP OUT triggers one repeat
-per playback with AUTO LOOP enabled. Placing a marker behind playback does
-not seek. HOLD toggles continuous repeats for the currently playing selection,
-even with AUTO LOOP off. Click again to finish the current pass. HOLD can be
-released while browsing another song. It clears on stop, track change, Esc,
-closing WaveCue, changing loop settings or disabling master automation.
-The master switch gates both modes. An earlier active cue OUT takes priority.
-At equal times the loop runs before cue OUT. Playlist total estimates one
-automatic repeat and excludes manual HOLD time.
+HOLD toggles repetition for the selected file, including before playback
+and with AUTO off. Multiple files can be prepared independently. A successful
+backward seek under HOLD marks that file as fired. Leaving the track clears
+only a fired HOLD. Skipping a prepared file before it repeats preserves it.
+Esc or closing the panel releases a fired HOLD on the playing track.
+Deleting a boundary or converting the loop to JUMP clears its HOLD.
+All HOLD states are memory-only and reset on plugin shutdown.
+
+Cue files store LINK_IN and LINK_OUT in milliseconds and LINK_AUTO as 0/1.
+Old experimental LI, LO and LA keys are ignored. Normal cue keys are unchanged.
 
 The jump uses Winamp IPC_JUMPTOTIME. No extra audio buffer or crossfade is
 added. Output latency, decoder seek accuracy and Windows timers can cause
@@ -179,15 +176,12 @@ gaps or overshoot. Allow room before EOF and test off air.
 
 ## Winamp 5.x / Windows 7 acceptance checks
 
-- With the two-arrow switch off, place, drag and delete loop markers, then
-  save a pair with AUTO LOOP on. Verify playback crosses OUT without jumping
-  and reopening the track shows both markers. Click HOLD and check that it looks enabled, shows LOOP OFF and stays unlatched.
-  Enable loop playback and verify HOLD is still off.
-- Enable the two-arrow button. Set two loop markers on B while A plays. Verify preview passes OUT normally.
-  Play B and verify one repeat. Toggle HOLD on and off across several passes.
-  Restart and check the two positions and AUTO LOOP survive while HOLD is off.
-- Test matching cue OUT and LOOP OUT, then move cue OUT earlier. Check master
-  off, SEEK past the boundary, DELETE and the narrowest window size.
+- Arm HOLD on B and C while A plays. Skip B before LINK IN and verify it
+  stays armed. Return to B, let it repeat, then switch to A. Verify B clears
+  and C stays armed. Restart Winamp and verify C clears while links remain.
+- Test both marker orders on the same track. Check forward jumps with AUTO
+  enabled, disabled and with the circular switch off. Verify the headphone
+  preview ignores both directions and playlist time reflects the active link.
 
 - With Winamp, Playlist Editor and WaveCue in front in turn, test wheel,
   Shift + wheel and middle hold over the title, toolbar and desktop.
@@ -202,7 +196,7 @@ gaps or overshoot. Allow room before EOF and test off air.
 - Turn acceleration on. Test slow, rapid and reverse motion near both ends.
 - Play A, select B, monitor B on separate headphones. Click SET IN and place
   it away from orange. Verify uninterrupted playback and the clicked position.
-  Repeat with LOOP IN and LOOP OUT with loop playback off and on. Verify
+  Repeat with LINK IN and LINK OUT with loop playback off and on. Verify
   Shift-click captures orange, and a second plain click cancels placement.
   Cancel SET OUT with a second click. Shift-click SET IN while blue is
   pending and check it follows orange. After the jump verify blue disappears.
