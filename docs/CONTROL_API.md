@@ -6,6 +6,14 @@ the current track at the chosen position, overriding automatic IN once.
 During playback or pause it sends a seek only. A different playlist selection
 does not change the target. Switching the current file cancels armed SEEK.
 
+With master automation and Early Cue-In enabled, SWITCH and SEEK from stop
+use the clicked time instead of the saved IN at decoder open on supported
+local files with DirectSound. A confirmed flush avoids a second seek.
+Pending decoder requests get up to 350 ms after playback becomes ready
+before the next poll uses the ordinary Winamp seek as a fallback.
+Test both commands on a track with a distinctive intro and a different
+saved IN. Check zero, a later position, and normal Play after Stop.
+
 Native navigation works with the API off.
 When Winamp (including its skin windows) or WaveCue is in front and WaveCue is visible,
 the wheel navigates Selected Track regardless of pointer location, including

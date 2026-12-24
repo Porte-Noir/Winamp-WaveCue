@@ -8,6 +8,13 @@
 #include <iostream>
 int main() {
     using namespace wavecue;
+    CHECK(manualStartAction(0,true,1234,false,0)==StartAction::Ready);
+    CHECK(manualStartAction(42000,true,42000,false,380)==StartAction::Ready);
+    CHECK(manualStartAction(42000,false,42000,false,0)==StartAction::Seek);
+    CHECK(manualStartAction(42000,true,-1,true,0)==StartAction::AwaitDecoder);
+    CHECK(manualStartAction(42000,true,-1,true,350)==StartAction::Seek);
+    CHECK(manualStartAction(42000,true,12000,false,0)==StartAction::Seek);
+    CHECK(manualStartAction(42000,false,-1,false,0)==StartAction::Seek);
     CHECK(display_time(0)==L"0:00.0");
     CHECK(display_time(99)==L"0:00.0");
     CHECK(display_time(100)==L"0:00.1");

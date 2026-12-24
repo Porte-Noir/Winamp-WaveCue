@@ -172,6 +172,8 @@ bool g_startPending = false; // Wait until Winamp actually starts the new file.
 std::wstring g_switchPendingPath;
 int64_t g_switchPendingMs = -1;
 ULONGLONG g_switchPendingUntil = 0;
+ULONGLONG g_manualReadyTick = 0;
+bool g_manualStarting = false;
 bool g_wasStopped = true;
 wavecue::WaveQueue g_selectedLoad = wavecue::WaveQueue::None; // UI thread only
 bool SelectedLoading() { return g_selectedLoad != wavecue::WaveQueue::None; }
@@ -1084,16 +1086,21 @@ int __cdecl CueDecoderPlay(const void* file) {
             };
             const bool supported = matches(decoder.ext1) || matches(decoder.ext2) ||
                 (I == 4 && matches(L".aifc"));
-            const bool switching = g_switchPendingMs >= 0 &&
+            const bool switching = g_switchPendingMs >= 0 && GetTickCount64()<=g_switchPendingUntil &&
                 _wcsicmp(path.c_str(), g_switchPendingPath.c_str()) == 0;
-            if (supported && !switching && path.find(L"://") == std::wstring::npos) {
+            if (supported && path.find(L"://") == std::wstring::npos) {
                 const DWORD attr = GetFileAttributesW(path.c_str());
                 if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-                    const Cues cues = LoadCues(path);
-                    if (cues.auto_apply && cues.start_ms > 0 && cues.start_ms <= 2147483647LL) {
+                    // A manual start overrides the saved IN, including a click at zero.
+                    int64_t target=g_switchPendingMs;
+                    if(!switching) {
+                        const Cues cues=LoadCues(path);
+                        target=cues.auto_apply?cues.start_ms:-1;
+                    }
+                    if (target > 0 && target <= INT32_MAX) {
                         g_earlyCuePath = path;
                         g_earlyRequest.store((uint64_t(I + 1) << 32) |
-                                             static_cast<uint32_t>(cues.start_ms));
+                                             static_cast<uint32_t>(target));
                     }
                 }
             }
@@ -1586,7 +1593,7 @@ void RequestPlayingLoad() {
 }
 
 void PollWinamp() {
-    if (loopSeeking || !g_winamp || !IsWindow(g_winamp)) return;
+    if (loopSeeking || g_manualStarting || !g_winamp || !IsWindow(g_winamp)) return;
     const int playing = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTPOS));
     const std::wstring playPath = playing >= 0 ? PlaylistPath(playing) : L"";
     const int state = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_ISPLAYING));
@@ -1657,11 +1664,25 @@ void PollWinamp() {
                    _wcsicmp(playPath.c_str(), g_switchPendingPath.c_str()) == 0) {
             positioning=true;
             const int64_t targetMs = g_switchPendingMs;
-            g_switchPendingMs = -1;
+            const auto now=GetTickCount64();
+            if(!g_manualReadyTick) g_manualReadyTick=now;
+            const bool same=g_cueHookLive.load() && g_cueHookAuto.load() &&
+                _wcsicmp(playPath.c_str(),g_earlyCuePath.c_str())==0;
+            const bool pending=g_earlyRequest.load()!=0 || g_earlyExpectedFlush.load()==targetMs;
+            const auto action=wavecue::manualStartAction(targetMs,same,g_earlyConfirmed.load(),
+                                                         pending,now-g_manualReadyTick);
+            g_startPending=false;
+            if(action==wavecue::StartAction::AwaitDecoder) {
+                g_wasStopped=false;
+                loopRun.previous=-1;
+                return;
+            }
+            g_switchPendingMs=-1;
             g_switchPendingPath.clear();
-            g_startPending = false;
-            SendMessageW(g_winamp, WM_WA_IPC,
-                         static_cast<WPARAM>(targetMs), IPC_JUMPTOTIME);
+            if(action==wavecue::StartAction::Seek) {
+                if(same) g_earlyRequest.store(0);
+                SendMessageW(g_winamp,WM_WA_IPC,static_cast<WPARAM>(targetMs),IPC_JUMPTOTIME);
+            }
             // Prevent an immediate OUT skip when entering beyond an OUT cue.
             g_skipSent = g_playbackCues.end_ms >= 0 &&
                          targetMs >= g_playbackCues.end_ms;
@@ -1827,6 +1848,12 @@ LRESULT CALLBACK WinampEventProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
     if(message==WM_WA_IPC && lp==IPC_JUMPTOTIME && !loopSeeking) {
         loopRun.previous=-1;
         loopRun.seekDeadline=0;
+    }
+    if(!g_manualStarting && g_switchPendingMs>=0 &&
+       ((message==WM_COMMAND && LOWORD(wp)==WINAMP_BUTTON4) ||
+        (message==WM_WA_IPC && lp==IPC_JUMPTOTIME))) {
+        g_switchPendingMs=-1;
+        g_switchPendingPath.clear();
     }
     // Also handle synchronous messages forwarded by Winamp or the skin.
     if(message==WM_MOUSEWHEEL) {
@@ -2714,11 +2741,18 @@ bool ClickBpmBadge(POINT pt) {
     return true;
 }
 
-// Both SWITCH and a stopped SEEK defer positioning until the decoder is ready.
-void QueuePlaybackPosition(const std::wstring& path, int64_t ms) {
+// Winamp may send synchronous status notifications while changing the row
+// or opening the decoder. Keep the manual target intact through both calls.
+void StartAtPosition(const std::wstring& path, int64_t ms, int row=-1) {
+    g_manualStarting=true;
+    g_manualReadyTick=0;
+    g_earlyCuePath.clear();
     g_switchPendingPath=path;
     g_switchPendingMs=ms;
     g_switchPendingUntil=GetTickCount64()+5000;
+    if(row>=0) SendMessageW(g_winamp,WM_WA_IPC,static_cast<WPARAM>(row),IPC_SETPLAYLISTPOS);
+    SendMessageW(g_winamp,WM_COMMAND,WINAMP_BUTTON2,0);
+    g_manualStarting=false;
 }
 
 void SeekPlayingTrack(int64_t ms) {
@@ -2731,8 +2765,7 @@ void SeekPlayingTrack(int64_t ms) {
     const auto state=SendMessageW(g_winamp,WM_WA_IPC,0,IPC_ISPLAYING);
     if(state==0) {
         // The upper panel already points to Winamp's current row.
-        QueuePlaybackPosition(g_playingPath,ms);
-        SendMessageW(g_winamp,WM_COMMAND,WINAMP_BUTTON2,0);
+        StartAtPosition(g_playingPath,ms);
         g_status=L"SEEK : lancement au point "+TimeLabel(ms)+L".";
         PollWinamp();
     } else if(state==1 || state==3) {
@@ -2787,10 +2820,7 @@ void ClickPlot(POINT pt) {
             g_selectedPath.empty()) {
             g_status = L"SWITCH indisponible : selection invalide.";
         } else {
-            QueuePlaybackPosition(g_selectedPath,ms);
-            SendMessageW(g_winamp, WM_WA_IPC,
-                         static_cast<WPARAM>(g_selectedIndex), IPC_SETPLAYLISTPOS);
-            SendMessageW(g_winamp, WM_COMMAND, WINAMP_BUTTON2, 0);
+            StartAtPosition(g_selectedPath,ms,g_selectedIndex);
             g_status = L"SWITCH : lancement au point " + TimeLabel(ms) + L".";
             PollWinamp();
         }
@@ -3166,8 +3196,8 @@ void ShowPropertiesPage(int page) {
             L"Early Cue-In (DirectSound)", 219, 155, 425, 25, ID_PREF_EARLY_IN);
         SendMessageW(early, BM_SETCHECK, g_earlyInEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
         AddPrefControl(SS_LEFT, L"STATIC",
-            L"Applies IN before audio buffering for smoother crossfades.\r\n"
-            L"Falls back to standard Auto IN when unavailable.",
+            L"Early start for IN, SWITCH and SEEK from stop.\r\n"
+            L"Uses a normal seek if unavailable.",
             237, 185, 415, 42);
         g_earlyInDiagnosticLabel = AddPrefControl(SS_LEFT, L"STATIC",
             L"", 237, 234, 415, 24);
