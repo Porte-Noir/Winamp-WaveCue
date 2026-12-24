@@ -42,7 +42,7 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 - Track preview, BPM analysis and musical keys in Camelot notation
 - Visual streaming-delay indication
 - On-demand playlist duration estimate using saved cue points and compatible DirectSound crossfade/buffer settings
-- Optional Early Cue-In for compatible local decoder and DirectSound combinations
+- Optional Early Cue-In for compatible local decoder and DirectSound combinations — [diagnostics and maintenance](docs/EARLY_CUE_IN.md)
 - Playback waveform loading remains independent of rapid selection changes
 
 ## Set Planner features

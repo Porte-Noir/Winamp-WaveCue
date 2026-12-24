@@ -1,3 +1,4 @@
+#include "../src/early_diagnostics.hpp"
 #include "../src/navigation.hpp"
 #include "../src/control_v1.hpp"
 #include "../src/preview_audio.hpp"
@@ -8,6 +9,34 @@
 #include <iostream>
 int main() {
     using namespace wavecue;
+    {
+        CueDiagnostic d{true,true,CueOutputSelection::DirectSound,16,false,1,5};
+        CHECK(d.summary()==L"DirectSound v16   |   1/5 decoders attached");
+        CHECK(std::wstring(d.decoder(true,true))==L"Attached");
+        CHECK(std::wstring(d.decoder(false,true))==L"Not attached");
+        CHECK(std::wstring(d.decoder(false,false))==L"Not loaded");
+        d.outputAbi=17;
+        d.attached=0;
+        CHECK(d.output()==L"v17 / No decoder attached");
+        d.attached=5;
+        CHECK(d.output()==L"v17 / Active");
+        d.master=false;
+        CHECK(!d.ready() && d.output()==L"v17 / WaveCue Auto off");
+        CHECK(std::wstring(d.decoder(true,true))==L"Inactive");
+        d.master=true;
+        d.selection=CueOutputSelection::Other;
+        CHECK(!d.ready() && d.output()==L"Not selected");
+        d.selection=CueOutputSelection::Unknown;
+        CHECK(d.output()==L"Waiting for Winamp");
+        d.selection=CueOutputSelection::DirectSound;
+        d.outputAbi=0;
+        CHECK(d.output()==L"Unavailable");
+        d.waiting=true;
+        CHECK(d.output()==L"Waiting for output");
+        d.enabled=false;
+        CHECK(d.output()==L"Disabled in General");
+        CHECK(std::wstring(d.decoder(true,true))==L"Disabled");
+    }
     CHECK(manualStartAction(0,true,1234,false,0)==StartAction::Ready);
     CHECK(manualStartAction(42000,true,42000,false,380)==StartAction::Ready);
     CHECK(manualStartAction(42000,false,42000,false,0)==StartAction::Seek);

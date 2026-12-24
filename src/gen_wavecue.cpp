@@ -40,6 +40,7 @@
 #undef INITGUID
 #include <wrl/client.h>
 #include "navigation.hpp"
+#include "early_diagnostics.hpp"
 #include "control_v1.hpp"
 #include "preview_audio.hpp"
 #include "core.hpp"
@@ -902,6 +903,7 @@ void StartPlaylistClock(HWND hwnd) {
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+// Maintenance, SDK sources and regression checklist: docs/EARLY_CUE_IN.md
 // Early Cue-In: DirectSound output callbacks. SDK Out_Module v0x10 and v0x11
 // share the same 32-bit layout; v0x11 only changes description encoding.
 // Reference: https://github.com/alexfreud/winamp/blob/community/Src/Winamp/OUT.H
@@ -930,6 +932,7 @@ static_assert(sizeof(void*) == 4 && offsetof(CueOutputModule, open) == 36 &&
               offsetof(CueOutputModule, flush) == 68, "Unexpected Winamp output ABI");
 
 CueOutputModule* g_cueOut = nullptr;
+int g_attachedOutputAbi = 0;
 decltype(CueOutputModule::open) g_originalOpen = nullptr;
 decltype(CueOutputModule::close) g_originalClose = nullptr;
 decltype(CueOutputModule::write) g_originalWrite = nullptr;
@@ -953,6 +956,7 @@ struct CueInputModule {
 static_assert(offsetof(CueInputModule, play) == 56 &&
               offsetof(CueInputModule, seek) == 84, "Unexpected input ABI");
 struct CueDecoder {
+    const wchar_t* label;
     const wchar_t* dll;
     const wchar_t* ext1;
     const wchar_t* ext2;
@@ -961,11 +965,11 @@ struct CueDecoder {
     decltype(CueInputModule::seek) seek = nullptr;
 };
 CueDecoder g_cueDecoders[] = {
-    {L"in_flac.dll", L".flac", nullptr},
-    {L"in_mp3.dll", L".mp3", nullptr},
-    {L"in_vorbis.dll", L".ogg", L".oga"},
-    {L"in_mp4.dll", L".m4a", nullptr},
-    {L"in_wave.dll", L".aiff", L".aif"}
+    {L"FLAC", L"in_flac.dll", L".flac", nullptr},
+    {L"MP3", L"in_mp3.dll", L".mp3", nullptr},
+    {L"OGG", L"in_vorbis.dll", L".ogg", L".oga"},
+    {L"M4A", L"in_mp4.dll", L".m4a", nullptr},
+    {L"AIFF", L"in_wave.dll", L".aiff", L".aif"}
 };
 constexpr size_t kCueDecoderCount = sizeof(g_cueDecoders) / sizeof(g_cueDecoders[0]);
 // Pack decoder index + 1 and target milliseconds into one atomic request.
@@ -1182,6 +1186,7 @@ void RemoveCueOutputGate() {
     SwapOutputCallback(g_cueOut->flush, &CueOutputFlush, g_originalFlush);
     SwapOutputCallback(g_cueOut->close, &CueOutputClose, g_originalClose);
     g_cueOut = nullptr;
+    g_attachedOutputAbi = 0;
 }
 
 // UI-thread installation state; unsupported output selection is retried
@@ -1265,28 +1270,57 @@ bool InstallCueOutputGate() {
         return CueGateRejected();
     }
     g_cueHookAuto.store(g_masterAuto && g_earlyInEnabled);
+    g_attachedOutputAbi = out->version;
     g_cueHookLive.store(true);
     g_cueGateRetry = false;
     g_cueGateStatus = CueGateStatus::Hook;
     return true;
 }
 
-void UpdateEarlyInDiagnostic() {
-    if (!g_earlyInDiagnosticLabel || !IsWindow(g_earlyInDiagnosticLabel)) return;
-    const wchar_t* status = L"UNAVAILABLE";
-    if (!g_earlyInEnabled) status = L"DISABLED";
-    else if (g_cueHookLive.load()) {
-        bool available = false;
-        for (const auto& decoder : g_cueDecoders)
-            if (decoder.input) { available = true; break; }
-        if (available) status = L"HOOK";
-        else status = L"WAITING";
-    } else if (g_cueGateStatus == CueGateStatus::Waiting) status = L"WAITING";
-    std::wstring label = L"Diagnostics: ";
-    label += status;
-    wchar_t current[80]{};
-    GetWindowTextW(g_earlyInDiagnosticLabel, current, 80);
-    if (label != current) SetWindowTextW(g_earlyInDiagnosticLabel, label.c_str());
+constexpr int ID_CUE_DECODER_FIRST = 5900;
+
+wavecue::CueOutputSelection CurrentCueOutput() {
+    using Selection=wavecue::CueOutputSelection;
+    const auto value=SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETOUTPUTPLUGIN);
+    if(static_cast<uintptr_t>(value)<=1) return Selection::Unknown;
+    const char* name=reinterpret_cast<const char*>(value);
+    if(!*name) return Selection::Unknown;
+    for(const char* p=name; *p; ++p)
+        if(*p=='\\' || *p=='/') name=p+1;
+    return _stricmp(name,"out_ds.dll")==0 ? Selection::DirectSound : Selection::Other;
+}
+
+void SetCueDiagnosticText(HWND label,const wchar_t* text) {
+    if(!label) return;
+    wchar_t current[96]{};
+    GetWindowTextW(label,current,96);
+    if(wcscmp(current,text)!=0) SetWindowTextW(label,text);
+}
+
+// Run on the UI thread only. Query selection even after installation because
+// Winamp can switch outputs while the original DirectSound module stays pinned.
+void UpdateEarlyInDiagnostic(bool force=false) {
+    if(!g_earlyInDiagnosticLabel || !IsWindow(g_earlyInDiagnosticLabel)) return;
+    static ULONGLONG nextRefresh=0;
+    const auto now=GetTickCount64();
+    if(!force && now<nextRefresh) return;
+    nextRefresh=now+1000;
+    unsigned attached=0;
+    for(const auto& decoder:g_cueDecoders) if(decoder.input) ++attached;
+    const wavecue::CueDiagnostic state{g_earlyInEnabled,g_masterAuto,
+        g_earlyInEnabled ? CurrentCueOutput() : wavecue::CueOutputSelection::Unknown,
+        g_attachedOutputAbi,g_cueGateStatus==CueGateStatus::Waiting,attached,kCueDecoderCount};
+    if(g_propertiesPage==0) {
+        SetCueDiagnosticText(g_earlyInDiagnosticLabel,state.summary().c_str());
+        return;
+    }
+    SetCueDiagnosticText(g_earlyInDiagnosticLabel,state.output().c_str());
+    for(size_t i=0;i<kCueDecoderCount;++i) {
+        const auto& decoder=g_cueDecoders[i];
+        HWND label=GetDlgItem(g_propertiesHwnd,ID_CUE_DECODER_FIRST+static_cast<int>(i));
+        SetCueDiagnosticText(label,state.decoder(decoder.input!=nullptr,
+            decoder.input || GetModuleHandleW(decoder.dll)!=nullptr));
+    }
 }
 
 void UpdateCueGateStatus() {
@@ -3201,7 +3235,7 @@ void ShowPropertiesPage(int page) {
             237, 185, 415, 42);
         g_earlyInDiagnosticLabel = AddPrefControl(SS_LEFT, L"STATIC",
             L"", 237, 234, 415, 24);
-        UpdateEarlyInDiagnostic();
+        UpdateEarlyInDiagnostic(true);
         AddPrefControl(SS_LEFT, L"STATIC", L"Playlist preloading", 218, 268, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
             L"Maximum : 30 titres locaux non analyses par lot.",
@@ -3344,7 +3378,18 @@ void ShowPropertiesPage(int page) {
         AddPrefControl(SS_LEFT,L"STATIC",L"Enable only on a trusted desktop.",237,98,408,24);
         AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
             L"Winamp input routing available.":
-            L"Warning: wheel routing or protection unavailable.",219,231,430,44);
+            L"Warning: wheel routing or protection unavailable.",219,217,430,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Early Cue-In Diagnostics",219,251,425,22);
+        AddPrefControl(SS_LEFT,L"STATIC",L"DirectSound",219,277,110,21);
+        g_earlyInDiagnosticLabel=AddPrefControl(SS_LEFT,L"STATIC",L"",337,277,310,21);
+        for(size_t i=0;i<kCueDecoderCount;++i) {
+            const int y=301+23*static_cast<int>(i);
+            AddPrefControl(SS_LEFT,L"STATIC",g_cueDecoders[i].label,219,y,110,21);
+            AddPrefControl(SS_LEFT,L"STATIC",g_cueDecoders[i].dll,337,y,155,21);
+            AddPrefControl(SS_LEFT,L"STATIC",L"",496,y,151,21,
+                ID_CUE_DECODER_FIRST+static_cast<int>(i));
+        }
+        UpdateEarlyInDiagnostic(true);
     } else {
         AddPrefControl(SS_LEFT, L"STATIC", L"WaveCue - About",
             218, 20, 420, 24);
@@ -3472,6 +3517,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             }
             SaveEarlyInPreference();
             UpdateCueGateStatus();
+            UpdateEarlyInDiagnostic(true);
             return 0;
         }
         if (id == ID_PREF_AUTO && HIWORD(wparam) == BN_CLICKED) {
