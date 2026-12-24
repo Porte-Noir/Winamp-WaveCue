@@ -1323,6 +1323,23 @@ void RefreshButtonLayout() {
         Layout(client.right - client.left, client.bottom - client.top);
 }
 
+// The upper waveform is usable even when Winamp has no playhead yet.
+bool SeekReady() {
+    return g_playingIndex>=0 && !g_playingPath.empty() &&
+           g_playingWave && g_playingWave->duration_ms>0;
+}
+
+void PlayingWaveReady() {
+    if(!g_hwnd) return;
+    InvalidateRect(g_hwnd,&g_playingPlot,FALSE);
+    for(auto& button:g_buttons) {
+        if(button.id!=BUTTON_SEEK) continue;
+        button.enabled=SeekReady();
+        InvalidateRect(g_hwnd,&button.bounds,FALSE);
+        break;
+    }
+}
+
 // Share one decoded waveform whenever the selected file is also playing.
 // This is a UI-thread pointer handoff, not a second analysis or a seek.
 void SyncSelectedWaveToPlaying() {
@@ -1331,7 +1348,7 @@ void SyncSelectedWaveToPlaying() {
     g_playingWave = g_wave;
     g_playingMetaKey = g_wave->harmonicKey;
     g_playingMetaBpm = g_wave->bpm;
-    if (g_hwnd) InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+    PlayingWaveReady();
 }
 
 void ChangeSelected(int index, const std::wstring& path) {
@@ -1468,7 +1485,7 @@ void AcceptWorkerResult() {
             InvalidateRect(g_hwnd, &g_plot, FALSE);
         }
         RefreshButtonLayout();
-        InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+        PlayingWaveReady();
     }
     std::unique_ptr<Result> done;
     {
@@ -1540,13 +1557,13 @@ void RequestPlayingLoad() {
     // Share the selection waveform when it already satisfies the settings.
     if (_wcsicmp(path.c_str(), g_selectedPath.c_str()) == 0 && g_wave) {
         g_playingWave = g_wave;
-        InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+        PlayingWaveReady();
         if (AnalysisComplete(*g_playingWave, task)) return;
         // An old cached waveform can still need harmonic analysis.
     }
     if (auto cached = LoadCache(task)) {
         g_playingWave = std::move(cached);
-        InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+        PlayingWaveReady();
         if (AnalysisComplete(*g_playingWave, task)) return;
     }
     // If this playing file is currently owned by Selected Track, transfer
@@ -1565,7 +1582,7 @@ void RequestPlayingLoad() {
         g_backgroundPreempt.store(true);
     }
     g_taskWake.notify_one();
-    InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+    PlayingWaveReady();
 }
 
 void PollWinamp() {
@@ -1588,6 +1605,7 @@ void PollWinamp() {
     bool positioning=false;
     g_playingIndex = playing; // Always keep the current index for Seek.
     if (fileChanged) {
+        if(g_mode==ModeSeek) g_mode=ModeNone;
         g_playingPath = playPath;
         g_playbackCues = LoadCues(playPath);
         ResetPlayingWave();
@@ -1630,7 +1648,7 @@ void PollWinamp() {
         g_startPending = true;
         g_skipSent = false;
     }
-    // One-time SWITCH position takes precedence over automatic IN.
+    // One-time SWITCH or stopped SEEK position takes precedence over automatic IN.
     if (g_switchPendingMs >= 0) {
         if (GetTickCount64() > g_switchPendingUntil) {
             g_switchPendingMs = -1;
@@ -1900,7 +1918,7 @@ void Layout(int width, int height) {
     g_buttons.push_back({BUTTON_PLAYING_LOAD, {loadLeft, 45, loadLeft + 153, 73},
         L"LOAD WAVEFORM", !g_playingPath.empty() && g_playingIndex >= 0});
     g_buttons.push_back({BUTTON_SEEK, {seekLeft, 45, seekLeft + 72, 73},
-        L"SEEK", !g_playingPath.empty() && !!g_playingWave && g_playheadMs >= 0});
+        L"SEEK", SeekReady()});
     g_buttons.push_back({BUTTON_PLAYING_AUTO, {autoLeft, 45, autoLeft + 121, 73},
         L"AUTO IN/OUT", !g_playingPath.empty() && g_playingIndex >= 0});
     const struct { int id, w; const wchar_t* label; } specs[] = {
@@ -2697,6 +2715,34 @@ bool ClickBpmBadge(POINT pt) {
     return true;
 }
 
+// Both SWITCH and a stopped SEEK defer positioning until the decoder is ready.
+void QueuePlaybackPosition(const std::wstring& path, int64_t ms) {
+    g_switchPendingPath=path;
+    g_switchPendingMs=ms;
+    g_switchPendingUntil=GetTickCount64()+5000;
+}
+
+void SeekPlayingTrack(int64_t ms) {
+    if(!g_winamp || !IsWindow(g_winamp) || !SeekReady()) return;
+    const int row=static_cast<int>(SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTPOS));
+    if(row<0 || !EqualPaths(PlaylistPath(row),g_playingPath)) {
+        g_status=L"SEEK : morceau change.";
+        return;
+    }
+    const auto state=SendMessageW(g_winamp,WM_WA_IPC,0,IPC_ISPLAYING);
+    if(state==0) {
+        // The upper panel already points to Winamp's current row.
+        QueuePlaybackPosition(g_playingPath,ms);
+        SendMessageW(g_winamp,WM_COMMAND,WINAMP_BUTTON2,0);
+        g_status=L"SEEK : lancement au point "+TimeLabel(ms)+L".";
+        PollWinamp();
+    } else if(state==1 || state==3) {
+        const auto result=SendMessageW(g_winamp,WM_WA_IPC,static_cast<WPARAM>(ms),IPC_JUMPTOTIME);
+        if(result==0) g_status=L"SEEK : lecture deplacee a "+TimeLabel(ms)+L".";
+        else g_status=L"SEEK : deplacement refuse.";
+    }
+}
+
 void ClickPlot(POINT pt) {
     if (!g_wave || !IsInPlot(pt)) return;
     // SEEK is armed for the playing panel only.
@@ -2742,12 +2788,7 @@ void ClickPlot(POINT pt) {
             g_selectedPath.empty()) {
             g_status = L"SWITCH indisponible : selection invalide.";
         } else {
-            // Keep the seek pending until Winamp reports the new file as
-            // playing: applying it before the Play command would target
-            // the previous track.
-            g_switchPendingPath = g_selectedPath;
-            g_switchPendingMs = ms;
-            g_switchPendingUntil = GetTickCount64() + 5000;
+            QueuePlaybackPosition(g_selectedPath,ms);
             SendMessageW(g_winamp, WM_WA_IPC,
                          static_cast<WPARAM>(g_selectedIndex), IPC_SETPLAYLISTPOS);
             SendMessageW(g_winamp, WM_COMMAND, WINAMP_BUTTON2, 0);
@@ -3778,11 +3819,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             const int64_t ms = static_cast<int64_t>(relX) *
                 static_cast<int64_t>(g_playingWave->duration_ms) / width;
             g_mode = ModeNone;
-            if (g_playingIndex >= 0 && g_playheadMs >= 0) {
-                SendMessageW(g_winamp, WM_WA_IPC,
-                             static_cast<WPARAM>(ms), IPC_JUMPTOTIME);
-                g_status = L"SEEK : lecture deplacee a " + TimeLabel(ms) + L".";
-            } else g_status = L"SEEK indisponible pendant l'arret.";
+            SeekPlayingTrack(ms);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }

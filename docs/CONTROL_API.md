@@ -1,5 +1,11 @@
 # Experimental WaveCue control v1
 
+SEEK is available when the upper waveform has a duration, including while
+stopped. Click SEEK, then click ACTUALLY PLAYING. When stopped this starts
+the current track at the chosen position, overriding automatic IN once.
+During playback or pause it sends a seek only. A different playlist selection
+does not change the target. Switching the current file cancels armed SEEK.
+
 Native navigation works with the API off.
 When Winamp (including its skin windows) or WaveCue is in front and WaveCue is visible,
 the wheel navigates Selected Track regardless of pointer location, including
