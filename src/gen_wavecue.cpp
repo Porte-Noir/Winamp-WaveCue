@@ -2005,7 +2005,7 @@ void Layout(int width, int height) {
             const int loopRight=id==BUTTON_AUTO_LOOP?x+bw-iconWidth-iconGap:loopLeft+bw;
             if(id==BUTTON_LOOP_IN) footerStatusRight=loopLeft-18;
             g_buttons.push_back({id,{loopLeft,loopTop,loopRight,loopBottom},label,
-                id==BUTTON_HOLD || (!g_selectedPath.empty() && !!g_wave)});
+                !g_selectedPath.empty() && !!g_wave});
         }
         x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
     }

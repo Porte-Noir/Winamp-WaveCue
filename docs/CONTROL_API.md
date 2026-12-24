@@ -192,6 +192,10 @@ gaps or overshoot. Allow room before EOF and test off air.
 
 ## Winamp 5.x / Windows 7 acceptance checks
 
+- Clear the playlist selection. HOLD should dim with LINK IN/OUT and ignore
+  clicks. Select a track with a waveform and valid links. Arm HOLD while
+  stopped with the LINK module off. Deselect and reselect it to verify the
+  armed state is preserved.
 - Arm HOLD on B and C while A plays. Skip B before LINK IN and verify it
   stays armed. Return to B, let it repeat, then switch to A. Verify B clears
   and C stays armed. Repeat with Stop then Play on B instead of switching to A.
