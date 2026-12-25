@@ -11,6 +11,8 @@
 #include <chrono>
 #include <cstring>
 #include <cwctype>
+#include <cwchar>
+#include <locale>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -52,11 +54,13 @@ std::wstring absolute(const wchar_t* path) {
 }
 std::string utf8(const std::wstring& s) {
     if(s.empty()) return {};
-    int len=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s.data(),int(s.size()),nullptr,0,nullptr,nullptr);
-    if(!len) throw std::runtime_error("path conversion failed");
+    // Vista/Win7+ flags=0 replaces invalid UTF-16 rather than aborting.
+    // Valid Unicode names are preserved in UTF-8.
+    int len=WideCharToMultiByte(CP_UTF8,0,s.data(),int(s.size()),nullptr,0,nullptr,nullptr);
+    if(!len) return "[unrepresentable name]";
     std::string result(len,'\0');
-    if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s.data(),int(s.size()),result.data(),len,nullptr,nullptr))
-        throw std::runtime_error("path conversion failed");
+    if(!WideCharToMultiByte(CP_UTF8,0,s.data(),int(s.size()),result.data(),len,nullptr,nullptr))
+        return "[unrepresentable name]";
     return result;
 }
 std::string csv(const std::string& s) {
@@ -67,6 +71,19 @@ std::string csv(const std::string& s) {
 bool write_line(HANDLE file,const std::string& line) {
     DWORD written=0;
     return WriteFile(file,line.data(),static_cast<DWORD>(line.size()),&written,nullptr) && written==line.size();
+}
+// Write UTF-16 directly to a real console rather than using std::wcout
+// with the legacy C locale. UTF-8 is used when stdout is redirected.
+void progress(const std::wstring& line) {
+    const HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
+    if(!out || out==INVALID_HANDLE_VALUE) return;
+    DWORD mode=0,written=0;
+    if(GetConsoleMode(out,&mode)) {
+        (void)WriteConsoleW(out,line.data(),static_cast<DWORD>(line.size()),&written,nullptr);
+    } else {
+        const auto data=utf8(line);
+        (void)WriteFile(out,data.data(),static_cast<DWORD>(data.size()),&written,nullptr);
+    }
 }
 bool audio_extension(const std::wstring& name) {
     auto i=name.find_last_of(L'.'); if(i==std::wstring::npos)return false;
@@ -81,7 +98,7 @@ struct ScanResult {
     double seconds=0;
     const char* status="decode_error";
 };
-ScanResult analyze(const std::wstring& ffmpeg,const std::wstring& path) {
+ScanResult analyze(const std::wstring& ffmpeg,const std::wstring& path,unsigned timeout_s) {
     using namespace wavecue::energy;
     ScanResult result;
     SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};
@@ -103,14 +120,43 @@ ScanResult analyze(const std::wstring& ffmpeg,const std::wstring& path) {
                        CREATE_NO_WINDOW,nullptr,nullptr,&start,&info)) return result;
     Handle process(info.hProcess),thread(info.hThread);
     writer.close();
-    const auto clock=std::chrono::steady_clock::now();
+    using Clock=std::chrono::steady_clock;
+    const auto clock=Clock::now();
+    const auto deadline=clock+std::chrono::seconds(timeout_s);
+    const auto elapsed=[&](){return std::chrono::duration<double>(Clock::now()-clock).count();};
+    const auto remaining_ms=[&](){
+        const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
+        return static_cast<DWORD>(std::max<std::int64_t>(0,ms));
+    };
     std::array<unsigned char,16384> bytes{};
     std::array<float,4096> samples{};
     std::size_t trailing=0;
-    bool ok=true;
+    bool ok=true,timed_out=false;
     while(true) {
+        // The old blocking ReadFile could wait forever before the post-EOF
+        // timeout. Peek first, read only available bytes, enforce the same
+        // absolute deadline even if the child continues to stream forever.
+        if(Clock::now()>=deadline){timed_out=true;break;}
+        DWORD available=0;
+        if(!PeekNamedPipe(reader.value,nullptr,0,nullptr,&available,nullptr)) {
+            if(GetLastError()!=ERROR_BROKEN_PIPE)ok=false;
+            break;
+        }
+        if(!available) {
+            const DWORD state=WaitForSingleObject(process.value,std::min<DWORD>(20,remaining_ms()));
+            if(state==WAIT_FAILED){ok=false;break;}
+            if(state==WAIT_OBJECT_0) {
+                // Drain bytes that arrived between peek and child exit.
+                if(!PeekNamedPipe(reader.value,nullptr,0,nullptr,&available,nullptr)) {
+                    if(GetLastError()!=ERROR_BROKEN_PIPE)ok=false;
+                    break;
+                }
+                if(!available)break;
+            } else continue;
+        }
         DWORD read=0;
-        if(!ReadFile(reader.value,bytes.data()+trailing,static_cast<DWORD>(bytes.size()-trailing),&read,nullptr)) {
+        const DWORD count=std::min<DWORD>(available,static_cast<DWORD>(bytes.size()-trailing));
+        if(!ReadFile(reader.value,bytes.data()+trailing,count,&read,nullptr)) {
             if(GetLastError()!=ERROR_BROKEN_PIPE)ok=false;
             break;
         }
@@ -129,13 +175,24 @@ ScanResult analyze(const std::wstring& ffmpeg,const std::wstring& path) {
     }
     reader.close();
     DWORD exit_code=1;
-    if(WaitForSingleObject(process.value,30000)!=WAIT_OBJECT_0) {
-        TerminateProcess(process.value,1);
-        WaitForSingleObject(process.value,5000);
+    if(!timed_out && ok) {
+        const DWORD state=WaitForSingleObject(process.value,remaining_ms());
+        if(state==WAIT_TIMEOUT)timed_out=true;
+        else if(state!=WAIT_OBJECT_0)ok=false;
+    }
+    if(timed_out || !ok) {
+        // Never publish a partial energy score. Bound cleanup as well.
+        // Terminate only this private decoder, never unrelated FFmpeg jobs.
+        if(WaitForSingleObject(process.value,0)!=WAIT_OBJECT_0) {
+            (void)TerminateProcess(process.value,1);
+            (void)WaitForSingleObject(process.value,2000);
+        }
+        result.seconds=elapsed();
+        result.status=timed_out?"timeout":"decode_error";
         return result;
     }
-    result.seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-clock).count();
-    if(!ok || trailing || !GetExitCodeProcess(process.value,&exit_code) || exit_code!=0) return result;
+    result.seconds=elapsed();
+    if(trailing || !GetExitCodeProcess(process.value,&exit_code) || exit_code!=0) return result;
     result.analysis=probe.result();
     result.status=result.analysis.valid?"ok":"insufficient_audio";
     return result;
@@ -143,7 +200,8 @@ ScanResult analyze(const std::wstring& ffmpeg,const std::wstring& path) {
 struct Walker {
     const std::wstring& ffmpeg;
     HANDLE output;
-    unsigned total=0,valid=0,failed=0,skipped_folders=0;
+    unsigned timeout_s;
+    unsigned total=0,valid=0,failed=0,skipped_folders=0,timeouts=0;
     bool walk(const std::wstring& folder,const std::wstring& relative,unsigned depth=0) {
         if(depth>64){++skipped_folders;return true;}
         WIN32_FIND_DATAW entry{};
@@ -161,8 +219,10 @@ struct Walker {
             }
             if(!audio_extension(name))continue;
             ++total;
-            auto r=analyze(ffmpeg,full);
+            progress(L"["+std::to_wstring(total)+L"] "+rel+L" : ");
+            auto r=analyze(ffmpeg,full,timeout_s);
             if(r.analysis.valid) ++valid; else ++failed;
+            if(std::strcmp(r.status,"timeout")==0) ++timeouts;
             std::ostringstream line;
             line.imbue(std::locale::classic());
             line<<std::fixed<<std::setprecision(6)<<csv(utf8(rel))<<','<<r.status<<','<<(r.analysis.valid?1:0)<<',';
@@ -170,7 +230,8 @@ struct Walker {
             for(auto f:r.analysis.features){line<<',';if(r.analysis.valid)line<<f;}
             line<<','<<double(r.samples)/22050<<','<<r.analysis.active_seconds<<','<<r.seconds<<"\r\n";
             if(!write_line(output,line.str())){ok=false;break;}
-            std::wcout<<L"["<<total<<L"] "<<rel<<L" : "<<(r.analysis.valid?L"OK":L"skipped")<<L'\n';
+            progress(r.analysis.valid?L"OK\r\n":std::strcmp(r.status,"timeout")==0?L"TIMEOUT - skipped\r\n":
+                    std::strcmp(r.status,"insufficient_audio")==0?L"insufficient audio - skipped\r\n":L"decode error - skipped\r\n");
         }while(FindNextFileW(find,&entry));
         if(ok && GetLastError()!=ERROR_NO_MORE_FILES) ++skipped_folders;
         FindClose(find);
@@ -180,9 +241,17 @@ struct Walker {
 } // namespace
 int wmain(int argc,wchar_t** argv) {
     try {
-        if(argc!=4) {
-            std::wcerr<<L"Usage: wavecue_energy_scan.exe \"C:\\path\\ffmpeg.exe\" \"C:\\Music\" \"C:\\energy.csv\"\n";
+        if(argc!=4 && argc!=5) {
+            std::wcerr<<L"Usage: wavecue_energy_scan.exe \"C:\\path\\ffmpeg.exe\" \"C:\\Music\" \"C:\\energy.csv\" [timeout seconds]\n";
             return 1;
+        }
+        unsigned timeout_s=30;
+        if(argc==5) {
+            std::size_t consumed=0;
+            const auto limit=std::stoul(argv[4],&consumed);
+            if(consumed!=std::wcslen(argv[4]) || limit<1 || limit>600)
+                throw std::invalid_argument("timeout must be 1-600 seconds");
+            timeout_s=static_cast<unsigned>(limit);
         }
         const auto ffmpeg=absolute(argv[1]),root=absolute(argv[2]),out=absolute(argv[3]);
         const auto dir=GetFileAttributesW(root.c_str()), exe=GetFileAttributesW(ffmpeg.c_str());
@@ -199,10 +268,12 @@ int wmain(int argc,wchar_t** argv) {
         for(const auto* name:wavecue::energy::feature_names)header+=std::string(",")+name;
         header+=",duration_seconds,active_seconds,elapsed_seconds\r\n";
         if(!write_line(output.value,header))return 1;
-        Walker walker{ffmpeg,output.value};
+        progress(L"Per-track timeout: "+std::to_wstring(timeout_s)+L" seconds\r\n");
+        Walker walker{ffmpeg,output.value,timeout_s};
         if(!walker.walk(root,L"")){std::wcerr<<L"CSV write failed; partial report.\n";return 1;}
-        std::wcout<<L"Analyzed "<<walker.valid<<L" / "<<walker.total
-                  <<L", skipped files "<<walker.failed<<L", skipped folders "<<walker.skipped_folders<<L"\n";
+        progress(L"Analyzed "+std::to_wstring(walker.valid)+L" / "+std::to_wstring(walker.total)+
+                 L", skipped files "+std::to_wstring(walker.failed)+L" (timeouts "+
+                 std::to_wstring(walker.timeouts)+L"), skipped folders "+std::to_wstring(walker.skipped_folders)+L"\r\n");
         return walker.valid?0:2;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
