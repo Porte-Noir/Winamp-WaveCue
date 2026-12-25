@@ -200,7 +200,7 @@ int wmain(int argc,wchar_t** argv) {
         header+=",duration_seconds,active_seconds,elapsed_seconds\r\n";
         if(!write_line(output.value,header))return 1;
         Walker walker{ffmpeg,output.value};
-        if(!walker.walk(root)){std::wcerr<<L"CSV write failed; partial report.\n";return 1;}
+        if(!walker.walk(root,L"")){std::wcerr<<L"CSV write failed; partial report.\n";return 1;}
         std::wcout<<L"Analyzed "<<walker.valid<<L" / "<<walker.total
                   <<L", skipped files "<<walker.failed<<L", skipped folders "<<walker.skipped_folders<<L"\n";
         return walker.valid?0:2;
