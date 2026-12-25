@@ -1,0 +1,34 @@
+name: Energy research prototype (Win32 only)
+on:
+  push:
+    branches: ['research/energy-prototype']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prototype:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure standalone prototype (Win32)
+        run: cmake -S experiments/energy -B energy-build -G "Visual Studio 17 2022" -A Win32
+      - name: Build
+        run: cmake --build energy-build --config Release
+      - name: Test
+        run: ctest --test-dir energy-build -C Release --output-on-failure
+      - name: Benchmark (diagnostic data only)
+        run: .\energy-build\Release\wavecue_energy_test.exe --benchmark
+      - name: Test calibration pipeline (fabricated numeric data only)
+        run: python experiments/energy/test_calibrate.py
+      - name: Assemble research package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item energy-build/Release/wavecue_energy.exe,energy-build/Release/wavecue_energy_scan.exe,energy-build/Release/wavecue_energy_test.exe package/
+          Copy-Item experiments/energy/README.md,experiments/energy/energy_probe.hpp,experiments/energy/probe_cli.cpp,experiments/energy/scan_windows.cpp,experiments/energy/test_probe.cpp,experiments/energy/CMakeLists.txt,experiments/energy/calibrate.py,experiments/energy/test_calibrate.py,LICENSE package/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaveCue-Energy-Prototype-Win32
+          path: package/
+          if-no-files-found: error
+          retention-days: 30
