@@ -117,6 +117,7 @@ HWND g_propertiesHwnd = nullptr;
 constexpr UINT ID_PROPERTIES_MENU = 0x1F10;
 constexpr int ID_PROPERTIES_CLOSE = 1101;
 constexpr int ID_PREF_ENERGY=1299;
+std::atomic<uint64_t> g_energyRevision{0};
 std::atomic<bool> g_energyEnabled{false};
 constexpr int ID_PREF_GENERAL = 1201, ID_PREF_ANALYSIS = 1202, ID_PREF_ABOUT = 1203, ID_PREF_PLANNER = 1204, ID_PREF_PLANNER_OPEN = 1220, ID_PREF_LIBRARY = 1205, ID_PREF_LIBRARY_OPEN = 1221;
 constexpr int ID_PREF_BATCH = 1211, ID_PREF_BATCH_CANCEL = 1212, ID_PREF_AUTO = 1213;
@@ -3149,7 +3150,7 @@ void WlIndexStatus() {
     else if(total>0)
         line=L"Index: "+std::to_wstring(done)+L" / "+std::to_wstring(total)+
             (done<total?L" - cancelled":L" - complete");
-    else line=L"Ready. Only missing Key/BPM analyses are queued.";
+    else line=g_energyEnabled.load()?L"Ready. Index missing Key, BPM and Energy.":L"Ready. Index missing Key and BPM.";
     SetWindowTextW(g_indexProgressLabel,line.c_str());
 }
 void WlIndexCancel() {
@@ -3230,7 +3231,8 @@ void WlIndexStart() {
                     L"Wave Catalogue",MB_OK|MB_ICONWARNING);
         return;
     }
-    const std::wstring message=L"Index missing Key and BPM in "+ 
+    const std::wstring message=std::wstring(g_energyEnabled.load()?
+        L"Index missing Key, BPM and Energy in ":L"Index missing Key and BPM in ")+
         std::to_wstring(wlIndexFolders.size())+
         L" selected folder(s), including subfolders?\r\n\r\n"
         L"Existing caches are reused; decoding may take time.";
@@ -3338,9 +3340,9 @@ void ShowPropertiesPage(int page) {
         WlLoadIndexFolders();
         AddPrefControl(SS_LEFT, L"STATIC", L"Wave Catalogue", 218, 20, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
-            L"Browse cached tracks by Camelot and BPM.\r\n"
-            L"Index Folder schedules missing Key/BPM using WaveCue's\r\n"
-            L"shared background decoder and cache.",
+            g_energyEnabled.load()?
+            L"Search by Camelot, BPM or Energy.\r\nIndex Folder adds missing Key, BPM and Energy.\r\nExisting analyses are reused.":
+            L"Search by Camelot, BPM or cached Energy.\r\nIndex Folder adds Key and BPM. Enable Energy\r\nin Analysis to include it in folder indexing.",
             219, 55, 427, 70);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Open Wave Catalogue",
             219, 132, 205, 30, ID_PREF_LIBRARY_OPEN);

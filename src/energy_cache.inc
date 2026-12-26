@@ -27,4 +27,5 @@ void SaveEnergy(const Task& t,const std::optional<double>& value) {
     bool ok=fwrite(&rec,sizeof rec,1,f)==1;
     if(fclose(f)!=0 || !ok || !MoveFileExW(tmp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING))
         DeleteFileW(tmp.c_str());
+    else ++g_energyRevision;
 }
