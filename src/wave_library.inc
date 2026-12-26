@@ -2,14 +2,16 @@
 // Reads unified .meta caches; never analyzes audio.
 constexpr int WL_LIST=3400, WL_PATH=3401, WL_BROWSE=3402, WL_REFRESH=3403,
               WL_KEY=3404, WL_BPM=3405, WL_OPEN=3406, WL_ADD=3407,
-              WL_INFO=3408, WL_FOLDERS=3409, WL_CLEAR=3410;
+              WL_INFO=3408, WL_FOLDERS=3409, WL_CLEAR=3410, WL_ENERGY=3411;
 constexpr UINT WM_WL_READY=WM_APP+84;
 struct LibraryTrack {
     std::wstring path, name, folder, key;
     int bpm=-1;
+    std::optional<double> rawEnergy;
+    int energy=0;
 };
 HWND wlWindow=nullptr, wlList=nullptr, wlPath=nullptr, wlKey=nullptr, wlBpm=nullptr,
-     wlInfo=nullptr;
+     wlEnergy=nullptr,wlInfo=nullptr;
 HFONT wlBoldFont=nullptr;
 std::vector<std::wstring> wlFolders, wlIndexFolders;
 bool wlFoldersLoaded=false;
@@ -26,7 +28,9 @@ std::vector<std::wstring> wlCollapsed;
 bool wlPopulating=false;
 // Last submitted filters; typing in either edit field never changes results.
 std::wstring wlAppliedKey;
-int wlAppliedBpm=0;
+int wlAppliedBpm=0,wlAppliedEnergy=0;
+uint64_t wlEnergyRevision=0;
+constexpr const wchar_t* wlLevels[]={L"Any",L"Low",L"Medium",L"High"};
 bool wlSearchSubmitted=false;
 int wlSortColumn=0; // 0=folder/path, 1=Camelot, 2=BPM
 bool wlSortAscending=true;
@@ -93,7 +97,9 @@ bool WlCachedTrack(const std::wstring& path,LibraryTrack& out) {
     ReadTrackMetadata(task,key,bpm);
     // Only analyzed titles qualify, whether from the full waveform cache
     // or from lightweight Index Folder metadata.
-    if(key==-2 && bpm==-2) return false;
+    ReadEnergy(task,out.rawEnergy);
+    out.energy=wavecue::lamps::level(out.rawEnergy);
+    if(key==-2 && bpm==-2 && !out.energy) return false;
     out.path=path;
     const size_t slash=path.find_last_of(L"\\/");
     out.name=slash==std::wstring::npos?path:path.substr(slash+1);
@@ -335,7 +341,7 @@ void WlFoldersChanged() {
     wlSearchSubmitted=false;
     WlRebuild();
     if(wlInfo) SetWindowTextW(wlInfo,
-        L"Folders changed. Enter Camelot or BPM, then Search");
+        L"Folders changed. Choose Camelot, BPM or Energy, then Search");
 }
 // 0 = outside range, 1 = direct match, 2 = half/double-tempo match.
 // Always prefer the direct value when both representations are eligible.
@@ -375,6 +381,9 @@ bool WlTrackLess(size_t a,size_t b) {
         if(mx!=my) return !mx;
         if(!mx && x.bpm!=y.bpm)
             return wlSortAscending?x.bpm<y.bpm:x.bpm>y.bpm;
+    } else if(wlSortColumn==3 && x.energy!=y.energy) {
+        if(!x.energy || !y.energy)return x.energy!=0;
+        return wlSortAscending?x.energy<y.energy:x.energy>y.energy;
     }
     // Stable, deterministic folder-path order followed by filename.
     return _wcsicmp(x.path.c_str(),y.path.c_str())<0;
@@ -401,6 +410,7 @@ void WlRebuild() {
             const auto& track=wlTracks[t];
             if(!key.empty() && track.key!=key) continue;
             if(!WlTempoMatch(track.bpm,target)) continue;
+            if(wlAppliedEnergy && track.energy!=wlAppliedEnergy) continue;
             matches.push_back(t);
         }
         if(wlSortColumn!=0)
@@ -429,6 +439,8 @@ void WlRebuild() {
         std::wstring bpm=track.bpm>0?std::to_wstring(track.bpm):L"--";
         ListView_SetItemText(wlList,pos,1,const_cast<wchar_t*>(track.key.c_str()));
         ListView_SetItemText(wlList,pos,2,const_cast<wchar_t*>(bpm.c_str()));
+        std::wstring energy=track.energy?wlLevels[track.energy]:L"--";
+        ListView_SetItemText(wlList,pos,3,energy.data());
         wlVisible.push_back(static_cast<int>(t));
         if(static_cast<int>(t)==selectedTrack) selectedRow=pos;
     }
@@ -449,7 +461,7 @@ void WlRebuild() {
     if(wlInfo) {
         std::wstring info=searching ?
             (std::to_wstring(matches.size())+L" cached tracks matching filters") :
-            L"Enter Camelot or BPM to display results";
+            L"Choose Camelot, BPM or Energy to display results";
         SetWindowTextW(wlInfo,info.c_str());
     }
     wlPopulating=false;
@@ -466,7 +478,9 @@ void WlRefresh() {
     const int target=(rawTarget>=1 && rawTarget<=500)?rawTarget:0;
     std::wstring key=WlTrim(keyText);
     std::transform(key.begin(),key.end(),key.begin(),towupper);
-    if(key.empty() && target==0) {
+    const int chosen=wlEnergy?int(SendMessageW(wlEnergy,CB_GETCURSEL,0,0)):0;
+    wlAppliedEnergy=(chosen>=1 && chosen<=3)?chosen:0;
+    if(key.empty() && target==0 && !wlAppliedEnergy) {
         wlSearchSubmitted=false;
         wlAppliedKey.clear();
         wlAppliedBpm=0;
@@ -479,7 +493,9 @@ void WlRefresh() {
     const uint64_t currentIndex=g_indexGeneration.load();
     const bool indexFinished=!g_indexRunning.load();
     const std::wstring signature=WlFolderSignature(wlFolders);
+    const uint64_t revision=g_energyRevision.load();
     const bool needsScan=!wlCatalogReady ||
+        (indexFinished && revision!=wlEnergyRevision) ||
         wlCatalogFolderSignature!=signature ||
         (indexFinished && wlCatalogIndexGeneration!=currentIndex);
     if(needsScan) {
@@ -506,6 +522,7 @@ void WlRefresh() {
             }),wlTracks.end());
         wlCatalogFolderSignature=signature;
         wlCatalogIndexGeneration=indexFinished?currentIndex:0;
+        wlEnergyRevision=revision;
         wlCatalogReady=true;
         SetCursor(LoadCursorW(nullptr,IDC_ARROW));
     }
@@ -556,6 +573,7 @@ void WlAddToPlanner() {
     row.title=found.name;
     row.key=found.key;
     row.bpm=found.bpm;
+    row.rawEnergy=found.rawEnergy;
     row.originalIndex=-1;
     SpSnapshot();
     int insert=(int)spRows.size();
@@ -593,17 +611,17 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     }
     case WM_CREATE: {
         wlPath=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",WlFolderSummary(wlFolders).c_str(),
-            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|ES_READONLY,12,13,221,26,hwnd,
+            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|ES_READONLY,12,13,333,26,hwnd,
             (HMENU)(INT_PTR)WL_PATH,g_plugin.hDllInstance,nullptr);
         auto makeButton=[&](int id,const wchar_t* label,int x,int y,int w){
             HWND h=CreateWindowExW(0,L"BUTTON",label,WS_CHILD|WS_VISIBLE|WS_TABSTOP,
                 x,y,w,27,hwnd,(HMENU)(INT_PTR)id,g_plugin.hDllInstance,nullptr);
             if(g_font) SendMessageW(h,WM_SETFONT,(WPARAM)g_font,TRUE);
         };
-        makeButton(WL_BROWSE,L"+",238,12,31);
-        makeButton(WL_FOLDERS,L"▼",274,12,31);
-        makeButton(WL_CLEAR,L"Clear",310,12,44);
-        makeButton(WL_REFRESH,L"Search",360,12,78);
+        makeButton(WL_BROWSE,L"+",350,12,31);
+        makeButton(WL_FOLDERS,L"▼",386,12,31);
+        makeButton(WL_CLEAR,L"Clear",422,12,44);
+        makeButton(WL_REFRESH,L"Search",472,12,78);
         CreateWindowExW(0,L"STATIC",L"Camelot",WS_CHILD|WS_VISIBLE,
             12,52,73,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         wlKey=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",
@@ -614,15 +632,25 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         wlBpm=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",
             WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|ES_NUMBER,280,48,70,25,hwnd,
             (HMENU)(INT_PTR)WL_BPM,g_plugin.hDllInstance,nullptr);
+        CreateWindowExW(0,L"STATIC",L"Energy",WS_CHILD|WS_VISIBLE,
+            365,52,68,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
+        wlEnergy=CreateWindowExW(0,L"COMBOBOX",L"",
+            WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,
+            436,48,114,150,hwnd,(HMENU)(INT_PTR)WL_ENERGY,g_plugin.hDllInstance,nullptr);
+        if(wlEnergy){
+            if(g_font)SendMessageW(wlEnergy,WM_SETFONT,(WPARAM)g_font,TRUE);
+            for(auto label:wlLevels)SendMessageW(wlEnergy,CB_ADDSTRING,0,(LPARAM)label);
+            SendMessageW(wlEnergy,CB_SETCURSEL,0,0);
+        }
         wlList=CreateWindowExW(WS_EX_CLIENTEDGE,L"SysListView32",L"",
             WS_CHILD|WS_VISIBLE|LVS_REPORT|LVS_SHOWSELALWAYS|WS_TABSTOP,
-            12,88,426,530,hwnd,(HMENU)(INT_PTR)WL_LIST,g_plugin.hDllInstance,nullptr);
+            12,88,538,530,hwnd,(HMENU)(INT_PTR)WL_LIST,g_plugin.hDllInstance,nullptr);
         ListView_SetExtendedListViewStyle(wlList,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
         ListView_SetBkColor(wlList,RGB(0,0,0));
         ListView_SetTextBkColor(wlList,RGB(0,0,0));
-        const wchar_t* columns[]={L"Track / Folder",L"Key",L"BPM"};
-        const int sizes[]={304,55,65};
-        for(int i=0;i<3;++i){
+        const wchar_t* columns[]={L"Track / Folder",L"Key",L"BPM",L"Energy"};
+        const int sizes[]={304,60,65,84};
+        for(int i=0;i<4;++i){
             LVCOLUMNW column{};column.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             column.pszText=const_cast<wchar_t*>(columns[i]);
             column.cx=sizes[i];column.iSubItem=i;
@@ -640,12 +668,12 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         makeButton(WL_OPEN,L"Open Folder",12,633,126);
         makeButton(WL_ADD,L"Add to Planner",146,633,143);
         wlInfo=CreateWindowExW(0,L"STATIC",L"Choose a folder and Search",
-            WS_CHILD|WS_VISIBLE,12,675,415,24,hwnd,(HMENU)(INT_PTR)WL_INFO,
+            WS_CHILD|WS_VISIBLE,12,675,532,24,hwnd,(HMENU)(INT_PTR)WL_INFO,
             g_plugin.hDllInstance,nullptr);
         if(g_font) SendMessageW(wlInfo,WM_SETFONT,(WPARAM)g_font,TRUE);
         // Route wheel events from focused controls to the result list.
         for(HWND child=GetWindow(hwnd,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
-            if(child!=wlList) WlAttachWheel(child);
+            if(child!=wlList && child!=wlEnergy) WlAttachWheel(child);
         return 0;
     }
     case WM_COMMAND: {
@@ -669,7 +697,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(hdr->code==LVN_COLUMNCLICK) {
                 const auto* click=reinterpret_cast<const NMLISTVIEW*>(lp);
                 const int column=click->iSubItem;
-                if(column>=0 && column<=2) {
+                if(column>=0 && column<=3) {
                     if(column==0) {wlSortColumn=0;wlSortAscending=true;}
                     else if(wlSortColumn==column) wlSortAscending=!wlSortAscending;
                     else {wlSortColumn=column;wlSortAscending=true;}
@@ -717,7 +745,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_DESTROY:
         if(wlBoldFont) {DeleteObject(wlBoldFont);wlBoldFont=nullptr;}
         wlWindow=nullptr;wlList=nullptr;wlPath=nullptr;wlKey=nullptr;
-        wlBpm=nullptr;wlInfo=nullptr;
+        wlBpm=nullptr;wlEnergy=nullptr;wlInfo=nullptr;
         wlTracks.clear();
         wlCatalogReady=false;
         return 0;
@@ -738,7 +766,7 @@ void ShowWaveLibrary() {
     if(!RegisterClassExW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
     wlWindow=CreateWindowExW(WS_EX_APPWINDOW,cls.lpszClassName,L"WaveCue - Wave Catalogue",
        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
-       CW_USEDEFAULT,CW_USEDEFAULT,460,740,g_hwnd,nullptr,
+       CW_USEDEFAULT,CW_USEDEFAULT,572,740,g_hwnd,nullptr,
        g_plugin.hDllInstance,nullptr);
     if(wlWindow) {
         ShowWindow(wlWindow,SW_SHOW);

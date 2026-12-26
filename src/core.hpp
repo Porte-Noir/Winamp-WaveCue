@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <map>
 #include <cwctype>
 #include <cwchar>
 
@@ -25,24 +26,58 @@ struct Cues {
     int64_t end_ms = -1;
     bool auto_apply = false; // independent Auto IN/OUT setting for this audio file
     std::vector<int64_t> marks;
-    int64_t loop_in=-1, loop_out=-1;
+    int64_t link_in=-1, link_out=-1;
     bool auto_loop=false;
-    bool has_loop() const { return loop_in>=0 && loop_in<loop_out && loop_out<=INT32_MAX; }
+    bool has_link() const {
+        return link_in>0 && link_out>=0 && link_in!=link_out &&
+               link_in<=INT32_MAX && link_out<=INT32_MAX;
+    }
+    bool has_loop() const { return has_link() && link_in>link_out; }
+    bool jumps() const { return has_link() && link_in<link_out; }
 };
 
-inline bool set_loop(Cues& c, bool start, int64_t ms, int64_t duration) {
-    if(ms<0 || ms>duration || ms>INT32_MAX) return false;
-    const bool complete=c.has_loop();
-    if(start) {
-        if(ms>=duration || (c.loop_out>=0 && ms>=c.loop_out)) return false;
-        c.loop_in=ms;
-    } else {
-        if(ms==0 || ms<=c.loop_in) return false;
-        c.loop_out=ms;
-    }
-    if(!complete && c.has_loop()) c.auto_loop=true;
+inline bool set_link(Cues& c, bool entry, int64_t ms, int64_t duration) {
+    if(ms<0 || ms>duration || ms>INT32_MAX || (entry?ms==0:ms==duration)) return false;
+    if(ms==(entry?c.link_out:c.link_in)) return false;
+    const bool complete=c.has_link();
+    (entry?c.link_in:c.link_out)=ms;
+    if(!complete && c.has_link()) c.auto_loop=true;
     return true;
 }
+
+// One entry per armed audio file, never serialized. A successful link traversal
+// changes the entry from prepared to fired until that track is left.
+class SessionHolds {
+    struct Less {
+        bool operator()(const std::wstring& a,const std::wstring& b) const {
+            return std::lexicographical_compare(a.begin(),a.end(),b.begin(),b.end(),
+                [](wchar_t x,wchar_t y){return std::towlower(x)<std::towlower(y);});
+        }
+    };
+    std::map<std::wstring,bool,Less> files;
+public:
+    bool armed(const std::wstring& path) const { return files.count(path)!=0; }
+    void clear(const std::wstring& path) { files.erase(path); }
+    bool toggle(const std::wstring& path,const Cues& c) {
+        if(files.erase(path)) return true;
+        if(path.empty() || !c.has_link()) return false;
+        files.emplace(path,false);
+        return true;
+    }
+    void fired(const std::wstring& path) {
+        auto it=files.find(path);
+        if(it!=files.end()) it->second=true;
+    }
+    bool leave(const std::wstring& path) {
+        auto it=files.find(path);
+        if(it==files.end() || !it->second) return false;
+        files.erase(it);
+        return true;
+    }
+    bool transportChanged(const std::wstring& path, bool fileChanged, bool stopped) {
+        return (fileChanged || stopped) && leave(path);
+    }
+};
 
 // Main transport only. A seek consumes the one-shot before calling Winamp,
 // whose playback notifications can synchronously re-enter the poller.
@@ -52,18 +87,18 @@ struct LoopRun {
     uint64_t seekDeadline=0;
     bool awaitingSeek(const Cues& c, int64_t now, uint64_t tick) {
         // Old output timestamps can still arrive after a successful jump.
-        if(seekDeadline && tick<seekDeadline && now>=c.loop_out) return true;
+        if(seekDeadline && tick<seekDeadline && now>=c.link_in) return true;
         seekDeadline=0;
         return false;
     }
     bool enabled(const Cues& c, bool master) const {
-        return master && c.has_loop() && (hold || (c.auto_loop && !used)) &&
-            !(c.auto_apply && c.end_ms>=0 && c.end_ms<c.loop_out);
+        return master && c.has_link() && (hold || (c.auto_loop && !used)) &&
+            !(c.auto_apply && c.end_ms>=0 && c.end_ms<std::max(c.link_in,c.link_out));
     }
     bool observe(const Cues& c, bool master, int64_t now) {
         const auto before=previous;
         previous=now;
-        if(!enabled(c,master) || before<0 || before>=c.loop_out || now<c.loop_out) return false;
+        if(!enabled(c,master) || before<0 || before>=c.link_in || now<c.link_in) return false;
         used=true;
         return true;
     }
@@ -143,8 +178,8 @@ inline PlaylistTiming playlist_timing(int64_t duration, const Cues& cues, bool m
     const bool apply = master_auto && cues.auto_apply && valid_range(cues, duration);
     const int64_t start = apply && cues.start_ms >= 0 ? cues.start_ms : 0;
     const int64_t end = apply && cues.end_ms >= 0 ? cues.end_ms : duration;
-    const auto extra=master_auto && loops && cues.auto_loop && cues.has_loop() &&
-        start<cues.loop_out && cues.loop_out<=end ? cues.loop_out-cues.loop_in : 0;
+    const auto extra=master_auto && loops && cues.auto_loop && cues.has_link() &&
+        start<cues.link_in && std::max(cues.link_in,cues.link_out)<=end ? cues.link_in-cues.link_out : 0;
     return {duration - start + extra, end - start + extra};
 }
 

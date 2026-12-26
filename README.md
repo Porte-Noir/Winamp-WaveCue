@@ -4,13 +4,12 @@
 [![Download Beta](https://img.shields.io/badge/Download-Beta-e6aa26?style=for-the-badge)](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/wavecue-beta/WaveCue-v1.0.0-beta-win32.zip)
 
 **Classic Winamp 5.x · Windows · 32-bit plugin**
-[RC2 release notes and source](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc2) · [Beta source and checksums](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/wavecue-beta)
 
 **Modernize classic Winamp with waveform displays, cue points, BPM and key analysis, DJ set planning, and a searchable music catalogue — without replacing your music player.**
 
 WaveCue is a free, open-source **General Purpose plugin for classic 32-bit Winamp 5.x** on Windows. For listeners looking for a Winamp modernization, enhancement or DJ extension, it adds two waveform views, persistent In/Out cues, BPM and musical-key detection, an integrated **Set Planner**, and a **Wave Catalogue**.
 
-RC2 is the recommended release candidate. Beta tracks the latest successful beta build. WaveCue is an independent community extension, not affiliated with Winamp.
+**RC2 remains the recommended release candidate.** The rolling beta adds on-device energy analysis and energy-aware set preparation. See [Beta release notes](docs/RELEASE_NOTES_BETA.md) and [Energy analysis](docs/ENERGY_ANALYSIS.md). WaveCue is an independent community extension, not affiliated with Winamp.
 
 ## Screenshots
 
@@ -28,7 +27,7 @@ RC2 is the recommended release candidate. Beta tracks the latest successful beta
 
 ## Download and install
 
-1. Choose **Download RC2** or **Download Beta** above. Both ZIPs include the plugin.
+1. Choose the RC2 or Beta download above. Extract the Win32 ZIP containing the plugin.
 2. Close Winamp completely.
 3. Extract **gen_wavecue.dll** to the Winamp Plugins folder (commonly C:\Program Files (x86)\Winamp\Plugins\), replacing an older WaveCue DLL if necessary.
 4. Restart Winamp. Find the plugin under **Options > Preferences > Plug-ins > General Purpose**.
@@ -47,8 +46,10 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 - Persistent In/Out points, Auto In/Out and protected Seek mode
 - Track preview, BPM analysis and musical keys in Camelot notation
 - Visual streaming-delay indication
+- Optional local Energy V3 analysis with three matching status lights on each waveform
+- Headphone preview and mouse navigation, loop controls and [Control API](docs/CONTROL_API.md)
 - On-demand playlist duration estimate using saved cue points and compatible DirectSound crossfade/buffer settings
-- Optional Early Cue-In for compatible local decoder and DirectSound combinations
+- Optional Early Cue-In for compatible local decoder and DirectSound combinations — [diagnostics and maintenance](docs/EARLY_CUE_IN.md)
 - Playback waveform loading remains independent of rapid selection changes
 
 ## Set Planner features
@@ -57,6 +58,8 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 - Sort all or selected tracks by harmonic transitions
 - Color-coded transitions, BPM and Camelot key display
 - Track locks, harmonic breaks, manual ordering, undo
+- Per-position Default / Low / Medium / High energy targets with set-relative ranking
+- Optional Smooth energy transitions with explicit target exceptions
 - Global harmonic refinement across locked tracks and break markers while preserving their positions and valid jumps; red transitions are prioritized
 - Explicit **Export to Winamp** when the set is ready, skipping missing local files
 - Track numbers exclude planner-only markers
@@ -65,16 +68,16 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 
 Wave Catalogue is a lightweight local music search tool for DJ set preparation. It lets you find tracks by musical key and tempo across selected music folders, then add matching tracks directly to Set Planner without changing the current Winamp playlist or playback.
 
-- Search by exact Camelot key, BPM (±10), or both
+- Search by exact Camelot key, BPM (±10), or energy level, alone or combined
 - Recognize half/double-tempo matches and highlight alternate-tempo matches in yellow
 - Search multiple music folders and their subfolders; add or remove individual folders, or clear the selection
 - Remember selected folders and the last location used by the folder picker, which supports Ctrl/Shift multi-selection
 - Display matching tracks with their Camelot key and BPM; sort by key or tempo and expand or collapse folder groups
 - Open a track's location in Windows Explorer or add it directly to Set Planner
-- Index Folder in WaveCue preferences: analyze missing key and BPM metadata across separately selected folders, reusing existing analysis and working in the background
+- Index Folder in WaveCue preferences: analyze missing key, BPM and optionally energy metadata across separately selected folders, reusing existing analysis and working in the background
 - Store lightweight analysis metadata locally; indexing does not require generating or saving a full waveform for every track
 
-Open **Wave Catalogue** from WaveCue's preferences. Set up **Index Folder** to analyze music folders that have not yet been indexed, then select the folders to search in the catalogue and enter a key or BPM before clicking **Search**.
+Open **Wave Catalogue** from WaveCue's preferences. Set up **Index Folder** to analyze music folders that have not yet been indexed, then select the folders to search in the catalogue and choose a key, BPM or energy level before clicking **Search**.
 
 The project was developed by a French-speaking creator and includes several French-language interface options.
 

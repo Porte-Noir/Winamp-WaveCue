@@ -9,6 +9,16 @@ inline bool navigationForeground(uint32_t foregroundProcess, uint32_t winampProc
     return foregroundProcess!=0 && foregroundProcess==winampProcess && !toolOrDialog && !menuOrMove;
 }
 
+enum class StartAction { Ready, AwaitDecoder, Seek };
+inline StartAction manualStartAction(int64_t target, bool sameDecoderFile,
+                                     int confirmed, bool pending, uint64_t elapsedMs) {
+    if(target==0 || (sameDecoderFile && target>0 && confirmed==target))
+        return StartAction::Ready;
+    // Give the decoder's asynchronous seek time to flush before falling back.
+    if(sameDecoderFile && pending && elapsedMs<350) return StartAction::AwaitDecoder;
+    return StartAction::Seek;
+}
+
 struct CursorState {
     int64_t cue, pending;
 };

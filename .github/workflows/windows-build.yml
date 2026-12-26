@@ -180,11 +180,13 @@ jobs:
           fi
           tag=wavecue-beta
           assets=(dist/WaveCue-v1.0.0-beta-win32.zip dist/WaveCue-v1.0.0-beta-source.zip dist/SHA256SUMS.txt)
-          notes="Rolling beta for classic 32-bit Winamp. Download the win32 ZIP to install. Matching source and checksums are attached. Build: $GITHUB_SHA"
+          notes="$RUNNER_TEMP/wavecue-beta-notes.md"
+          cp docs/RELEASE_NOTES_BETA.md "$notes"
+          printf '\n\nBuild commit: `%s`\n' "$GITHUB_SHA" >> "$notes"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh api -X PATCH "$repo/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=false
             gh release upload "$tag" "${assets[@]}" --clobber
-            gh release edit "$tag" --prerelease --notes "$notes"
+            gh release edit "$tag" --prerelease --notes-file "$notes"
           else
-            gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --prerelease --title 'WaveCue Beta' --notes "$notes"
+            gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --prerelease --title 'WaveCue Beta' --notes-file "$notes"
           fi

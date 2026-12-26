@@ -1,3 +1,4 @@
+#include "../src/early_diagnostics.hpp"
 #include "../src/navigation.hpp"
 #include "../src/control_v1.hpp"
 #include "../src/preview_audio.hpp"
@@ -8,6 +9,41 @@
 #include <iostream>
 int main() {
     using namespace wavecue;
+    {
+        CueDiagnostic d{true,true,CueOutputSelection::DirectSound,16,false,1,5};
+        CHECK(d.summary()==L"DirectSound v16   |   1/5 decoders attached");
+        CHECK(std::wstring(d.decoder(true,true))==L"Attached");
+        CHECK(std::wstring(d.decoder(false,true))==L"Not attached");
+        CHECK(std::wstring(d.decoder(false,false))==L"Not loaded");
+        d.outputAbi=17;
+        d.attached=0;
+        CHECK(d.output()==L"v17 / No decoder attached");
+        d.attached=5;
+        CHECK(d.output()==L"v17 / Active");
+        d.master=false;
+        CHECK(!d.ready() && d.output()==L"v17 / WaveCue Auto off");
+        CHECK(std::wstring(d.decoder(true,true))==L"Inactive");
+        d.master=true;
+        d.selection=CueOutputSelection::Other;
+        CHECK(!d.ready() && d.output()==L"Not selected");
+        d.selection=CueOutputSelection::Unknown;
+        CHECK(d.output()==L"Waiting for Winamp");
+        d.selection=CueOutputSelection::DirectSound;
+        d.outputAbi=0;
+        CHECK(d.output()==L"Unavailable");
+        d.waiting=true;
+        CHECK(d.output()==L"Waiting for output");
+        d.enabled=false;
+        CHECK(d.output()==L"Disabled");
+        CHECK(std::wstring(d.decoder(true,true))==L"Disabled");
+    }
+    CHECK(manualStartAction(0,true,1234,false,0)==StartAction::Ready);
+    CHECK(manualStartAction(42000,true,42000,false,380)==StartAction::Ready);
+    CHECK(manualStartAction(42000,false,42000,false,0)==StartAction::Seek);
+    CHECK(manualStartAction(42000,true,-1,true,0)==StartAction::AwaitDecoder);
+    CHECK(manualStartAction(42000,true,-1,true,350)==StartAction::Seek);
+    CHECK(manualStartAction(42000,true,12000,false,0)==StartAction::Seek);
+    CHECK(manualStartAction(42000,false,-1,false,0)==StartAction::Seek);
     CHECK(display_time(0)==L"0:00.0");
     CHECK(display_time(99)==L"0:00.0");
     CHECK(display_time(100)==L"0:00.1");
@@ -209,12 +245,69 @@ int main() {
     CHECK((c.marks == std::vector<int64_t>{1000, 2000}));
     Cues cut; cut.auto_apply = true; cut.start_ms = 10000; cut.end_ms = 70000;
     Cues song;
-    CHECK(!set_loop(song,true,-1,100000));
-    CHECK(set_loop(song,true,10000,100000));
-    CHECK(!set_loop(song,false,10000,100000));
-    CHECK(!set_loop(song,false,100001,100000));
-    CHECK(set_loop(song,false,20000,100000) && song.auto_loop);
-    CHECK(!set_loop(song,true,21000,100000));
+    CHECK(!set_link(song,true,-1,100000));
+    CHECK(set_link(song,false,10000,100000));
+    CHECK(!set_link(song,true,10000,100000));
+    CHECK(!set_link(song,true,100001,100000));
+    CHECK(set_link(song,true,20000,100000) && song.auto_loop);
+    CHECK(song.has_loop() && !song.jumps());
+    Cues jump=song;
+    CHECK(set_link(jump,false,50000,100000) && jump.jumps());
+    CHECK(!jump.has_loop() && jump.auto_loop);
+    CHECK(playlist_timing(100000,jump,true).played_ms==70000);
+    CHECK(playlist_timing(100000,jump,true,false).played_ms==100000);
+    LoopRun forward;
+    CHECK(!forward.observe(jump,true,19500));
+    CHECK(forward.observe(jump,true,20003));
+    CHECK(!forward.observe(jump,true,50001));
+    // AUTO alone is one-shot. HOLD can be armed after that first jump.
+    CHECK(!forward.observe(jump,true,19000) && !forward.observe(jump,true,20000));
+    SessionHolds jumpHolds;
+    CHECK(!jumpHolds.toggle(L"J",Cues{}));
+    CHECK(jumpHolds.toggle(L"J",jump));
+    CHECK(!jumpHolds.transportChanged(L"J",false,true)); // not fired under HOLD yet
+    forward.hold=jumpHolds.armed(L"J");
+    for(int pass=0;pass<3;++pass) {
+        jump.auto_loop=pass==0;
+        forward.previous=-1; // manual SEEK
+        CHECK(!forward.observe(jump,true,19000));
+        CHECK(forward.observe(jump,true,20000));
+        jumpHolds.fired(L"J");
+        CHECK(!forward.observe(jump,true,20001));
+        CHECK(!forward.observe(jump,true,50000));
+    }
+    CHECK(jumpHolds.transportChanged(L"J",false,true));
+    forward.hold=jumpHolds.armed(L"J");
+    jump.auto_loop=true;
+    CHECK(!forward.hold && !forward.observe(jump,true,19000) && !forward.observe(jump,true,20000));
+    jump.auto_apply=true;
+    jump.end_ms=40000;
+    CHECK(playlist_timing(100000,jump,true).played_ms==40000);
+    CHECK(!LoopRun{}.enabled(jump,true));
+    SessionHolds prepared;
+
+    CHECK(prepared.toggle(L"A",song) && prepared.toggle(L"B",song));
+    CHECK(!prepared.transportChanged(L"a",false,true)); // Stop before first repeat
+    CHECK(!prepared.transportChanged(L"a",true,false)); // skip before first repeat
+    CHECK(prepared.armed(L"A") && prepared.armed(L"b"));
+    prepared.fired(L"B");
+    CHECK(prepared.armed(L"B"));
+    CHECK(!prepared.transportChanged(L"B",false,false)); // Pause / resume
+    CHECK(prepared.armed(L"B"));
+    CHECK(prepared.transportChanged(L"B",false,true)); // Stop on the same file
+    CHECK(!prepared.transportChanged(L"B",false,false)); // restart
+    CHECK(!prepared.armed(L"B") && prepared.armed(L"A"));
+    CHECK(prepared.toggle(L"B",song));
+    prepared.fired(L"B");
+    CHECK(prepared.transportChanged(L"B",true,false));
+    CHECK(prepared.armed(L"A") && !prepared.armed(L"B"));
+    CHECK(prepared.toggle(L"A",song) && !prepared.armed(L"A"));
+    CHECK(prepared.toggle(L"A",song));
+    prepared={};
+    CHECK(!prepared.armed(L"A"));
+    Cues zero;
+    CHECK(set_link(zero,true,20000,100000) && set_link(zero,false,0,100000));
+    CHECK(zero.has_loop());
     LoopRun run;
     CHECK(!run.observe(song,true,21000)); // armed behind playback
     CHECK(!run.observe(song,true,19999));
@@ -254,7 +347,7 @@ int main() {
     CHECK(!run.observe(song,true,10000) && !run.observe(song,true,20000));
     run.hold=true;
     CHECK(!run.observe(song,true,10000) && run.observe(song,true,20000));
-    song.loop_in=-1;
+    song.link_out=-1;
     CHECK(!run.enabled(song,true));
     const auto full = playlist_timing(120000, Cues{}, true);
     const auto cropped = playlist_timing(100000, cut, true);

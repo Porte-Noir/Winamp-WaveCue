@@ -1,0 +1,71 @@
+#pragma once
+#include "hybrid.hpp"
+#include <memory>
+
+namespace wavecue::v3 {
+// FIR bank with 128 fractional phases. One source pass, two analysis rates.
+class Converter {
+    static constexpr int taps=32;
+    double bank[128][taps]{};
+    unsigned source, target, phase=0;
+public:
+    Converter(unsigned s,unsigned t):source(s),target(t){
+        double cutoff=.94*std::min(1.,double(t)/s);
+        for(int p=0;p<128;++p){
+            double sum=0;
+            for(int j=0;j<taps;++j){
+                double x=j-15-p/128.;
+                double a=energy::pi*x;
+                double v=(x==0?cutoff:std::sin(a*cutoff)/a)*(.5+.5*std::cos(a/16));
+                sum+=bank[p][j]=v;
+            }
+            for(auto& v:bank[p])v/=sum;
+        }
+    }
+    template<class F> void feed(const double* l,const double* r,F emit){
+        while(phase<target){
+            auto& k=bank[phase*128/target];
+            double a=0,b=0;
+            for(int i=0;i<taps;++i){a+=k[i]*l[i];b+=k[i]*r[i];}
+            emit(a,b);phase+=source;
+        }
+        phase-=target;
+    }
+};
+struct Stream {
+    Converter base,high;
+    energy::Probe probe{22050,2};
+    Spectrum fft;
+    double l[64]{},r[64]{},a[1024]{},b[1024]{};
+    int pos=0,n=0;
+    explicit Stream(unsigned rate):base(rate,22050),high(rate,20000){fft.Init(256);}
+    void feed(double x,double y){
+        l[pos]=l[pos+32]=x;r[pos]=r[pos+32]=y;
+        pos=(pos+1)%32;
+        base.feed(l+pos,r+pos,[&](double u,double v){probe.add(float(u),float(v));});
+        high.feed(l+pos,r+pos,[&](double u,double v){
+            a[n]=u;b[n]=v;
+            if(++n==1024){
+                fft.Frame(a,b,0);
+                for(int i=0;i<624;++i){a[i]=a[i+400];b[i]=b[i+400];}
+                n=624;
+            }
+        });
+    }
+};
+class Analysis {
+    std::unique_ptr<Stream> stream;
+public:
+    Analysis(bool enabled,unsigned rate) noexcept {
+        if(enabled && rate>=8000 && rate<=192000)
+            try{stream=std::make_unique<Stream>(rate);}catch(...){}
+    }
+    void add(double l,double r) noexcept {
+        if(stream)try{stream->feed(l,r);}catch(...){stream.reset();}
+    }
+    std::optional<double> finish() noexcept {
+        if(stream)try{return combine(stream->probe.result(),stream->fft);}catch(...){}
+        return {};
+    }
+};
+}

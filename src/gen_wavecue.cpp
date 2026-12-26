@@ -40,9 +40,12 @@
 #undef INITGUID
 #include <wrl/client.h>
 #include "navigation.hpp"
+#include "early_diagnostics.hpp"
 #include "control_v1.hpp"
 #include "preview_audio.hpp"
 #include "core.hpp"
+#include "energy_stream.hpp"
+#include "energy_lamps.hpp"
 #include "planner_search.hpp"
 #include "harmonic_probe.hpp"
 #include "BTrack.h"
@@ -72,6 +75,7 @@
 #define IPC_GETPLAYLISTFILE 211
 #define IPC_GETPLAYLISTFILEW 214
 #define IPC_PLAYLIST_GET_NEXT_SELECTED 3029
+#define WINAMP_BUTTON4 40047
 #define WINAMP_BUTTON5 40048
 #define WM_WAVE_RESULT (WM_APP + 24)
 #define TIMER_POLL 11
@@ -112,6 +116,9 @@ HWND g_hwnd = nullptr;
 HWND g_propertiesHwnd = nullptr;
 constexpr UINT ID_PROPERTIES_MENU = 0x1F10;
 constexpr int ID_PROPERTIES_CLOSE = 1101;
+constexpr int ID_PREF_ENERGY=1299;
+std::atomic<uint64_t> g_energyRevision{0};
+std::atomic<bool> g_energyEnabled{false};
 constexpr int ID_PREF_GENERAL = 1201, ID_PREF_ANALYSIS = 1202, ID_PREF_ABOUT = 1203, ID_PREF_PLANNER = 1204, ID_PREF_PLANNER_OPEN = 1220, ID_PREF_LIBRARY = 1205, ID_PREF_LIBRARY_OPEN = 1221;
 constexpr int ID_PREF_BATCH = 1211, ID_PREF_BATCH_CANCEL = 1212, ID_PREF_AUTO = 1213;
 constexpr int ID_PREF_SHOW_BPM = 1214, ID_PREF_SHOW_KEY = 1215, ID_PREF_RMS_GAIN = 1216;
@@ -137,6 +144,7 @@ HBRUSH g_lcdDotBrush = nullptr; // cached Winamp-style LCD background texture
 std::wstring g_dataDir;
 std::wstring g_cacheDir;
 std::wstring g_selectedPath;
+std::optional<double> g_selectedEnergy,g_playingEnergy;
 int g_selectedMetaKey=-2,g_selectedMetaBpm=-2;
 int g_playingMetaKey=-2,g_playingMetaBpm=-2;
 int g_selectedIndex = -1;
@@ -146,6 +154,7 @@ int64_t g_playheadMs = -1;
 Cues g_cues;
 Cues g_playbackCues;
 wavecue::LoopRun loopRun;
+wavecue::SessionHolds holds;
 constexpr UINT_PTR loopTimer=14;
 bool loopSeeking=false, loopModule=false;
 int footerStatusRight=0;
@@ -170,12 +179,16 @@ bool g_startPending = false; // Wait until Winamp actually starts the new file.
 std::wstring g_switchPendingPath;
 int64_t g_switchPendingMs = -1;
 ULONGLONG g_switchPendingUntil = 0;
+ULONGLONG g_manualReadyTick = 0;
+bool g_manualStarting = false;
 bool g_wasStopped = true;
 wavecue::WaveQueue g_selectedLoad = wavecue::WaveQueue::None; // UI thread only
 bool SelectedLoading() { return g_selectedLoad != wavecue::WaveQueue::None; }
 std::wstring g_status = L"Selectionnez un morceau dans la playlist de Winamp.";
 
 struct WaveData {
+    bool energyDone=false;
+    std::optional<double> energyScore;
     uint64_t duration_ms = 0;
     std::vector<uint16_t> peaks;
     std::vector<uint16_t> rms; // 50ms loudness envelope
@@ -195,7 +208,7 @@ RECT g_playingPlot = {28, 83, 1000, 218};
 
 // Decoding runs exclusively in a background MTA thread.
 struct FileStamp { uint64_t size = 0; uint64_t modified = 0; };
-struct Task { std::wstring path; FileStamp stamp; uint64_t generation = 0; bool playing = false; bool batch = false; bool doBpm = true; bool doKey = true; bool index = false; };
+struct Task { std::wstring path; FileStamp stamp; uint64_t generation = 0; bool playing = false; bool batch = false; bool doBpm = true; bool doKey = true; bool index = false; bool doEnergy=false; };
 struct Result {
     Task task;
     std::shared_ptr<WaveData> wave;
@@ -315,10 +328,11 @@ void UpdateDelayedPlayhead() {
 }
 
 void CommitCues() {
+    if(!g_cues.has_link()) holds.clear(g_selectedPath);
     wavecue::tidy(g_cues);
     SaveCues(g_selectedPath, g_cues);
     if (!g_selectedPath.empty() && !_wcsicmp(g_selectedPath.c_str(),g_playingPath.c_str())) {
-        if(g_playbackCues.loop_in!=g_cues.loop_in || g_playbackCues.loop_out!=g_cues.loop_out ||
+        if(g_playbackCues.link_in!=g_cues.link_in || g_playbackCues.link_out!=g_cues.link_out ||
            g_playbackCues.auto_loop!=g_cues.auto_loop) {
             loopRun={};
         }
@@ -327,12 +341,13 @@ void CommitCues() {
 }
 
 bool AnalysisComplete(const WaveData& wave, const Task& task) {
-    return (!task.doBpm || wave.bpm != -2) &&
+    return (!task.doEnergy || wave.energyDone) && (!task.doBpm || wave.bpm != -2) &&
            (!task.doKey || wave.harmonicKey != -2);
 }
 void ApplyAnalysisChoices(Task& task) {
     task.doBpm = g_analyzeBpm.load();
     task.doKey = g_analyzeKey.load();
+    task.doEnergy=g_energyEnabled.load();
 }
 
 bool TaskCurrent(const Task& task) {
@@ -412,6 +427,7 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 
 constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
 constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
+constexpr int ID_EARLY_PAGE=1259;
 constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
 wavecue::WheelTiming wheelTiming;
 struct TimingField {
@@ -631,9 +647,13 @@ void WorkerMain() {
             if(ReadKeyCache(task)!=-2) task.doKey=false;
         }
         // Missing BPM can be estimated from an existing cached RMS envelope.
+        task.doEnergy=task.doEnergy && g_energyEnabled.load();
+        std::optional<double> previousEnergy;
+        bool energyCached=ReadEnergy(task,previousEnergy);
+        if(energyCached)task.doEnergy=false;
         auto cachedWave = LoadCache(task);
         const uint64_t decodeStart = GetTickCount64();
-        if (cachedWave && (!task.doKey || cachedWave->harmonicKey != -2))
+        if (cachedWave && !task.doEnergy && (!task.doKey || cachedWave->harmonicKey != -2))
             result->wave = std::move(cachedWave);
         else if (hasExt(L".flac")) result->wave = DecodeFlac(task, result->error);
         else if (hasExt(L".ogg") || hasExt(L".oga"))
@@ -663,6 +683,12 @@ void WorkerMain() {
                 result->wave->bpm = EstimateBpmFromRms(*result->wave, task);
                 result->wave->bpmMs = GetTickCount64() - bpmStart;
             }
+            if(energyCached){
+                result->wave->energyDone=true;
+                result->wave->energyScore=previousEnergy;
+            }
+            if(task.doEnergy && result->wave->energyDone && TaskCurrent(task) && result->error.empty())
+                SaveEnergy(task,result->wave->energyScore);
             result->wave->bpmDouble = ReadBpmChoice(task.path);
             if (TaskCurrent(task)) {
                 if(task.index) {
@@ -897,6 +923,7 @@ void StartPlaylistClock(HWND hwnd) {
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+// Maintenance, SDK sources and regression checklist: docs/EARLY_CUE_IN.md
 // Early Cue-In: DirectSound output callbacks. SDK Out_Module v0x10 and v0x11
 // share the same 32-bit layout; v0x11 only changes description encoding.
 // Reference: https://github.com/alexfreud/winamp/blob/community/Src/Winamp/OUT.H
@@ -925,6 +952,7 @@ static_assert(sizeof(void*) == 4 && offsetof(CueOutputModule, open) == 36 &&
               offsetof(CueOutputModule, flush) == 68, "Unexpected Winamp output ABI");
 
 CueOutputModule* g_cueOut = nullptr;
+int g_attachedOutputAbi = 0;
 decltype(CueOutputModule::open) g_originalOpen = nullptr;
 decltype(CueOutputModule::close) g_originalClose = nullptr;
 decltype(CueOutputModule::write) g_originalWrite = nullptr;
@@ -948,6 +976,7 @@ struct CueInputModule {
 static_assert(offsetof(CueInputModule, play) == 56 &&
               offsetof(CueInputModule, seek) == 84, "Unexpected input ABI");
 struct CueDecoder {
+    const wchar_t* label;
     const wchar_t* dll;
     const wchar_t* ext1;
     const wchar_t* ext2;
@@ -956,11 +985,11 @@ struct CueDecoder {
     decltype(CueInputModule::seek) seek = nullptr;
 };
 CueDecoder g_cueDecoders[] = {
-    {L"in_flac.dll", L".flac", nullptr},
-    {L"in_mp3.dll", L".mp3", nullptr},
-    {L"in_vorbis.dll", L".ogg", L".oga"},
-    {L"in_mp4.dll", L".m4a", nullptr},
-    {L"in_wave.dll", L".aiff", L".aif"}
+    {L"FLAC", L"in_flac.dll", L".flac", nullptr},
+    {L"MP3", L"in_mp3.dll", L".mp3", nullptr},
+    {L"OGG", L"in_vorbis.dll", L".ogg", L".oga"},
+    {L"M4A", L"in_mp4.dll", L".m4a", nullptr},
+    {L"AIFF", L"in_wave.dll", L".aiff", L".aif"}
 };
 constexpr size_t kCueDecoderCount = sizeof(g_cueDecoders) / sizeof(g_cueDecoders[0]);
 // Pack decoder index + 1 and target milliseconds into one atomic request.
@@ -1081,16 +1110,21 @@ int __cdecl CueDecoderPlay(const void* file) {
             };
             const bool supported = matches(decoder.ext1) || matches(decoder.ext2) ||
                 (I == 4 && matches(L".aifc"));
-            const bool switching = g_switchPendingMs >= 0 &&
+            const bool switching = g_switchPendingMs >= 0 && GetTickCount64()<=g_switchPendingUntil &&
                 _wcsicmp(path.c_str(), g_switchPendingPath.c_str()) == 0;
-            if (supported && !switching && path.find(L"://") == std::wstring::npos) {
+            if (supported && path.find(L"://") == std::wstring::npos) {
                 const DWORD attr = GetFileAttributesW(path.c_str());
                 if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-                    const Cues cues = LoadCues(path);
-                    if (cues.auto_apply && cues.start_ms > 0 && cues.start_ms <= 2147483647LL) {
+                    // A manual start overrides the saved IN, including a click at zero.
+                    int64_t target=g_switchPendingMs;
+                    if(!switching) {
+                        const Cues cues=LoadCues(path);
+                        target=cues.auto_apply?cues.start_ms:-1;
+                    }
+                    if (target > 0 && target <= INT32_MAX) {
                         g_earlyCuePath = path;
                         g_earlyRequest.store((uint64_t(I + 1) << 32) |
-                                             static_cast<uint32_t>(cues.start_ms));
+                                             static_cast<uint32_t>(target));
                     }
                 }
             }
@@ -1172,6 +1206,7 @@ void RemoveCueOutputGate() {
     SwapOutputCallback(g_cueOut->flush, &CueOutputFlush, g_originalFlush);
     SwapOutputCallback(g_cueOut->close, &CueOutputClose, g_originalClose);
     g_cueOut = nullptr;
+    g_attachedOutputAbi = 0;
 }
 
 // UI-thread installation state; unsupported output selection is retried
@@ -1255,28 +1290,53 @@ bool InstallCueOutputGate() {
         return CueGateRejected();
     }
     g_cueHookAuto.store(g_masterAuto && g_earlyInEnabled);
+    g_attachedOutputAbi = out->version;
     g_cueHookLive.store(true);
     g_cueGateRetry = false;
     g_cueGateStatus = CueGateStatus::Hook;
     return true;
 }
 
-void UpdateEarlyInDiagnostic() {
-    if (!g_earlyInDiagnosticLabel || !IsWindow(g_earlyInDiagnosticLabel)) return;
-    const wchar_t* status = L"UNAVAILABLE";
-    if (!g_earlyInEnabled) status = L"DISABLED";
-    else if (g_cueHookLive.load()) {
-        bool available = false;
-        for (const auto& decoder : g_cueDecoders)
-            if (decoder.input) { available = true; break; }
-        if (available) status = L"HOOK";
-        else status = L"WAITING";
-    } else if (g_cueGateStatus == CueGateStatus::Waiting) status = L"WAITING";
-    std::wstring label = L"Diagnostics: ";
-    label += status;
-    wchar_t current[80]{};
-    GetWindowTextW(g_earlyInDiagnosticLabel, current, 80);
-    if (label != current) SetWindowTextW(g_earlyInDiagnosticLabel, label.c_str());
+constexpr int ID_CUE_DECODER_FIRST = 5900;
+
+wavecue::CueOutputSelection CurrentCueOutput() {
+    using Selection=wavecue::CueOutputSelection;
+    const auto value=SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETOUTPUTPLUGIN);
+    if(static_cast<uintptr_t>(value)<=1) return Selection::Unknown;
+    const char* name=reinterpret_cast<const char*>(value);
+    if(!*name) return Selection::Unknown;
+    for(const char* p=name; *p; ++p)
+        if(*p=='\\' || *p=='/') name=p+1;
+    return _stricmp(name,"out_ds.dll")==0 ? Selection::DirectSound : Selection::Other;
+}
+
+void SetCueDiagnosticText(HWND label,const wchar_t* text) {
+    if(!label) return;
+    wchar_t current[96]{};
+    GetWindowTextW(label,current,96);
+    if(wcscmp(current,text)!=0) SetWindowTextW(label,text);
+}
+
+// Run on the UI thread only. Query selection even after installation because
+// Winamp can switch outputs while the original DirectSound module stays pinned.
+void UpdateEarlyInDiagnostic(bool force=false) {
+    if(!g_earlyInDiagnosticLabel || !IsWindow(g_earlyInDiagnosticLabel)) return;
+    static ULONGLONG nextRefresh=0;
+    const auto now=GetTickCount64();
+    if(!force && now<nextRefresh) return;
+    nextRefresh=now+1000;
+    unsigned attached=0;
+    for(const auto& decoder:g_cueDecoders) if(decoder.input) ++attached;
+    const wavecue::CueDiagnostic state{g_earlyInEnabled,g_masterAuto,
+        g_earlyInEnabled ? CurrentCueOutput() : wavecue::CueOutputSelection::Unknown,
+        g_attachedOutputAbi,g_cueGateStatus==CueGateStatus::Waiting,attached,kCueDecoderCount};
+    SetCueDiagnosticText(g_earlyInDiagnosticLabel,state.summary().c_str());
+    for(size_t i=0;i<kCueDecoderCount;++i) {
+        const auto& decoder=g_cueDecoders[i];
+        HWND label=GetDlgItem(g_propertiesHwnd,ID_CUE_DECODER_FIRST+static_cast<int>(i));
+        SetCueDiagnosticText(label,state.decoder(decoder.input!=nullptr,
+            decoder.input || GetModuleHandleW(decoder.dll)!=nullptr));
+    }
 }
 
 void UpdateCueGateStatus() {
@@ -1320,6 +1380,24 @@ void RefreshButtonLayout() {
         Layout(client.right - client.left, client.bottom - client.top);
 }
 
+// The upper waveform is usable even when Winamp has no playhead yet.
+bool SeekReady() {
+    return g_playingIndex>=0 && !g_playingPath.empty() &&
+           g_playingWave && g_playingWave->duration_ms>0;
+}
+
+void PlayingWaveReady() {
+    if(!g_hwnd) return;
+    RECT area=g_playingPlot; area.right+=27;
+    InvalidateRect(g_hwnd,&area,FALSE);
+    for(auto& button:g_buttons) {
+        if(button.id!=BUTTON_SEEK) continue;
+        button.enabled=SeekReady();
+        InvalidateRect(g_hwnd,&button.bounds,FALSE);
+        break;
+    }
+}
+
 // Share one decoded waveform whenever the selected file is also playing.
 // This is a UI-thread pointer handoff, not a second analysis or a seek.
 void SyncSelectedWaveToPlaying() {
@@ -1328,7 +1406,7 @@ void SyncSelectedWaveToPlaying() {
     g_playingWave = g_wave;
     g_playingMetaKey = g_wave->harmonicKey;
     g_playingMetaBpm = g_wave->bpm;
-    if (g_hwnd) InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+    PlayingWaveReady();
 }
 
 void ChangeSelected(int index, const std::wstring& path) {
@@ -1337,7 +1415,7 @@ void ChangeSelected(int index, const std::wstring& path) {
     CancelAnalysis();
     g_selectedIndex = index;
     g_selectedPath = path;
-    g_selectedMetaKey=-2; g_selectedMetaBpm=-2;
+    g_selectedMetaKey=-2; g_selectedMetaBpm=-2; g_selectedEnergy.reset();
     g_cues = LoadCues(path);
     g_wave.reset();
     g_mode = ModeNone;
@@ -1355,6 +1433,7 @@ void ChangeSelected(int index, const std::wstring& path) {
             ApplyAnalysisChoices(cacheTask);
             ReadTrackMetadata(cacheTask,g_selectedMetaKey,g_selectedMetaBpm);
             g_wave = LoadCache(cacheTask);
+            if(!g_wave)ReadEnergy(cacheTask,g_selectedEnergy);
         }
         if (g_wave) {
             Task probe{};
@@ -1410,7 +1489,7 @@ void RequestLoad() {
             return;
         }
         // Existing waveform remains visible while user-requested analysis runs.
-        g_status = L"Waveform en cache. Detection harmonique experimentale...";
+        g_status = L"Waveform en cache. Analyse complementaire...";
     } else g_wave.reset();
     g_progress = 0;
     // Share a playing-owned job, without giving the selection permission to
@@ -1462,10 +1541,10 @@ void AcceptWorkerResult() {
             }
             g_status = success ? L"Waveform prete (partagee avec Actually Playing)." :
                 (playingDone->error.empty() ? L"Impossible d'analyser ce fichier." : playingDone->error);
-            InvalidateRect(g_hwnd, &g_plot, FALSE);
+            InvalidateRect(g_hwnd, nullptr, FALSE);
         }
         RefreshButtonLayout();
-        InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+        PlayingWaveReady();
     }
     std::unique_ptr<Result> done;
     {
@@ -1537,13 +1616,13 @@ void RequestPlayingLoad() {
     // Share the selection waveform when it already satisfies the settings.
     if (_wcsicmp(path.c_str(), g_selectedPath.c_str()) == 0 && g_wave) {
         g_playingWave = g_wave;
-        InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+        PlayingWaveReady();
         if (AnalysisComplete(*g_playingWave, task)) return;
         // An old cached waveform can still need harmonic analysis.
     }
     if (auto cached = LoadCache(task)) {
         g_playingWave = std::move(cached);
-        InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+        PlayingWaveReady();
         if (AnalysisComplete(*g_playingWave, task)) return;
     }
     // If this playing file is currently owned by Selected Track, transfer
@@ -1562,11 +1641,11 @@ void RequestPlayingLoad() {
         g_backgroundPreempt.store(true);
     }
     g_taskWake.notify_one();
-    InvalidateRect(g_hwnd, &g_playingPlot, FALSE);
+    PlayingWaveReady();
 }
 
 void PollWinamp() {
-    if (loopSeeking || !g_winamp || !IsWindow(g_winamp)) return;
+    if (loopSeeking || g_manualStarting || !g_winamp || !IsWindow(g_winamp)) return;
     const int playing = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTPOS));
     const std::wstring playPath = playing >= 0 ? PlaylistPath(playing) : L"";
     const int state = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_ISPLAYING));
@@ -1577,16 +1656,19 @@ void PollWinamp() {
     const int64_t observedMs = active
         ? static_cast<int64_t>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETOUTPUTTIME)) : -1;
     if(fileChanged || !active || (g_wasStopped && state==1)) {
-        if(loopRun.hold && g_hwnd) InvalidateRect(g_hwnd,nullptr,FALSE);
+        // Stop ends a pass even when Winamp keeps the same playlist row.
+        if(holds.transportChanged(g_playingPath,fileChanged,state==0) && g_hwnd)
+            InvalidateRect(g_hwnd,nullptr,FALSE);
         loopRun={};
     }
     bool positioning=false;
     g_playingIndex = playing; // Always keep the current index for Seek.
     if (fileChanged) {
+        if(g_mode==ModeSeek) g_mode=ModeNone;
         g_playingPath = playPath;
         g_playbackCues = LoadCues(playPath);
         ResetPlayingWave();
-        g_playingMetaKey=-2; g_playingMetaBpm=-2;
+        g_playingMetaKey=-2; g_playingMetaBpm=-2; g_playingEnergy.reset();
         // Reuse cache first, then optionally decode the playing track when
         // Auto Load is enabled. Playback and IN/OUT are unaffected.
         if (!playPath.empty()) {
@@ -1600,6 +1682,7 @@ void PollWinamp() {
                     Task cacheTask{playPath, stamp, g_playGeneration.load(), true};
                     ReadTrackMetadata(cacheTask,g_playingMetaKey,g_playingMetaBpm);
                     g_playingWave = LoadCache(cacheTask);
+                    if(!g_playingWave)ReadEnergy(cacheTask,g_playingEnergy);
                 }
             }
         }
@@ -1625,7 +1708,7 @@ void PollWinamp() {
         g_startPending = true;
         g_skipSent = false;
     }
-    // One-time SWITCH position takes precedence over automatic IN.
+    // One-time SWITCH or stopped SEEK position takes precedence over automatic IN.
     if (g_switchPendingMs >= 0) {
         if (GetTickCount64() > g_switchPendingUntil) {
             g_switchPendingMs = -1;
@@ -1634,11 +1717,25 @@ void PollWinamp() {
                    _wcsicmp(playPath.c_str(), g_switchPendingPath.c_str()) == 0) {
             positioning=true;
             const int64_t targetMs = g_switchPendingMs;
-            g_switchPendingMs = -1;
+            const auto now=GetTickCount64();
+            if(!g_manualReadyTick) g_manualReadyTick=now;
+            const bool same=g_cueHookLive.load() && g_cueHookAuto.load() &&
+                _wcsicmp(playPath.c_str(),g_earlyCuePath.c_str())==0;
+            const bool pending=g_earlyRequest.load()!=0 || g_earlyExpectedFlush.load()==targetMs;
+            const auto action=wavecue::manualStartAction(targetMs,same,g_earlyConfirmed.load(),
+                                                         pending,now-g_manualReadyTick);
+            g_startPending=false;
+            if(action==wavecue::StartAction::AwaitDecoder) {
+                g_wasStopped=false;
+                loopRun.previous=-1;
+                return;
+            }
+            g_switchPendingMs=-1;
             g_switchPendingPath.clear();
-            g_startPending = false;
-            SendMessageW(g_winamp, WM_WA_IPC,
-                         static_cast<WPARAM>(targetMs), IPC_JUMPTOTIME);
+            if(action==wavecue::StartAction::Seek) {
+                if(same) g_earlyRequest.store(0);
+                SendMessageW(g_winamp,WM_WA_IPC,static_cast<WPARAM>(targetMs),IPC_JUMPTOTIME);
+            }
             // Prevent an immediate OUT skip when entering beyond an OUT cue.
             g_skipSent = g_playbackCues.end_ms >= 0 &&
                          targetMs >= g_playbackCues.end_ms;
@@ -1672,23 +1769,26 @@ void PollWinamp() {
     UpdateDelayedPlayhead();
     if(positioning) { loopRun.previous=-1; return; }
     if(loopModule && state==1 && observedMs>=0 && !g_skipSent) {
+        loopRun.hold=holds.armed(playPath);
         if(loopRun.awaitingSeek(g_playbackCues,observedMs,stamp)) return;
         if(loopRun.observe(g_playbackCues,g_masterAuto,observedMs)) {
             loopSeeking=true;
             const auto result=SendMessageW(g_winamp,WM_WA_IPC,
-                static_cast<WPARAM>(g_playbackCues.loop_in),IPC_JUMPTOTIME);
+                static_cast<WPARAM>(g_playbackCues.link_out),IPC_JUMPTOTIME);
             loopSeeking=false;
             if(result==0) {
-                loopRun.seekDeadline=GetTickCount64()+1000;
+                if(loopRun.hold) holds.fired(playPath);
+                // Only a backward seek must wait for a timestamp below LINK IN.
+                if(g_playbackCues.has_loop()) loopRun.seekDeadline=GetTickCount64()+1000;
                 if(g_hwnd) SetTimer(g_hwnd,loopTimer,15,nullptr);
                 return;
             }
             loopRun.hold=false;
-            g_status=L"LOOP : Winamp a refuse le saut.";
+            g_status=L"LINK : Winamp a refuse le saut.";
             if(g_hwnd) InvalidateRect(g_hwnd,nullptr,FALSE);
         }
-        // Wake near OUT without permanently increasing the 170 ms polling rate.
-        const auto left=g_playbackCues.loop_out-observedMs;
+        // Wake near LINK IN without permanently increasing the 170 ms polling rate.
+        const auto left=g_playbackCues.link_in-observedMs;
         if(g_hwnd && left>0 && left<=220 && loopRun.enabled(g_playbackCues,g_masterAuto))
             SetTimer(g_hwnd,loopTimer,static_cast<UINT>(left),nullptr);
     }
@@ -1802,13 +1902,21 @@ LRESULT CALLBACK WinampEventProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
         loopRun.previous=-1;
         loopRun.seekDeadline=0;
     }
+    if(!g_manualStarting && g_switchPendingMs>=0 &&
+       ((message==WM_COMMAND && LOWORD(wp)==WINAMP_BUTTON4) ||
+        (message==WM_WA_IPC && lp==IPC_JUMPTOTIME))) {
+        g_switchPendingMs=-1;
+        g_switchPendingPath.clear();
+    }
     // Also handle synchronous messages forwarded by Winamp or the skin.
     if(message==WM_MOUSEWHEEL) {
         if(NavigationForeground()) return SendMessageW(g_hwnd,message,wp,lp);
         if(protectWheelVolume) return 0;
     }
-    const bool playbackEvent = message == WM_WA_IPC &&
-        lp == IPC_CB_MISC && wp == IPC_CB_MISC_STATUS;
+    // Sample STOP after Winamp handles it, even if Play follows before the next tick.
+    const bool playbackEvent = (message == WM_WA_IPC &&
+        lp == IPC_CB_MISC && wp == IPC_CB_MISC_STATUS) ||
+        (message == WM_COMMAND && LOWORD(wp)==WINAMP_BUTTON4);
     LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
     if (playbackEvent && g_hwnd && IsWindow(g_hwnd)) PollWinamp();
     return result;
@@ -1873,7 +1981,7 @@ int ButtonUnder(POINT pt) {
 void Layout(int width, int height) {
     // One compact row for LOAD, SEEK, IN and OUT, even at minimum window width.
     const int left = 22, right = std::max(left + 280, width - left);
-    g_playingPlot = {left, 80, right, 203};
+    g_playingPlot = {left, 80, right-5, 203};
     g_buttons.clear();
     const int masterLeft = std::max(left + 445, right - 153);
     const int delayLeft = left + 143;
@@ -1889,7 +1997,7 @@ void Layout(int width, int height) {
     g_buttons.push_back({BUTTON_PLAYING_LOAD, {loadLeft, 45, loadLeft + 153, 73},
         L"LOAD WAVEFORM", !g_playingPath.empty() && g_playingIndex >= 0});
     g_buttons.push_back({BUTTON_SEEK, {seekLeft, 45, seekLeft + 72, 73},
-        L"SEEK", !g_playingPath.empty() && !!g_playingWave && g_playheadMs >= 0});
+        L"SEEK", SeekReady()});
     g_buttons.push_back({BUTTON_PLAYING_AUTO, {autoLeft, 45, autoLeft + 121, 73},
         L"AUTO IN/OUT", !g_playingPath.empty() && g_playingIndex >= 0});
     const struct { int id, w; const wchar_t* label; } specs[] = {
@@ -1913,13 +2021,13 @@ void Layout(int width, int height) {
         if(b.id==BUTTON_START || b.id==BUTTON_END || b.id==BUTTON_DELETE || b.id==BUTTON_AUTO) {
             const int id=b.id==BUTTON_START?BUTTON_LOOP_IN:b.id==BUTTON_END?BUTTON_LOOP_OUT:
                 b.id==BUTTON_DELETE?BUTTON_HOLD:BUTTON_AUTO_LOOP;
-            const auto label=id==BUTTON_LOOP_IN?L"LOOP IN":id==BUTTON_LOOP_OUT?L"LOOP OUT":
+            const auto label=id==BUTTON_LOOP_IN?L"LINK IN":id==BUTTON_LOOP_OUT?L"LINK OUT":
                 id==BUTTON_HOLD?L"HOLD":L"AUTO";
             const int loopLeft=x+loopOffset;
             const int loopRight=id==BUTTON_AUTO_LOOP?x+bw-iconWidth-iconGap:loopLeft+bw;
             if(id==BUTTON_LOOP_IN) footerStatusRight=loopLeft-18;
             g_buttons.push_back({id,{loopLeft,loopTop,loopRight,loopBottom},label,
-                id==BUTTON_HOLD || (!g_selectedPath.empty() && !!g_wave)});
+                !g_selectedPath.empty() && !!g_wave});
         }
         x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
     }
@@ -1954,7 +2062,7 @@ void Layout(int width, int height) {
         narrow?L"PLAN":shortTools?L"PLANNER":L"SET PLANNER",true});
     g_buttons.push_back({ID_PREF_LIBRARY_OPEN,{right-libraryWidth,height-39,right,height-11},
         narrow?L"LIBRARY":shortTools?L"CATALOGUE":L"WAVE CATALOGUE",true});
-    g_plot = {left,322,right,std::max(365,height-50)};
+    g_plot = {left,322,right-5,std::max(365,height-50)};
 }
 
 bool ToolVisible(int id);
@@ -1973,7 +2081,7 @@ bool ButtonActive(const Button& b) {
         (b.id == BUTTON_LOOP_MODULE && loopModule) ||
         (b.id == BUTTON_LOOP_IN && edit==ModeLoopIn) ||
         (b.id == BUTTON_LOOP_OUT && edit==ModeLoopOut) ||
-        (b.id == BUTTON_HOLD && loopRun.hold) ||
+        (b.id == BUTTON_HOLD && holds.armed(g_selectedPath)) ||
         (b.id == BUTTON_AUTO_LOOP && g_cues.auto_loop) ||
         (b.id == BUTTON_AUTO && g_cues.auto_apply) ||
         (b.id == BUTTON_PLAYING_AUTO && g_playbackCues.auto_apply);
@@ -2097,7 +2205,7 @@ void DrawMarker(HDC dc, int64_t ms, COLORREF color, const wchar_t* label, bool l
     if (ms < 0 || !g_wave) return;
     int x = XAt(ms);
     Line(dc, x, g_plot.top + 2, x, g_plot.bottom - 2, color, large ? 2 : 1);
-    const int tagTop=g_plot.top+(color==RGB(195,128,255)?27:4);
+    const int tagTop=g_plot.top+(large?4:27);
     RECT tag{x + 3, tagTop, x + 74, tagTop+20};
     if (tag.right > g_plot.right) { tag.left = x - 73; tag.right = x - 2; }
     Text(dc, label, tag, color, DT_LEFT | DT_SINGLELINE);
@@ -2154,6 +2262,42 @@ void DrawMetadataOnlyBadges(HDC dc) {
              DT_CENTER|DT_VCENTER|DT_SINGLELINE,g_bigFont);
     }
 }
+// Small, recessed lenses. Rasterize once and blit from memory on repaint.
+void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score){
+    const int value=wavecue::lamps::level(score);
+    constexpr int side=15;
+    static const auto lenses=[](){
+        std::array<std::array<DWORD,225>,4> images{};
+        const int base[4][3]={{10,11,15},{31,246,81},{255,230,26},{255,45,36}};
+        for(int k=0;k<4;++k)for(int y=0;y<15;++y)for(int x=0;x<15;++x){
+            const double dx=x-7.,dy=y-7.,r=std::sqrt(dx*dx+dy*dy);
+            const double highlight=std::exp(-((dx+1.6)*(dx+1.6)+(dy+2)*(dy+2))/3.);
+            DWORD pixel=0;
+            for(int c=0;c<3;++c){
+                const double bg=(BG>>(8*c))&255;
+                const double rim=dy+dx*.45>0 ? 99+7*c : 4;
+                double v=base[k][c]*(1.08-.017*r*r)+(k?188:34)*highlight;
+                if(k && r<3.)v+=38*(1-r/3.);
+                if(r>4.6)v=r<5.7?4:rim;
+                if(r>6.5)v+=(bg-v)*std::min(1.,r-6.5);
+                pixel=(pixel<<8)|DWORD(std::clamp(v,0.,255.));
+            }
+            images[k][y*15+x]=pixel;
+        }
+        return images;
+    }();
+    BITMAPINFO info{};
+    auto& h=info.bmiHeader;
+    h.biSize=sizeof(h);h.biWidth=side;h.biHeight=-side;
+    h.biPlanes=1;h.biBitCount=32;h.biCompression=BI_RGB;
+    const int pitch=std::min(23,int(plot.bottom-plot.top-15)/2);
+    for(int i=0;i<3;++i){
+        int y=(plot.top+plot.bottom)/2+(1-i)*pitch-7;
+        SetDIBitsToDevice(dc,plot.right+6,y,side,side,0,0,0,side,
+            lenses[value].data(),&info,DIB_RGB_COLORS);
+    }
+}
+
 void DrawWave(HDC dc) {
     // Cached neutral LCD dots over pure black, with original cyan RMS envelope.
     RectFill(dc, g_plot, LCD_BG);
@@ -2247,8 +2391,9 @@ void DrawWave(HDC dc) {
         Text(dc, harmonic::Camelot(g_wave->harmonicKey), keyRect, RGB(239, 216, 105),
              DT_CENTER | DT_VCENTER | DT_SINGLELINE, g_bigFont);
     }
-    DrawMarker(dc,g_cues.loop_in,RGB(195,128,255),L"LOOP IN");
-    DrawMarker(dc,g_cues.loop_out,RGB(195,128,255),L"LOOP OUT");
+    const auto linkColor=g_cues.jumps()?RGB(255,220,55):RGB(195,128,255);
+    DrawMarker(dc,g_cues.link_in,linkColor,g_cues.jumps()?L"JUMP IN":g_cues.has_loop()?L"LOOP IN":L"LINK IN",false);
+    DrawMarker(dc,g_cues.link_out,linkColor,g_cues.jumps()?L"JUMP OUT":g_cues.has_loop()?L"LOOP OUT":L"LINK OUT",false);
     if (g_cues.start_ms >= 0)
         DrawMarker(dc, g_cues.start_ms, START, L"IN");
     if (g_cues.end_ms >= 0)
@@ -2335,6 +2480,7 @@ void Paint(HWND hwnd) {
     Text(dc, g_playingPath.empty() ? L"Aucune lecture" : FileLabel(g_playingPath),
          playingFile, LCD, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     DrawPlayingWave(dc);
+    DrawEnergyLamps(dc,g_playingPlot,g_playingWave?g_playingWave->energyScore:g_playingEnergy);
     Line(dc, 22, 242, w - 22, 242, BORDER);
     RECT selectedLabel{22, 249, 174, 278};
     Text(dc, L"SELECTED TRACK", selectedLabel, SECTION_YELLOW, DT_SINGLELINE | DT_VCENTER);
@@ -2356,6 +2502,7 @@ void Paint(HWND hwnd) {
     }
     DrawDelaySlider(dc);
     DrawWave(dc);
+    DrawEnergyLamps(dc,g_plot,g_wave?g_wave->energyScore:g_selectedEnergy);
     const auto cursor=CurrentCursor();
     const bool showNav=g_wave && cursor.cue>=0;
     // Starting at NAV is not a seek. Keep this display fallback out of cue placement.
@@ -2397,8 +2544,8 @@ void Paint(HWND hwnd) {
         : g_mode == ModeSwitch ? L"SWITCH : cliquez sur SELECTED TRACK pour lancer ce morceau a cet instant."
         : g_mode == ModeStart ? L"Cliquez sur la waveform pour placer IN."
         : g_mode == ModeEnd ? L"Cliquez sur la waveform pour placer OUT."
-        : g_mode==ModeLoopIn ? L"Cliquez pour placer LOOP IN."
-        : g_mode==ModeLoopOut ? L"Cliquez pour placer LOOP OUT."
+        : g_mode==ModeLoopIn ? L"Cliquez pour placer LINK IN."
+        : g_mode==ModeLoopOut ? L"Cliquez pour placer LINK OUT."
         : L"";
     constexpr UINT timeFlags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
     // Keep NAV at the green anchor until the first headphone timestamp arrives.
@@ -2436,8 +2583,8 @@ bool MarkAtX(int x) {
             g_markerIndex = index;
         }
     };
-    inspect(g_cues.loop_in, MarkerLoopIn, -1);
-    inspect(g_cues.loop_out, MarkerLoopOut, -1);
+    inspect(g_cues.link_in, MarkerLoopIn, -1);
+    inspect(g_cues.link_out, MarkerLoopOut, -1);
     inspect(g_cues.start_ms, MarkerStart, -1);
     inspect(g_cues.end_ms, MarkerEnd, -1);
     for (size_t i = 0; i < g_cues.marks.size(); ++i)
@@ -2447,8 +2594,8 @@ bool MarkAtX(int x) {
 
 void RemoveMarker() {
     switch (g_marker) {
-    case MarkerLoopIn: g_cues.loop_in=-1; g_cues.auto_loop=false; break;
-    case MarkerLoopOut: g_cues.loop_out=-1; g_cues.auto_loop=false; break;
+    case MarkerLoopIn: g_cues.link_in=-1; g_cues.auto_loop=false; break;
+    case MarkerLoopOut: g_cues.link_out=-1; g_cues.auto_loop=false; break;
     case MarkerStart: g_cues.start_ms = -1; break;
     case MarkerEnd: g_cues.end_ms = -1; break;
     case MarkerCue:
@@ -2468,7 +2615,7 @@ bool MoveMarker(int64_t ms) {
     bool valid = false;
     switch (g_marker) {
     case MarkerLoopIn: case MarkerLoopOut:
-        valid=wavecue::set_loop(g_cues,g_marker==MarkerLoopIn,ms,PlotDuration()); break;
+        valid=wavecue::set_link(g_cues,g_marker==MarkerLoopIn,ms,PlotDuration()); break;
     case MarkerStart: valid = wavecue::set_start(g_cues, ms, PlotDuration()); break;
     case MarkerEnd: valid = wavecue::set_end(g_cues, ms, PlotDuration()); break;
     case MarkerCue:
@@ -2495,10 +2642,10 @@ void ActivateButton(int id, bool shifted=false) {
         g_playlistClock.reset();
         g_playlistTotal=-1;
         g_playlistPartial=false;
-        g_status=loopModule?L"Lecture des boucles active.":L"Boucles ignorees en lecture.";
+        g_status=loopModule?L"Liens actifs.":L"Liens ignores en lecture.";
         if(!WritePrivateProfileStringW(L"Navigation",L"LoopModule",loopModule?L"1":L"0",
             (g_dataDir+L"\\preview.ini").c_str()))
-            g_status=L"LOOP : sauvegarde impossible.";
+            g_status=L"LINK : sauvegarde impossible.";
         RefreshButtonLayout();
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return;
@@ -2526,12 +2673,6 @@ void ActivateButton(int id, bool shifted=false) {
         return;
     }
     if(id>=BUTTON_LOOP_IN && id<=BUTTON_AUTO_LOOP) {
-        if(id==BUTTON_HOLD && !loopModule) {
-            g_status=L"HOLD : LOOP OFF";
-            InvalidateRect(g_hwnd,nullptr,FALSE);
-            return;
-        }
-        if(id==BUTTON_HOLD && loopRun.hold) { ToggleLoopHold(); return; }
         const auto path=g_selectedPath;
         SelectPlaylistItem();
         if(path!=g_selectedPath) return;
@@ -2691,6 +2832,40 @@ bool ClickBpmBadge(POINT pt) {
     return true;
 }
 
+// Winamp may send synchronous status notifications while changing the row
+// or opening the decoder. Keep the manual target intact through both calls.
+void StartAtPosition(const std::wstring& path, int64_t ms, int row=-1) {
+    g_manualStarting=true;
+    g_manualReadyTick=0;
+    g_earlyCuePath.clear();
+    g_switchPendingPath=path;
+    g_switchPendingMs=ms;
+    g_switchPendingUntil=GetTickCount64()+5000;
+    if(row>=0) SendMessageW(g_winamp,WM_WA_IPC,static_cast<WPARAM>(row),IPC_SETPLAYLISTPOS);
+    SendMessageW(g_winamp,WM_COMMAND,WINAMP_BUTTON2,0);
+    g_manualStarting=false;
+}
+
+void SeekPlayingTrack(int64_t ms) {
+    if(!g_winamp || !IsWindow(g_winamp) || !SeekReady()) return;
+    const int row=static_cast<int>(SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTPOS));
+    if(row<0 || !EqualPaths(PlaylistPath(row),g_playingPath)) {
+        g_status=L"SEEK : morceau change.";
+        return;
+    }
+    const auto state=SendMessageW(g_winamp,WM_WA_IPC,0,IPC_ISPLAYING);
+    if(state==0) {
+        // The upper panel already points to Winamp's current row.
+        StartAtPosition(g_playingPath,ms);
+        g_status=L"SEEK : lancement au point "+TimeLabel(ms)+L".";
+        PollWinamp();
+    } else if(state==1 || state==3) {
+        const auto result=SendMessageW(g_winamp,WM_WA_IPC,static_cast<WPARAM>(ms),IPC_JUMPTOTIME);
+        if(result==0) g_status=L"SEEK : lecture deplacee a "+TimeLabel(ms)+L".";
+        else g_status=L"SEEK : deplacement refuse.";
+    }
+}
+
 void ClickPlot(POINT pt) {
     if (!g_wave || !IsInPlot(pt)) return;
     // SEEK is armed for the playing panel only.
@@ -2736,15 +2911,7 @@ void ClickPlot(POINT pt) {
             g_selectedPath.empty()) {
             g_status = L"SWITCH indisponible : selection invalide.";
         } else {
-            // Keep the seek pending until Winamp reports the new file as
-            // playing: applying it before the Play command would target
-            // the previous track.
-            g_switchPendingPath = g_selectedPath;
-            g_switchPendingMs = ms;
-            g_switchPendingUntil = GetTickCount64() + 5000;
-            SendMessageW(g_winamp, WM_WA_IPC,
-                         static_cast<WPARAM>(g_selectedIndex), IPC_SETPLAYLISTPOS);
-            SendMessageW(g_winamp, WM_COMMAND, WINAMP_BUTTON2, 0);
+            StartAtPosition(g_selectedPath,ms,g_selectedIndex);
             g_status = L"SWITCH : lancement au point " + TimeLabel(ms) + L".";
             PollWinamp();
         }
@@ -2793,7 +2960,8 @@ std::wstring AnalysisMetrics(const WaveData& wave, const Task& task) {
         wave.fromCache && wave.bpmMs == 0 ? L"en cache" :
         std::to_wstring(wave.bpmMs) + L" ms";
     return origin + L" | Decode : " + decode +
-        L"\r\nKeyFinder : " + key + L" | BTrack : " + bpm;
+        L"\r\nKeyFinder : " + key + L" | BTrack : " + bpm +
+        (task.doEnergy ? (wave.energyScore ? L" | E: OK" : L" | E: --") : L"");
 }
 
 void UpdateAnalysisMetricsLabel() {
@@ -2850,13 +3018,14 @@ void LoadAnalysisPreferences() {
         g_analyzeBpm = g_showBpm;
         g_analyzeKey = g_showKey;
         g_normalizeRms = gain != 0;
+        int energy=0;g_energyEnabled=(fscanf_s(f,"%d",&energy)==1 && energy==1);
     }
     fclose(f);
 }
 void SaveAnalysisPreferences() {
     FILE* f = nullptr;
     if (_wfopen_s(&f, (g_dataDir + L"\\analysis_display.txt").c_str(), L"wb") != 0 || !f) return;
-    fprintf(f, "%d %d %d\n", g_showBpm ? 1 : 0, g_showKey ? 1 : 0, g_normalizeRms ? 1 : 0);
+    fprintf(f, "%d %d %d %d\n", g_showBpm ? 1 : 0, g_showKey ? 1 : 0, g_normalizeRms ? 1 : 0,g_energyEnabled.load()?1:0);
     fclose(f);
 }
 
@@ -2981,7 +3150,7 @@ void WlIndexStatus() {
     else if(total>0)
         line=L"Index: "+std::to_wstring(done)+L" / "+std::to_wstring(total)+
             (done<total?L" - cancelled":L" - complete");
-    else line=L"Ready. Only missing Key/BPM analyses are queued.";
+    else line=g_energyEnabled.load()?L"Ready. Index missing Key, BPM and Energy.":L"Ready. Index missing Key and BPM.";
     SetWindowTextW(g_indexProgressLabel,line.c_str());
 }
 void WlIndexCancel() {
@@ -3020,7 +3189,9 @@ void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pend
             // no peaks, RMS or audio data are loaded for completed titles.
             int key=-2,bpm=-2;
             ReadTrackMetadata(task,key,bpm);
-            if(key!=-2 && bpm!=-2) continue;
+            task.doEnergy=g_energyEnabled.load();
+            std::optional<double> prior;
+            if(key!=-2 && bpm!=-2 && (!task.doEnergy || ReadEnergy(task,prior))) continue;
             pending.push_back(std::move(task));
         }
     } while(pending.size()<10000 && FindNextFileW(h,&data));
@@ -3060,7 +3231,8 @@ void WlIndexStart() {
                     L"Wave Catalogue",MB_OK|MB_ICONWARNING);
         return;
     }
-    const std::wstring message=L"Index missing Key and BPM in "+ 
+    const std::wstring message=std::wstring(g_energyEnabled.load()?
+        L"Index missing Key, BPM and Energy in ":L"Index missing Key and BPM in ")+
         std::to_wstring(wlIndexFolders.size())+
         L" selected folder(s), including subfolders?\r\n\r\n"
         L"Existing caches are reused; decoding may take time.";
@@ -3116,26 +3288,16 @@ void ShowPropertiesPage(int page) {
             L"Analyse automatiquement les nouveaux titres locaux.\r\n"
             L"Les fichiers deja en cache s'affichent immediatement.",
             237, 96, 415, 48);
-        HWND early = AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP, L"BUTTON",
-            L"Early Cue-In (DirectSound)", 219, 155, 425, 25, ID_PREF_EARLY_IN);
-        SendMessageW(early, BM_SETCHECK, g_earlyInEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
-        AddPrefControl(SS_LEFT, L"STATIC",
-            L"Applies IN before audio buffering for smoother crossfades.\r\n"
-            L"Falls back to standard Auto IN when unavailable.",
-            237, 185, 415, 42);
-        g_earlyInDiagnosticLabel = AddPrefControl(SS_LEFT, L"STATIC",
-            L"", 237, 234, 415, 24);
-        UpdateEarlyInDiagnostic();
-        AddPrefControl(SS_LEFT, L"STATIC", L"Playlist preloading", 218, 268, 420, 24);
+        AddPrefControl(SS_LEFT, L"STATIC", L"Playlist preloading", 218, 168, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
             L"Maximum : 30 titres locaux non analyses par lot.",
-            219, 300, 425, 24);
+            219, 200, 425, 24);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Batch Load",
-            219, 338, 199, 29, ID_PREF_BATCH);
+            219, 238, 199, 29, ID_PREF_BATCH);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Cancel",
-            429, 338, 100, 29, ID_PREF_BATCH_CANCEL);
+            429, 238, 100, 29, ID_PREF_BATCH_CANCEL);
         g_batchProgressLabel = AddPrefControl(SS_LEFT, L"STATIC",
-            L"", 219, 380, 400, 24);
+            L"", 219, 280, 400, 24);
         UpdatePropertiesProgress();
     } else if (page == 1) {
         AddPrefControl(SS_LEFT, L"STATIC", L"Analysis Preferences",
@@ -3158,9 +3320,9 @@ void ShowPropertiesPage(int page) {
         HWND bpm = AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP, L"BUTTON",
             L"Analyze BPM (BTrack)", 219, 308, 423, 25, ID_PREF_SHOW_BPM);
         SendMessageW(bpm, BM_SETCHECK, g_showBpm ? BST_CHECKED : BST_UNCHECKED, 0);
-        AddPrefControl(SS_LEFT, L"STATIC",
-            L"Skipped when disabled; BPM can be computed from cached RMS.",
-            235, 339, 423, 24);
+        HWND energyBox=AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP,L"BUTTON",
+            L"Analyze Energy (V3) - cache for Set Planner",219,339,423,25,ID_PREF_ENERGY);
+        SendMessageW(energyBox,BM_SETCHECK,g_energyEnabled.load()?BST_CHECKED:BST_UNCHECKED,0);
         g_analysisMetricsLabel = AddPrefControl(SS_LEFT, L"STATIC",
             g_lastAnalysisMetrics.c_str(), 219, 370, 425, 48);
     } else if (page == 2) {
@@ -3178,9 +3340,9 @@ void ShowPropertiesPage(int page) {
         WlLoadIndexFolders();
         AddPrefControl(SS_LEFT, L"STATIC", L"Wave Catalogue", 218, 20, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
-            L"Browse cached tracks by Camelot and BPM.\r\n"
-            L"Index Folder schedules missing Key/BPM using WaveCue's\r\n"
-            L"shared background decoder and cache.",
+            g_energyEnabled.load()?
+            L"Search by Camelot, BPM or Energy.\r\nIndex Folder adds missing Key, BPM and Energy.\r\nExisting analyses are reused.":
+            L"Search by Camelot, BPM or cached Energy.\r\nIndex Folder adds Key and BPM. Enable Energy\r\nin Analysis to include it in folder indexing.",
             219, 55, 427, 70);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Open Wave Catalogue",
             219, 132, 205, 30, ID_PREF_LIBRARY_OPEN);
@@ -3268,7 +3430,28 @@ void ShowPropertiesPage(int page) {
         AddPrefControl(SS_LEFT,L"STATIC",L"Enable only on a trusted desktop.",237,98,408,24);
         AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
             L"Winamp input routing available.":
-            L"Warning: wheel routing or protection unavailable.",219,231,430,44);
+            L"Warning: wheel routing or protection unavailable.",219,217,430,24);
+    } else if(page==7) {
+        AddPrefControl(SS_LEFT,L"STATIC",L"Early Cue-In",218,20,420,24);
+        HWND early=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Enable Early Cue-In (DirectSound)",219,67,425,25,ID_PREF_EARLY_IN);
+        SendMessageW(early,BM_SETCHECK,g_earlyInEnabled?BST_CHECKED:BST_UNCHECKED,0);
+        AddPrefControl(SS_LEFT,L"STATIC",
+            L"Applies SET IN, SWITCH and SEEK from stop before\r\n"
+            L"buffering. Uses a normal seek when unavailable.",
+            237,98,415,46);
+        g_earlyInDiagnosticLabel=AddPrefControl(SS_LEFT,L"STATIC",L"",219,163,430,24);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Format",219,207,110,22);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Input module",337,207,155,22);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Status",496,207,151,22);
+        for(size_t i=0;i<kCueDecoderCount;++i) {
+            const int y=239+29*static_cast<int>(i);
+            AddPrefControl(SS_LEFT,L"STATIC",g_cueDecoders[i].label,219,y,110,21);
+            AddPrefControl(SS_LEFT,L"STATIC",g_cueDecoders[i].dll,337,y,155,21);
+            AddPrefControl(SS_LEFT,L"STATIC",L"",496,y,151,21,
+                ID_CUE_DECODER_FIRST+static_cast<int>(i));
+        }
+        UpdateEarlyInDiagnostic(true);
     } else {
         AddPrefControl(SS_LEFT, L"STATIC", L"WaveCue - About",
             218, 20, 420, 24);
@@ -3294,6 +3477,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         if (id == ID_PROPERTIES_CLOSE) { SendMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
+        if(id==ID_EARLY_PAGE) {ShowPropertiesPage(7);return 0;}
         if(id==ID_TECH_PAGE) {ShowPropertiesPage(6);return 0;}
         if((id==ID_TIMING_APPLY || id==ID_TIMING_RESET) && HIWORD(wparam)==BN_CLICKED) {
             wavecue::WheelTiming next;
@@ -3368,7 +3552,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
         if (id == ID_PREF_PLANNER_OPEN) { ShowSetPlanner(); return 0; }
         if (id == ID_PREF_BATCH) { StartBatch(); return 0; }
         if (id == ID_PREF_BATCH_CANCEL) { CancelBatch(); return 0; }
-        if ((id == ID_PREF_SHOW_BPM || id == ID_PREF_SHOW_KEY ||
+        if ((id == ID_PREF_ENERGY || id == ID_PREF_SHOW_BPM || id == ID_PREF_SHOW_KEY ||
              id == ID_PREF_RMS_GAIN) && HIWORD(wparam) == BN_CLICKED) {
             const bool checked = SendMessageW(reinterpret_cast<HWND>(lparam),
                 BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -3380,6 +3564,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 g_showKey = checked;
                 g_analyzeKey = checked;
             }
+            if(id==ID_PREF_ENERGY)g_energyEnabled=checked;
             if (id == ID_PREF_RMS_GAIN) g_normalizeRms = checked;
             SaveAnalysisPreferences();
             if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -3396,6 +3581,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             }
             SaveEarlyInPreference();
             UpdateCueGateStatus();
+            UpdateEarlyInDiagnostic(true);
             return 0;
         }
         if (id == ID_PREF_AUTO && HIWORD(wparam) == BN_CLICKED) {
@@ -3418,10 +3604,11 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             g_propertiesPage == 1 ? ID_PREF_ANALYSIS :
             g_propertiesPage == 2 ? ID_PREF_PLANNER :
             g_propertiesPage == 4 ? ID_PREF_LIBRARY : g_propertiesPage==5 ? ID_PREVIEW_PAGE :
-            g_propertiesPage==6 ? ID_TECH_PAGE : ID_PREF_ABOUT);
+            g_propertiesPage==6 ? ID_TECH_PAGE : g_propertiesPage==7 ? ID_EARLY_PAGE : ID_PREF_ABOUT);
         const bool nav = item->CtlID == ID_PREF_GENERAL ||
             item->CtlID == ID_PREF_ANALYSIS || item->CtlID == ID_PREF_PLANNER ||
-             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREVIEW_PAGE || item->CtlID == ID_TECH_PAGE || item->CtlID == ID_PREF_ABOUT;
+             item->CtlID == ID_PREF_LIBRARY || item->CtlID == ID_PREVIEW_PAGE || item->CtlID == ID_TECH_PAGE ||
+            item->CtlID == ID_EARLY_PAGE || item->CtlID == ID_PREF_ABOUT;
         const bool pressed = (item->itemState & ODS_SELECTED) != 0;
         HBRUSH background = CreateSolidBrush(
             pressed ? RGB(53, 76, 53) : selected && nav ? RGB(53, 76, 53) :
@@ -3531,6 +3718,7 @@ void ShowPropertiesWindow() {
         {L"General Preferences", ID_PREF_GENERAL},
         {L"Analysis", ID_PREF_ANALYSIS},
         {L"Audio Preview", ID_PREVIEW_PAGE},
+        {L"Early Cue-In", ID_EARLY_PAGE},
         {L"Technical", ID_TECH_PAGE},
         {L"About WaveCue", ID_PREF_ABOUT}
     };
@@ -3772,11 +3960,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             const int64_t ms = static_cast<int64_t>(relX) *
                 static_cast<int64_t>(g_playingWave->duration_ms) / width;
             g_mode = ModeNone;
-            if (g_playingIndex >= 0 && g_playheadMs >= 0) {
-                SendMessageW(g_winamp, WM_WA_IPC,
-                             static_cast<WPARAM>(ms), IPC_JUMPTOTIME);
-                g_status = L"SEEK : lecture deplacee a " + TimeLabel(ms) + L".";
-            } else g_status = L"SEEK indisponible pendant l'arret.";
+            SeekPlayingTrack(ms);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -3833,6 +4017,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     }
     case WM_KEYDOWN:
         if (wparam == VK_ESCAPE) {
+            holds.leave(g_playingPath);
             loopRun.hold=false;
             ResetWheel();
             if(g_mode==ModePreview) {StopPreview();g_status=L"PREVIEW : arrete.";}
@@ -3861,6 +4046,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         return 1;
     case WM_CLOSE:
         UpdateMouseRouting(false);
+        holds.leave(g_playingPath);
         loopRun.hold=false;
         StopPreview();
         ShowWindow(hwnd, SW_HIDE);
@@ -3969,6 +4155,7 @@ static void PluginConfig() {
 }
 
 static void PluginQuit() {
+    holds={};
     UpdateMouseRouting(false);
     if(wheelHook) { UnhookWindowsHookEx(wheelHook); wheelHook=nullptr; }
     previewPlayer.shutdown();

@@ -4,19 +4,60 @@
 constexpr int SP_IMPORT=3101, SP_SORT=3102, SP_SORT_SEL=3103, SP_UP=3104,
  SP_DOWN=3105, SP_REMOVE=3106, SP_PLUS2=3107, SP_MINUS2=3108,
  SP_PLUS7=3109, SP_MINUS7=3110, SP_END=3111, SP_UNDO=3112,
- SP_FIND=3113, SP_EXPORT=3114, SP_GOOFY=3115;
+ SP_FIND=3113, SP_EXPORT=3114, SP_GOOFY=3115, SP_SMOOTH=3116;
 constexpr int SP_LIST=3190;
 struct PlannerRow {
     int type=0; // 0 = song, 1 = transition, 2 = end of playlist
     std::wstring title, path, key;
     int bpm=-1, jump=0, originalIndex=-1;
     bool locked=false;
+    std::optional<double> rawEnergy;
+    int level=0;
 };
 HWND spWindow=nullptr, spList=nullptr, spTrackNumber=nullptr;
 constexpr UINT_PTR SP_NUMBER_TIMER=3192;
 std::vector<PlannerRow> spRows, spUndo;
+std::vector<int> spTargets,spPriorTargets;
+void SpLevels(){
+    std::vector<double> known;
+    size_t count=0;
+    bool active=true;
+    for(auto& row:spRows){
+        if(row.type==2)active=false;
+        if(row.type)continue;
+        ++count;row.level=0;
+        if(active && row.rawEnergy)known.push_back(*row.rawEnergy);
+    }
+    spTargets.resize(count,0);
+    if(known.empty())return;
+    std::sort(known.begin(),known.end());
+    for(auto& row:spRows){
+        if(row.type==2)break;
+        if(row.type || !row.rawEnergy)continue;
+        auto range=std::equal_range(known.begin(),known.end(),*row.rawEnergy);
+        auto mid=(range.first-known.begin())+(range.second-known.begin());
+        row.level=1+int(3*mid/(2*known.size()));
+    }
+}
 bool spHasUndo=false;
-bool spGoofy=false;
+bool spGoofy=false,spSmooth=false;
+
+bool SpSmoothCheck(HWND hwnd,bool exporting) {
+    int previous=0,track=0;
+    for(const auto& row:spRows){
+        if(row.type==2)break;
+        if(row.type)continue;
+        ++track;
+        if(wavecue::planner::smooth_step(previous,row.level,spTargets[track-1])){
+            auto message=std::wstring(exporting?L"Export stopped. ":L"Original order kept. ")+
+                L"Smooth needs a Medium before track "+std::to_wstring(track)+
+                L". Check locks, selection and available Medium tracks, or turn off Smooth.";
+            MessageBoxW(hwnd,message.c_str(),L"WaveCue - Smooth",MB_OK|MB_ICONINFORMATION);
+            return false;
+        }
+    }
+    return true;
+}
 HFONT spBoldFont=nullptr;
 bool spRendering=false;
 int spDragFrom=-1;
@@ -35,7 +76,7 @@ wavecue::planner::Key SpKey(const PlannerRow* row) {
 int SpSelectedFirst() {
     return spList ? ListView_GetNextItem(spList,-1,LVNI_SELECTED) : -1;
 }
-void SpSnapshot() { spUndo=spRows; spHasUndo=true; }
+void SpSnapshot() { spUndo=spRows; spPriorTargets=spTargets; spHasUndo=true; }
 bool SpInReserve(int pos) {
     for(int i=0;i<pos && i<(int)spRows.size();++i)
         if(spRows[i].type==2) return true;
@@ -112,6 +153,7 @@ void SpRender(int focus=-1,bool followMove=false) {
     // visible region before rebuilding so edits do not jump the viewport.
     if(spRendering) return;
     spRendering=true;
+    SpLevels();
     const int previousTop=ListView_GetTopIndex(spList);
     RECT itemRect{};
     int rowHeight=0;
@@ -132,6 +174,13 @@ void SpRender(int focus=-1,bool followMove=false) {
         // Count real playlist entries only; planner-only markers have no track number.
         // Keep the ListView index separate for editing, selection and sorting.
         std::wstring n=row.type==0?std::to_wstring(++trackNumber):L"";
+        if(!row.type){
+            const wchar_t* labels[]={L"Default",L"Low",L"Medium",L"High"};
+            std::wstring target=labels[spTargets[trackNumber-1]];
+            std::wstring level=row.level?labels[row.level]:L"--";
+            ListView_SetItemText(spList,i,6,target.data());
+            ListView_SetItemText(spList,i,7,level.data());
+        }
         ListView_SetItemText(spList,i,1,const_cast<wchar_t*>(n.c_str()));
         std::wstring bpm=row.bpm>0?std::to_wstring(row.bpm):L"--";
         ListView_SetItemText(spList,i,2,const_cast<wchar_t*>(bpm.c_str()));
@@ -175,7 +224,7 @@ void SpRender(int focus=-1,bool followMove=false) {
 void SpImport() {
     if(!g_winamp || !IsWindow(g_winamp)) return;
     SpSnapshot();
-    spRows.clear();
+    spRows.clear();spTargets.clear();
     const int total=std::max(0,(int)SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTLENGTH));
     for(int i=0;i<std::min(total,2000);++i) {
         PlannerRow row;
@@ -188,6 +237,7 @@ void SpImport() {
         FileStamp stamp{};
         if(!row.path.empty() && ReadFileStamp(row.path,stamp)) {
             Task task{row.path,stamp};
+            ReadEnergy(task,row.rawEnergy);
             int key=-2,bpm=-2;
             ReadTrackMetadata(task,key,bpm);
             if(key>=0) row.key=harmonic::Camelot(key);
@@ -419,8 +469,8 @@ struct SpBeamNode {
     std::vector<int> path;
     std::vector<unsigned char> used;
     int score=0;
-    int red=0, yellow=0;
-    int orderScore=0;
+    int red=0, yellow=0, harmonicYellow=0, energyError=0;
+    int orderScore=0, jumps=0, lastLevel=0;
     int last=-1;
     int lastNumber=-1;
     int repeatCount=0;
@@ -430,9 +480,10 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                                     const PlannerRow* after,
                                     const PlannerRow* beforeTempo,
                                     SpBreakConstraint forced,
-                                    bool goofy,int initialRepetitions) {
+                                    bool goofy,int initialRepetitions,const std::vector<int>& targets,int priorLevel,int nextLevel,int nextTarget) {
     const int n=(int)pool.size();
     if(n<=1) return pool;
+    const bool requested=std::any_of(targets.begin(),targets.end(),[](int t){return t!=0;});
     // A hard break is enforced only if the selected run actually contains
     // a matching key. If no such song exists, keep the segment as it was;
     // the marker remains visibly unsatisfied rather than silently weakened.
@@ -447,6 +498,7 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
     constexpr size_t width=96;
     std::vector<SpBeamNode> beam(1);
     beam[0].used.assign(n,0);
+    beam[0].lastLevel=priorLevel;
     if(before) beam[0].lastNumber=SpNumber(before->key);
     if(goofy) beam[0].repeatCount=initialRepetitions;
     for(int depth=0;depth<n;++depth) {
@@ -493,6 +545,11 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                 if(hasKnown && SpNumber(pool[j].key)<0) continue;
                 SpBeamNode candidate=node;
                 candidate.used[j]=1;
+                if(spSmooth){
+                    candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,pool[j].level,targets[depth]);
+                    if(depth==n-1)candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,nextLevel,nextTarget);
+                }
+                candidate.energyError+=wavecue::planner::energy_error(pool[j].level,targets[depth]);
                 candidate.path.push_back(j);
                 candidate.last=j;
                 const int number=SpNumber(pool[j].key);
@@ -505,8 +562,9 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                                SpTempoCost(tempoPrevious,pool[j],previous);
                 candidate.score+=cost+playful;
                 const int jump=forced.anchor && node.path.empty()?forced.jump:0;
-                const int quality=wavecue::planner::tempo_quality(
-                    wavecue::planner::harmonic_quality(SpKey(previous),SpKey(&pool[j]),jump),
+                const int harmonic=wavecue::planner::harmonic_quality(SpKey(previous),SpKey(&pool[j]),jump);
+                if(requested && harmonic==1)++candidate.harmonicYellow;
+                const int quality=wavecue::planner::tempo_quality(harmonic,
                     jump?wavecue::planner::Key{}:SpKey(previous),
                     tempoPrevious?tempoPrevious->bpm:-1,SpKey(&pool[j]),pool[j].bpm);
                 candidate.red+=quality==0;
@@ -523,8 +581,9 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                         if(SpNumber(tail.key)>0) {exitFrom=&tail;break;}
                     }
                     if(exitFrom) {
-                        const int quality=wavecue::planner::tempo_quality(
-                            wavecue::planner::harmonic_quality(SpKey(exitFrom),SpKey(after)),
+                        const int harmonic=wavecue::planner::harmonic_quality(SpKey(exitFrom),SpKey(after));
+                        if(requested && harmonic==1)++candidate.harmonicYellow;
+                        const int quality=wavecue::planner::tempo_quality(harmonic,
                             SpKey(exitFrom),exitFrom->bpm,SpKey(after),after->bpm);
                         candidate.red+=quality==0;
                         candidate.yellow+=quality==1;
@@ -538,7 +597,10 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
         // Prefer visible transition quality, then the musical cost and original position.
         std::stable_sort(next.begin(),next.end(),[](const SpBeamNode& a,
                                                      const SpBeamNode& b) {
+            if(a.jumps!=b.jumps)return a.jumps<b.jumps;
             if(a.red!=b.red) return a.red<b.red;
+            if(a.harmonicYellow!=b.harmonicYellow) return a.harmonicYellow<b.harmonicYellow;
+            if(a.energyError!=b.energyError) return a.energyError<b.energyError;
             if(a.yellow!=b.yellow) return a.yellow<b.yellow;
             if(a.score!=b.score) return a.score<b.score;
             return a.orderScore<b.orderScore;
@@ -554,7 +616,11 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
 }
 std::vector<wavecue::planner::Song> SpCompactRows(const std::vector<PlannerRow>& rows) {
     std::vector<wavecue::planner::Song> compact;compact.reserve(rows.size());
-    for(const auto& row:rows) compact.push_back({SpKey(&row),row.bpm,row.type,row.jump});
+    size_t slot=0;
+    for(const auto& row:rows){
+        int target=row.type?0:spTargets.at(slot++);
+        compact.push_back({SpKey(&row),row.bpm,row.type,row.jump,row.level,target});
+    }
     return compact;
 }
 void SpRefineAcrossLocks(const std::vector<PlannerRow>& original,const std::vector<bool>& selection) {
@@ -565,8 +631,8 @@ void SpRefineAcrossLocks(const std::vector<PlannerRow>& original,const std::vect
     for(size_t i=0;i<original.size() && original[i].type!=2;++i)
         movable[i]=original[i].type==0 && !original[i].locked && selection[i];
     const size_t budget=std::min<size_t>(16000,std::max<size_t>(100,3000000/std::max<size_t>(1,original.size())));
-    auto fromBeam=wavecue::planner::refine_order(seed,movable,protectedBreaks,spGoofy,budget);
-    auto fromOriginal=wavecue::planner::refine_order(before,movable,protectedBreaks,spGoofy,budget);
+    auto fromBeam=wavecue::planner::refine_order(seed,movable,protectedBreaks,spGoofy,budget,spSmooth);
+    auto fromOriginal=wavecue::planner::refine_order(before,movable,protectedBreaks,spGoofy,budget,spSmooth);
     const bool useOriginal=fromOriginal.score<fromBeam.score;
     const auto& source=useOriginal?original:spRows;
     const auto& order=useOriginal?fromOriginal.order:fromBeam.order;
@@ -582,7 +648,12 @@ void SpSort(bool selectionOnly) {
         for(int i=-1;(i=ListView_GetNextItem(spList,i,LVNI_SELECTED))!=-1;)
             if(i<(int)selection.size()) selection[i]=true;
     }
+    SpLevels();
+    const bool hadUndo=spHasUndo;
+    auto oldUndo=std::move(spUndo);
+    auto oldTargets=std::move(spPriorTargets);
     SpSnapshot();
+    const auto positions=SpCompactRows(spRows);
     // Seed the search with the existing local beam pass. Fixed positions
     // remain intact; later refinement may exchange songs across locks.
     int start=0;
@@ -630,7 +701,17 @@ void SpSort(bool selectionOnly) {
             // even though the marker separates the two sorted sections.
             if(forced.anchor) before=forced.anchor;
             const int repetitions=spGoofy && before ? SpPriorRepeatCount(firstSlot,SpNumber(before->key)) : 0;
-            const auto optimized=SpBeamOrder(run,before,after,beforeTempo,forced,spGoofy,repetitions);
+            std::vector<int> targets;
+            for(int j=cursor;j<last;++j) targets.push_back(positions[slots[j]].target);
+            auto nearby=[&](int i,int step,bool target=false){
+                if(spSmooth)for(;i>=0 && i<int(spRows.size());i+=step){
+                    if(spRows[i].type==2)break;
+                    if(!spRows[i].type && spRows[i].level)return target?positions[i].target:spRows[i].level;
+                }
+                return 0;
+            };
+            const auto optimized=SpBeamOrder(run,before,after,beforeTempo,forced,spGoofy,repetitions,targets,
+                nearby(firstSlot-1,-1),nearby(lastSlot+1,1),nearby(lastSlot+1,1,true));
             for(int j=cursor;j<last;++j)
                 spRows[slots[j]]=optimized[j-cursor];
             cursor=last;
@@ -667,6 +748,16 @@ void SpSort(bool selectionOnly) {
             }
         }
     }
+    if(spSmooth){
+        SpLevels();
+        if(!SpSmoothCheck(spWindow,false)){
+            spRows=std::move(spUndo);
+            spUndo=std::move(oldUndo);
+            spPriorTargets=std::move(oldTargets);
+            spHasUndo=hadUndo;
+            return;
+        }
+    }
     SpRender();
 }
 
@@ -691,6 +782,7 @@ bool SpExportPathAvailable(const std::wstring& path) {
 
 void SpExportToWinamp(HWND hwnd) {
     if(!g_winamp || !IsWindow(g_winamp) || spRows.empty()) return;
+    if(spSmooth && !SpSmoothCheck(hwnd,true))return;
     std::vector<std::wstring> paths;
     size_t skipped=0;
     for(const auto& row:spRows) {
@@ -726,6 +818,11 @@ void SpExportToWinamp(HWND hwnd) {
     if(paths.empty()) {
         MessageBoxW(hwnd,L"No available tracks to export. The current Winamp playlist is unchanged.",
                     L"WaveCue - Export",MB_OK|MB_ICONINFORMATION);
+        return;
+    }
+    if(spSmooth && (skipped || newlyMissing)){
+        MessageBoxW(hwnd,L"Smooth export stopped. Missing tracks could change the energy sequence. Remove them and sort again.",
+                    L"WaveCue - Smooth",MB_OK|MB_ICONINFORMATION);
         return;
     }
     // These are Winamp's native playlist operations, not synthesized input.
@@ -765,13 +862,15 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         ListView_SetTextBkColor(spList,RGB(0,0,0));
         ListView_SetTextColor(spList,RGB(199,213,200));
         SetWindowSubclass(spList,SpListKeyboard,1,0);
-        const wchar_t* labels[]={L"Track",L"#",L"BPM",L"Camelot",L"Transition",L"Lock"};
-        const int widths[]={495,43,65,83,120,90};
-        for(int j=0;j<6;++j) {
+        const wchar_t* labels[]={L"Track",L"#",L"BPM",L"Camelot",L"Transition",L"Lock",L"Target",L"Energy"};
+        const int widths[]={345,43,65,83,120,90,75,75};
+        for(int j=0;j<8;++j) {
             LVCOLUMNW c{}; c.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             c.pszText=const_cast<wchar_t*>(labels[j]);c.cx=widths[j];c.iSubItem=j;
             ListView_InsertColumn(spList,j,&c);
         }
+        int order[]={6,0,1,7,2,3,4,5};
+        ListView_SetColumnOrderArray(spList,8,order);
         // Match WaveCue's existing UI typeface and size, changing weight only.
         HFONT baseFont=g_font?g_font:(HFONT)GetStockObject(DEFAULT_GUI_FONT);
         LOGFONTW boldStyle{};
@@ -788,7 +887,13 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             641,12,95,23,hwnd,(HMENU)(INT_PTR)SP_GOOFY,g_plugin.hDllInstance,nullptr);
         if(goofy) {if(g_font) SendMessageW(goofy,WM_SETFONT,(WPARAM)g_font,TRUE);
             SendMessageW(goofy,BM_SETCHECK,spGoofy?BST_CHECKED:BST_UNCHECKED,0);}
-        SpAddButton(hwnd,SP_EXPORT,L"Export to Winamp",764,10,168);
+        HWND smooth=CreateWindowExW(0,L"BUTTON",L"Smooth",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
+            746,12,110,23,hwnd,(HMENU)(INT_PTR)SP_SMOOTH,g_plugin.hDllInstance,nullptr);
+        if(smooth){
+            if(g_font)SendMessageW(smooth,WM_SETFONT,(WPARAM)g_font,TRUE);
+            SendMessageW(smooth,BM_SETCHECK,spSmooth?BST_CHECKED:BST_UNCHECKED,0);
+        }
+        SpAddButton(hwnd,SP_EXPORT,L"Export to Winamp",764,545,168);
         HWND numberLabel=CreateWindowExW(0,L"STATIC",L"WINAMP #",
             WS_CHILD|WS_VISIBLE|SS_LEFT,465,15,95,21,hwnd,nullptr,
             g_plugin.hDllInstance,nullptr);
@@ -808,7 +913,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         SpAddButton(hwnd,SP_MINUS7,L"-7",452,545,58);
         SpAddButton(hwnd,SP_END,L"End of Playlist",520,545,137);
         HWND hint=CreateWindowExW(0,L"STATIC",
-          L"Select a track for its Winamp number. Double-click or click Lock to lock. Remove only edits the Planner.",
+          L"Click Target to cycle Default / Low / Medium / High. A matching target overrides Smooth on entry.",
           WS_CHILD|WS_VISIBLE,12,584,905,23,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         if(hint&&g_font)SendMessageW(hint,WM_SETFONT,(WPARAM)g_font,TRUE);
         return 0;
@@ -831,6 +936,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_COMMAND:
         switch(LOWORD(wp)) {
         case SP_IMPORT: SpImport();break;
+        case SP_SMOOTH:spSmooth=SendMessageW((HWND)lp,BM_GETCHECK,0,0)==BST_CHECKED;break;
         case SP_GOOFY:spGoofy=SendMessageW((HWND)lp,BM_GETCHECK,0,0)==BST_CHECKED;break;
         case SP_EXPORT: SpExportToWinamp(hwnd);break;
         case SP_SORT: SpSort(false);break;
@@ -843,7 +949,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         case SP_PLUS7:SpInsert(1,7);break;
         case SP_MINUS7:SpInsert(1,-7);break;
         case SP_END:SpInsert(2);break;
-        case SP_UNDO:if(spHasUndo){spRows=spUndo;spHasUndo=false;SpRender();}break;
+        case SP_UNDO:if(spHasUndo){spRows=spUndo;spTargets=spPriorTargets;spHasUndo=false;SpRender();}break;
         } return 0;
     case WM_LBUTTONUP: {
         if(spDragFrom>=0) {
@@ -874,6 +980,14 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             }
             if(hdr->code==NM_CLICK) {
                 auto* hit=reinterpret_cast<NMITEMACTIVATE*>(lp);
+                if(hit->iSubItem==6 && hit->iItem>=0 && hit->iItem<int(spRows.size()) &&
+                   !spRows[hit->iItem].type && !SpInReserve(hit->iItem)){
+                    size_t slot=0;
+                    for(int i=0;i<hit->iItem;++i)if(!spRows[i].type)++slot;
+                    SpSnapshot();
+                    spTargets[slot]=(spTargets[slot]+1)%4;
+                    SpRender(hit->iItem);return 0;
+                }
                 if(hit->iItem>=0 && hit->iItem<(int)spRows.size() &&
                    hit->iSubItem==5) {
                     SpSnapshot();
@@ -884,7 +998,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             }
             if(hdr->code==NM_DBLCLK) {
                 auto* hit=reinterpret_cast<NMITEMACTIVATE*>(lp);
-                if(hit->iItem>=0&&hit->iItem<(int)spRows.size()) {
+                if(hit->iSubItem!=6 && hit->iItem>=0&&hit->iItem<(int)spRows.size()) {
                     SpSnapshot();spRows[hit->iItem].locked=!spRows[hit->iItem].locked;
                     SpRender(hit->iItem);
                 } return 0;

@@ -118,15 +118,31 @@ struct Song {
     int bpm = -1;
     int type = 0; // 0 song, 1 explicit break, 2 reserve boundary
     int jump = 0;
+    int level=0, target=0;
 };
 
+inline int energy_error(int level,int target) {
+    if(!target) return 0;
+    const int delta=level ? level-target : 1;
+    return delta*delta;
+}
+// Only a measured Medium bridges opposite extremes. Unknowns and markers
+// are transparent, so an unanalysed song cannot hide a jump.
+inline int smooth_step(int& previous,int level,int target) {
+    if(!level)return 0;
+    int jump=(previous==1 && level==3)||(previous==3 && level==1);
+    previous=level;
+    // A matched explicit target authorizes this arrival only.
+    return target==level ? 0 : jump;
+}
 struct Score {
     int protectedBroken = 0, broken = 0, red = 0, goofyRuns = 0, yellow = 0;
     int64_t weight = 0;
+    int harmonicYellow=0, energyError=0, jumps=0;
 };
 inline bool operator<(const Score& a, const Score& b) {
-    return std::tie(a.protectedBroken,a.broken,a.red,a.goofyRuns,a.yellow,a.weight) <
-           std::tie(b.protectedBroken,b.broken,b.red,b.goofyRuns,b.yellow,b.weight);
+    return std::tie(a.protectedBroken,a.jumps,a.broken,a.red,a.goofyRuns,a.harmonicYellow,a.energyError,a.yellow,a.weight) <
+           std::tie(b.protectedBroken,b.jumps,b.broken,b.red,b.goofyRuns,b.harmonicYellow,b.energyError,b.yellow,b.weight);
 }
 
 inline std::vector<int> identity(size_t n) {
@@ -163,12 +179,20 @@ inline std::vector<unsigned char> protected_breaks(const std::vector<Song>& song
 
 // Score the complete active playlist, including both sides of locked rows.
 inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& order,
-                         const std::vector<unsigned char>& protect,bool goofy) {
+                         const std::vector<unsigned char>& protect,bool goofy,bool smooth=false) {
     Score result;
+    int previousLevel=0;
+    bool requested=false;
     Key previous{}, localPrevious{};
     int previousBpm=-1, jump=0, repetitions=0;
     for (size_t i=0;i<order.size();++i) {
         const auto& row=songs[order[i]];
+        if(smooth && !row.type)result.jumps+=smooth_step(previousLevel,row.level,songs[i].target);
+        // Targets stay with positions, levels travel with audio.
+        if(!row.type && songs[i].target){
+            requested=true;
+            result.energyError+=energy_error(row.level,songs[i].target);
+        }
         if (row.type==2) break;
         if (row.type==1) {
             if (!satisfied_break(songs,order,i)) {
@@ -179,7 +203,9 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
             continue;
         }
         if (known(row.key)) {
-            const int quality=tempo_quality(harmonic_quality(previous,row.key,jump),
+            const int harmonic=harmonic_quality(previous,row.key,jump);
+            if(harmonic==1)++result.harmonicYellow;
+            const int quality=tempo_quality(harmonic,
                 localPrevious,previousBpm,row.key,row.bpm);
             if (quality==0) ++result.red;
             else if (quality==1) ++result.yellow;
@@ -197,6 +223,8 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
         }
         if (row.bpm>0) previousBpm=row.bpm;
     }
+    // Preserve the original combined yellow count for unplanned sets.
+    if(!requested) result.harmonicYellow=0;
     return result;
 }
 
@@ -231,9 +259,9 @@ struct RefinedOrder {
 inline RefinedOrder refine_order(const std::vector<Song>& songs,
                                  const std::vector<unsigned char>& movable,
                                  const std::vector<unsigned char>& protect,
-                                 bool goofy, size_t budget) {
+                                 bool goofy, size_t budget,bool smooth=false) {
     auto order=identity(songs.size());
-    Score current=score_order(songs,order,protect,goofy);
+    Score current=score_order(songs,order,protect,goofy,smooth);
     const auto slots=movable_slots(songs,movable);
     std::vector<unsigned char> available(songs.size(),0);
     for (int slot:slots) available[slot]=1;
@@ -254,14 +282,14 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
         const auto evaluate=[&] {
             if (!budget) return;
             --budget;
-            const auto score=score_order(songs,candidate,protect,goofy);
+            const auto score=score_order(songs,candidate,protect,goofy,smooth);
             if (score<bestScore) { bestScore=score; best=candidate; }
         };
         // A satisfied jump can require replacing BOTH neighbours at once.
         // Testing only one at a time would temporarily break the marker,
         // preventing the optimizer from finding another valid pair.
         // Reserve a bounded share of the work for coordinated exchanges.
-        if (!breaks.empty() && (current.red>0 || current.broken>0 || current.yellow>0)) {
+        if (!breaks.empty() && (current.jumps>0 || current.red>0 || current.broken>0 || current.yellow>0)) {
             std::vector<int> buckets[24];
             for (int slot:slots) {
                 const int bucket=key_bucket(songs[order[slot]].key);
@@ -298,7 +326,7 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
             }
         }
         // Multi-slot relocation: only movable positions participate.
-        if ((bestScore.red>0 || bestScore.broken>0) && budget) {
+        if ((bestScore.jumps>0 || bestScore.red>0 || bestScore.broken>0) && budget) {
             for (size_t i=0;i<slots.size() && budget;++i) {
                 candidate=order;
                 for (size_t j=i+1;j<slots.size() && budget;++j) {
@@ -314,7 +342,7 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
             candidate=order;
         }
         // If trapped at a red/break local minimum, try three-way cycles.
-        if (!(bestScore<current) && (current.red>0 || current.broken>0) && budget) {
+        if (!(bestScore<current) && (current.jumps>0 || current.red>0 || current.broken>0) && budget) {
             for (size_t i=0;i<slots.size() && budget;++i) {
                 for (size_t j=i+1;j<slots.size() && budget;++j) {
                     for (size_t k=j+1;k<slots.size() && budget;++k) {

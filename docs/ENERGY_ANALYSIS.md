@@ -1,0 +1,38 @@
+# Energy analysis — V3
+
+## Purpose and workflow
+
+Energy is a subjective DJ preparation aid. WaveCue calculates a continuous ordinal score locally from decoded audio. The waveform and catalogue lights use fixed thresholds; the planner ranks known scores among its active tracks, so a quiet set can still contain its own Low, Medium and High tracks. Unknown scores remain unclassified. A manual planner target belongs to a numbered position and does not rewrite the audio score. BPM and harmonic key remain separate transition criteria.
+
+## Implementation
+
+- `src/energy_probe.hpp`: five descriptors (attack rate, attack strength, bass share, upper-band share, density), stereo analysis at 22,050 Hz.
+- `src/hybrid.hpp`: ten additional descriptors from stereo PCM at 20 kHz, FFT windows of 1,024 samples with a 400-sample hop. The retained V3 score is a fixed weighted sum of 15 inputs, obtained from a 40/60 blend of the V1 and V2 pairwise models. Coefficients and input ordering are defined in this header. No direct BPM multiplier.
+- `src/energy_stream.hpp`: streaming resampling and accumulation, using the decoded audio path.
+- `src/energy_cache.inc`: separate .wfc.energy record with file size, modification stamp, model version, validity and raw score. Atomic replacement; stale, corrupt or non-finite records are rejected. Update the model/cache version if score semantics change.
+- `src/energy_lamps.hpp`: fixed thresholds 10.144690088308888 and 11.074640113862625 (tertiles of the 200-track calibration pool); unavailable = 0, Low = 1, Medium = 2, High = 3.
+- `src/set_planner.inc`, `src/planner_search.hpp`: relative tiers and position targets; protected transitions, locks and harmonic constraints remain part of the objective. Smooth requires a measured Medium between opposite extremes unless the arrival matches an explicit target. Unknowns cannot hide a jump.
+- `src/wave_library.inc`: fixed-tier catalogue filter and revision-aware refresh.
+
+## Calibration and limits
+
+The creator compared pairs according to perceived intensity. The development pool contains 200 tracks from two local collections; 520 questionnaire rows include repeats, ties and passes. There are 490 decisive non-repeated judgments after selection, including one corrected response. At the fixed V3 weights, 377 agree (76.9%), including 126/131 opposite-tier pairs, 163/213 adjacent-tier pairs and 88/146 same-tier pairs. A 40-track reserved subset contributes 70/94 agreements, but was consulted repeatedly during research; an untouched evaluation is still needed. The comparisons identify inversions, not absolute rating errors.
+
+Chosic reference screenshots covered 23 tracks. Excluding two uncertain versions, 20 decisive pairs could be compared: 9 agreements for both, 4 for Chosic alone, 6 disagreements for both, 1 Chosic tie with a V3 disagreement. The sample targets known weak cases, so it is not representative. SoundStat was also investigated with limited matching and network/runtime issues. WaveCue does not depend on either service.
+
+Adaptive high-band suppression conditioned on attacks was tested at four strengths:
+
+| Strength | Agreements / 490 | Opposite-tier inversions |
+| --- | ---: | ---: |
+| None (V3) | 377 | 5/131 |
+| 25% | 376 | 5/128 |
+| 50% | 377 | 5/128 |
+| 100% | 375 | 7/127 |
+
+All four resulted in 70/94 on the reserved subset. V3 is retained. Further research should evaluate genuinely complementary rhythmic measurements on unseen tracks, preserve a baseline, and measure both overall accuracy and extreme inversions. The 12-track bench measured 8.17 s for the initial prototype and 1.26 s for the optimized FFT bench, not a verified end-to-end plugin latency. The target is under three seconds per track on the user's hardware; measure cold and warm cache performance.
+
+## Tests and maintenance
+
+Portable focused tests are in tests/energy_integration.cpp (stream and target priorities), tests/energy_cache.cpp (cache validity), tests/energy_lamps.cpp (thresholds), and tests/smooth.cpp (constraints and target exceptions). Run them with assertions enabled. Build Win32 with the usual Windows workflow. Preserve the single-DLL installation, optional analysis, existing cues, and playback responsiveness. Test MP3, FLAC, M4A, OGG, AIFF, unusual Unicode names, decode errors, and large catalogue indexing. Do not infer energy when analysis was unavailable.
+
+The creator's raw questionnaire, track metadata, external screenshots and research archive are retained privately. They are not part of the public GPL source package. No claim of priority over other open-source music analysis projects is made.

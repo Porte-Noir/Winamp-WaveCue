@@ -34,9 +34,9 @@ Cues LoadCues(const std::wstring& path) {
         if (sscanf_s(line, "S=%lld", &ms) == 1 && ms >= 0) result.start_ms = ms;
         else if (sscanf_s(line, "E=%lld", &ms) == 1 && ms >= 0) result.end_ms = ms;
         else if (sscanf_s(line, "A=%lld", &ms) == 1) result.auto_apply = (ms == 1);
-        else if (sscanf_s(line, "LI=%lld", &ms) == 1 && ms >= 0 && ms<=INT32_MAX) result.loop_in=ms;
-        else if (sscanf_s(line, "LO=%lld", &ms) == 1 && ms > 0 && ms<=INT32_MAX) result.loop_out=ms;
-        else if (sscanf_s(line, "LA=%lld", &ms) == 1) result.auto_loop=(ms==1);
+        else if (sscanf_s(line, "LINK_IN=%lld", &ms) == 1 && ms >= 0 && ms<=INT32_MAX) result.link_in=ms;
+        else if (sscanf_s(line, "LINK_OUT=%lld", &ms) == 1 && ms >= 0 && ms<=INT32_MAX) result.link_out=ms;
+        else if (sscanf_s(line, "LINK_AUTO=%lld", &ms) == 1) result.auto_loop=(ms==1);
         else if (sscanf_s(line, "C=%lld", &ms) == 1 && ms >= 0 && result.marks.size() < 10000)
             result.marks.push_back(ms);
     }
@@ -54,9 +54,9 @@ void SaveCues(const std::wstring& path, const Cues& c) {
     if (c.start_ms >= 0) fprintf(f, "S=%lld\n", static_cast<long long>(c.start_ms));
     if (c.end_ms >= 0) fprintf(f, "E=%lld\n", static_cast<long long>(c.end_ms));
     fprintf(f, "A=%d\n", c.auto_apply ? 1 : 0);
-    if(c.loop_in>=0) fprintf(f,"LI=%lld\n",static_cast<long long>(c.loop_in));
-    if(c.loop_out>=0) fprintf(f,"LO=%lld\n",static_cast<long long>(c.loop_out));
-    fprintf(f,"LA=%d\n",c.auto_loop?1:0);
+    if(c.link_in>=0) fprintf(f,"LINK_IN=%lld\n",static_cast<long long>(c.link_in));
+    if(c.link_out>=0) fprintf(f,"LINK_OUT=%lld\n",static_cast<long long>(c.link_out));
+    fprintf(f,"LINK_AUTO=%d\n",c.auto_loop?1:0);
     for (auto ms : c.marks) fprintf(f, "C=%lld\n", static_cast<long long>(ms));
     if (fclose(f) == 0) {
         if (!MoveFileExW(temp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -115,6 +115,7 @@ constexpr uint32_t CACHE_MAGIC = 0x45554357u;
 constexpr uint32_t RMS_CACHE_VERSION = 5; // BPM enabled, re-analyze constructor-only diagnostic caches
 
 // Keep each track's original/alternative tempo preference independent from analysis.
+#include "energy_cache.inc"
 std::wstring BpmChoicePath(const std::wstring& path) { return CachePath(path) + L".fast"; }
 bool ReadBpmChoice(const std::wstring& path) {
     FILE* f = nullptr;
@@ -224,6 +225,7 @@ std::shared_ptr<WaveData> LoadCache(const Task& task) {
     int metadataKey=-2,metadataBpm=-2;
     ReadTrackMetadata(task,metadataKey,metadataBpm);
     wave->bpm=metadataBpm;
+    wave->energyDone=ReadEnergy(task,wave->energyScore);
     wave->harmonicKey=metadataKey;
     wave->bpmDouble = ReadBpmChoice(task.path);
     wave->peaks.resize(hdr.peak_count);
