@@ -48,7 +48,7 @@ bool SpSmoothCheck(HWND hwnd,bool exporting) {
         if(row.type==2)break;
         if(row.type)continue;
         ++track;
-        if(wavecue::planner::smooth_step(previous,row.level)){
+        if(wavecue::planner::smooth_step(previous,row.level,spTargets[track-1])){
             auto message=std::wstring(exporting?L"Export stopped. ":L"Original order kept. ")+
                 L"Smooth needs a Medium before track "+std::to_wstring(track)+
                 L". Check locks, selection and available Medium tracks, or turn off Smooth.";
@@ -480,7 +480,7 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                                     const PlannerRow* after,
                                     const PlannerRow* beforeTempo,
                                     SpBreakConstraint forced,
-                                    bool goofy,int initialRepetitions,const std::vector<int>& targets,int priorLevel,int nextLevel) {
+                                    bool goofy,int initialRepetitions,const std::vector<int>& targets,int priorLevel,int nextLevel,int nextTarget) {
     const int n=(int)pool.size();
     if(n<=1) return pool;
     const bool requested=std::any_of(targets.begin(),targets.end(),[](int t){return t!=0;});
@@ -546,8 +546,8 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                 SpBeamNode candidate=node;
                 candidate.used[j]=1;
                 if(spSmooth){
-                    candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,pool[j].level);
-                    if(depth==n-1)candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,nextLevel);
+                    candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,pool[j].level,targets[depth]);
+                    if(depth==n-1)candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,nextLevel,nextTarget);
                 }
                 candidate.energyError+=wavecue::planner::energy_error(pool[j].level,targets[depth]);
                 candidate.path.push_back(j);
@@ -703,15 +703,15 @@ void SpSort(bool selectionOnly) {
             const int repetitions=spGoofy && before ? SpPriorRepeatCount(firstSlot,SpNumber(before->key)) : 0;
             std::vector<int> targets;
             for(int j=cursor;j<last;++j) targets.push_back(positions[slots[j]].target);
-            auto nearby=[](int i,int step){
+            auto nearby=[&](int i,int step,bool target=false){
                 if(spSmooth)for(;i>=0 && i<int(spRows.size());i+=step){
                     if(spRows[i].type==2)break;
-                    if(!spRows[i].type && spRows[i].level)return spRows[i].level;
+                    if(!spRows[i].type && spRows[i].level)return target?positions[i].target:spRows[i].level;
                 }
                 return 0;
             };
             const auto optimized=SpBeamOrder(run,before,after,beforeTempo,forced,spGoofy,repetitions,targets,
-                nearby(firstSlot-1,-1),nearby(lastSlot+1,1));
+                nearby(firstSlot-1,-1),nearby(lastSlot+1,1),nearby(lastSlot+1,1,true));
             for(int j=cursor;j<last;++j)
                 spRows[slots[j]]=optimized[j-cursor];
             cursor=last;
@@ -913,7 +913,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         SpAddButton(hwnd,SP_MINUS7,L"-7",452,545,58);
         SpAddButton(hwnd,SP_END,L"End of Playlist",520,545,137);
         HWND hint=CreateWindowExW(0,L"STATIC",
-          L"Click Target to cycle Default / Low / Medium / High. Energy follows the track. Double-click the title to lock.",
+          L"Click Target to cycle Default / Low / Medium / High. A matching target overrides Smooth on entry.",
           WS_CHILD|WS_VISIBLE,12,584,905,23,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         if(hint&&g_font)SendMessageW(hint,WM_SETFONT,(WPARAM)g_font,TRUE);
         return 0;

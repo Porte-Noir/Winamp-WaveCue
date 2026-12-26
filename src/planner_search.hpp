@@ -128,11 +128,12 @@ inline int energy_error(int level,int target) {
 }
 // Only a measured Medium bridges opposite extremes. Unknowns and markers
 // are transparent, so an unanalysed song cannot hide a jump.
-inline int smooth_step(int& previous,int level) {
+inline int smooth_step(int& previous,int level,int target) {
     if(!level)return 0;
     int jump=(previous==1 && level==3)||(previous==3 && level==1);
     previous=level;
-    return jump;
+    // A matched explicit target authorizes this arrival only.
+    return target==level ? 0 : jump;
 }
 struct Score {
     int protectedBroken = 0, broken = 0, red = 0, goofyRuns = 0, yellow = 0;
@@ -186,7 +187,7 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
     int previousBpm=-1, jump=0, repetitions=0;
     for (size_t i=0;i<order.size();++i) {
         const auto& row=songs[order[i]];
-        if(smooth && !row.type)result.jumps+=smooth_step(previousLevel,row.level);
+        if(smooth && !row.type)result.jumps+=smooth_step(previousLevel,row.level,songs[i].target);
         // Targets stay with positions, levels travel with audio.
         if(!row.type && songs[i].target){
             requested=true;
