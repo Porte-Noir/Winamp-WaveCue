@@ -11,6 +11,14 @@ int main(){
     assert((run({0,1,0})==identity(3)));
     for(auto& row:s)row.target=0;
     assert(run({1,1,1})==identity(3));
+    // The target between fixed 100 BPM anchors should accept two tempo warnings.
+    s={{{1,L'A'},100},{{1,L'A'},101,0,0,1,3},{{1,L'A'},100},{{1,L'A'},150,0,0,3}};
+    protect=protected_breaks(s);
+    assert((run({0,1,0,1})==std::vector<int>{0,3,2,1}));
+    s[1].target=0;
+    assert(run({0,1,0,1})==identity(4));
+    s[1].target=3;s[1].level=3;
+    assert(run({0,1,0,1})==identity(4));
     wavecue::v3::Analysis off(false,44100),silent(true,44100);
     for(int i=0;i<441000;++i)silent.add(0,0);
     assert(!off.finish()&&!silent.finish());

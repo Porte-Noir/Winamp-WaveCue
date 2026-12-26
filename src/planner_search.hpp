@@ -121,13 +121,19 @@ struct Song {
     int level=0, target=0;
 };
 
+inline int energy_error(int level,int target) {
+    if(!target) return 0;
+    const int delta=level ? level-target : 1;
+    return delta*delta;
+}
 struct Score {
     int protectedBroken = 0, broken = 0, red = 0, goofyRuns = 0, yellow = 0;
     int64_t weight = 0;
+    int harmonicYellow=0, energyError=0;
 };
 inline bool operator<(const Score& a, const Score& b) {
-    return std::tie(a.protectedBroken,a.broken,a.red,a.goofyRuns,a.yellow,a.weight) <
-           std::tie(b.protectedBroken,b.broken,b.red,b.goofyRuns,b.yellow,b.weight);
+    return std::tie(a.protectedBroken,a.broken,a.red,a.goofyRuns,a.harmonicYellow,a.energyError,a.yellow,a.weight) <
+           std::tie(b.protectedBroken,b.broken,b.red,b.goofyRuns,b.harmonicYellow,b.energyError,b.yellow,b.weight);
 }
 
 inline std::vector<int> identity(size_t n) {
@@ -166,14 +172,15 @@ inline std::vector<unsigned char> protected_breaks(const std::vector<Song>& song
 inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& order,
                          const std::vector<unsigned char>& protect,bool goofy) {
     Score result;
+    bool requested=false;
     Key previous{}, localPrevious{};
     int previousBpm=-1, jump=0, repetitions=0;
     for (size_t i=0;i<order.size();++i) {
         const auto& row=songs[order[i]];
         // Targets stay with positions, levels travel with audio.
         if(!row.type && songs[i].target){
-            int delta=row.level ? row.level-songs[i].target : 1;
-            result.weight+=60*delta*delta;
+            requested=true;
+            result.energyError+=energy_error(row.level,songs[i].target);
         }
         if (row.type==2) break;
         if (row.type==1) {
@@ -185,7 +192,9 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
             continue;
         }
         if (known(row.key)) {
-            const int quality=tempo_quality(harmonic_quality(previous,row.key,jump),
+            const int harmonic=harmonic_quality(previous,row.key,jump);
+            if(harmonic==1)++result.harmonicYellow;
+            const int quality=tempo_quality(harmonic,
                 localPrevious,previousBpm,row.key,row.bpm);
             if (quality==0) ++result.red;
             else if (quality==1) ++result.yellow;
@@ -203,6 +212,8 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
         }
         if (row.bpm>0) previousBpm=row.bpm;
     }
+    // Preserve the original combined yellow count for unplanned sets.
+    if(!requested) result.harmonicYellow=0;
     return result;
 }
 

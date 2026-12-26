@@ -452,7 +452,7 @@ struct SpBeamNode {
     std::vector<int> path;
     std::vector<unsigned char> used;
     int score=0;
-    int red=0, yellow=0;
+    int red=0, yellow=0, harmonicYellow=0, energyError=0;
     int orderScore=0;
     int last=-1;
     int lastNumber=-1;
@@ -463,9 +463,10 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                                     const PlannerRow* after,
                                     const PlannerRow* beforeTempo,
                                     SpBreakConstraint forced,
-                                    bool goofy,int initialRepetitions) {
+                                    bool goofy,int initialRepetitions,const std::vector<int>& targets) {
     const int n=(int)pool.size();
     if(n<=1) return pool;
+    const bool requested=std::any_of(targets.begin(),targets.end(),[](int t){return t!=0;});
     // A hard break is enforced only if the selected run actually contains
     // a matching key. If no such song exists, keep the segment as it was;
     // the marker remains visibly unsatisfied rather than silently weakened.
@@ -526,6 +527,7 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                 if(hasKnown && SpNumber(pool[j].key)<0) continue;
                 SpBeamNode candidate=node;
                 candidate.used[j]=1;
+                candidate.energyError+=wavecue::planner::energy_error(pool[j].level,targets[depth]);
                 candidate.path.push_back(j);
                 candidate.last=j;
                 const int number=SpNumber(pool[j].key);
@@ -538,8 +540,9 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                                SpTempoCost(tempoPrevious,pool[j],previous);
                 candidate.score+=cost+playful;
                 const int jump=forced.anchor && node.path.empty()?forced.jump:0;
-                const int quality=wavecue::planner::tempo_quality(
-                    wavecue::planner::harmonic_quality(SpKey(previous),SpKey(&pool[j]),jump),
+                const int harmonic=wavecue::planner::harmonic_quality(SpKey(previous),SpKey(&pool[j]),jump);
+                if(requested && harmonic==1)++candidate.harmonicYellow;
+                const int quality=wavecue::planner::tempo_quality(harmonic,
                     jump?wavecue::planner::Key{}:SpKey(previous),
                     tempoPrevious?tempoPrevious->bpm:-1,SpKey(&pool[j]),pool[j].bpm);
                 candidate.red+=quality==0;
@@ -556,8 +559,9 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                         if(SpNumber(tail.key)>0) {exitFrom=&tail;break;}
                     }
                     if(exitFrom) {
-                        const int quality=wavecue::planner::tempo_quality(
-                            wavecue::planner::harmonic_quality(SpKey(exitFrom),SpKey(after)),
+                        const int harmonic=wavecue::planner::harmonic_quality(SpKey(exitFrom),SpKey(after));
+                        if(requested && harmonic==1)++candidate.harmonicYellow;
+                        const int quality=wavecue::planner::tempo_quality(harmonic,
                             SpKey(exitFrom),exitFrom->bpm,SpKey(after),after->bpm);
                         candidate.red+=quality==0;
                         candidate.yellow+=quality==1;
@@ -572,6 +576,8 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
         std::stable_sort(next.begin(),next.end(),[](const SpBeamNode& a,
                                                      const SpBeamNode& b) {
             if(a.red!=b.red) return a.red<b.red;
+            if(a.harmonicYellow!=b.harmonicYellow) return a.harmonicYellow<b.harmonicYellow;
+            if(a.energyError!=b.energyError) return a.energyError<b.energyError;
             if(a.yellow!=b.yellow) return a.yellow<b.yellow;
             if(a.score!=b.score) return a.score<b.score;
             return a.orderScore<b.orderScore;
@@ -621,6 +627,7 @@ void SpSort(bool selectionOnly) {
     }
     SpLevels();
     SpSnapshot();
+    const auto positions=SpCompactRows(spRows);
     // Seed the search with the existing local beam pass. Fixed positions
     // remain intact; later refinement may exchange songs across locks.
     int start=0;
@@ -668,7 +675,9 @@ void SpSort(bool selectionOnly) {
             // even though the marker separates the two sorted sections.
             if(forced.anchor) before=forced.anchor;
             const int repetitions=spGoofy && before ? SpPriorRepeatCount(firstSlot,SpNumber(before->key)) : 0;
-            const auto optimized=SpBeamOrder(run,before,after,beforeTempo,forced,spGoofy,repetitions);
+            std::vector<int> targets;
+            for(int j=cursor;j<last;++j) targets.push_back(positions[slots[j]].target);
+            const auto optimized=SpBeamOrder(run,before,after,beforeTempo,forced,spGoofy,repetitions,targets);
             for(int j=cursor;j<last;++j)
                 spRows[slots[j]]=optimized[j-cursor];
             cursor=last;
