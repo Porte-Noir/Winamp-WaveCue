@@ -54,6 +54,8 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 
 ## Set Planner features
 
+Experimental branch: [Live mode](docs/SET_PLANNER_LIVE.md) keeps the active Winamp occurrence locked while arranging the rest of the set.
+
 - Import Winamp playlists without changing playback
 - Sort all or selected tracks by harmonic transitions
 - Color-coded transitions, BPM and Camelot key display

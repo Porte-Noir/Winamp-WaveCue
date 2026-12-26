@@ -58,3 +58,13 @@ target_link_libraries(wavecue_preview_tests PRIVATE mfplat mfreadwrite mfuuid ol
 target_link_libraries(gen_wavecue PRIVATE uuid)
 add_test(NAME wavecue_preview COMMAND wavecue_preview_tests)
 set_tests_properties(wavecue_preview PROPERTIES TIMEOUT 30)
+
+# Live transaction regression tests (assertions must remain enabled in Release).
+add_executable(wavecue_live_tests tests/live_plan.cpp)
+target_compile_features(wavecue_live_tests PRIVATE cxx_std_17)
+if(MSVC)
+  target_compile_options(wavecue_live_tests PRIVATE /UNDEBUG)
+else()
+  target_compile_options(wavecue_live_tests PRIVATE -UNDEBUG)
+endif()
+add_test(NAME wavecue_live COMMAND wavecue_live_tests)

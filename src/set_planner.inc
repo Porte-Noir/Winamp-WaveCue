@@ -4,7 +4,7 @@
 constexpr int SP_IMPORT=3101, SP_SORT=3102, SP_SORT_SEL=3103, SP_UP=3104,
  SP_DOWN=3105, SP_REMOVE=3106, SP_PLUS2=3107, SP_MINUS2=3108,
  SP_PLUS7=3109, SP_MINUS7=3110, SP_END=3111, SP_UNDO=3112,
- SP_FIND=3113, SP_EXPORT=3114, SP_GOOFY=3115, SP_SMOOTH=3116;
+ SP_FIND=3113, SP_EXPORT=3114, SP_GOOFY=3115, SP_SMOOTH=3116, SP_LIVE=3117;
 constexpr int SP_LIST=3190;
 struct PlannerRow {
     int type=0; // 0 = song, 1 = transition, 2 = end of playlist
@@ -40,7 +40,41 @@ void SpLevels(){
     }
 }
 bool spHasUndo=false;
-bool spGoofy=false,spSmooth=false;
+bool spGoofy=false,spSmooth=false,spLive=false;
+liveplan::Snapshot spLiveBase;
+bool SpLiveAnchor(int row) { return spLive && row==0; }
+bool SpLiveMessage(const wchar_t* message) {
+    MessageBoxW(spWindow,message,L"WaveCue - Live",MB_OK|MB_ICONINFORMATION);
+    return false;
+}
+// Read the actual filename as well as the selected playback position: the
+// Playlist Editor selection does not determine what the decoder is playing.
+bool SpLiveMatches(int count,int index,const std::wstring& anchor) {
+    if(!g_winamp || !IsWindow(g_winamp) || index<0 || index>=count)return false;
+    auto state=SendMessageW(g_winamp,WM_WA_IPC,0,IPC_ISPLAYING);
+    if(state!=1 && state!=3)return false;
+    if(SendMessageW(g_winamp,WM_WA_IPC,0,250 /* IPC_GET_SHUFFLE */))return false;
+    if(SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTLENGTH)!=count ||
+       SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTPOS)!=index)return false;
+    const auto raw=SendMessageW(g_winamp,WM_WA_IPC,0,3031 /* IPC_GET_PLAYING_FILENAME */);
+    if(raw==0 || raw==-1 || (UINT_PTR)raw<65536)return false;
+    auto* playing=reinterpret_cast<const wchar_t*>(raw);
+    return playing && *playing && !_wcsicmp(playing,anchor.c_str()) &&
+        !_wcsicmp(PlaylistPath(index).c_str(),anchor.c_str());
+}
+liveplan::Snapshot SpReadLiveSnapshot() {
+    liveplan::Snapshot snap;
+    if(!g_winamp || !IsWindow(g_winamp))return snap;
+    int count=(int)SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTLENGTH);
+    int index=(int)SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTPOS);
+    if(index<0 || index>=count || count>10000)return snap;
+    auto anchor=PlaylistPath(index);
+    if(anchor.empty() || !SpLiveMatches(count,index,anchor))return snap;
+    snap.paths.reserve(count);
+    for(int i=0;i<count;++i)snap.paths.push_back(PlaylistPath(i));
+    if(!SpLiveMatches(count,index,anchor) || snap.paths[index]!=anchor)return {};
+    snap.current=index;return snap;
+}
 
 bool SpSmoothCheck(HWND hwnd,bool exporting) {
     int previous=0,track=0;
@@ -191,7 +225,7 @@ void SpRender(int focus=-1,bool followMove=false) {
           inReserve?L"UNSORTED":quality==2?L"GREEN":
           quality==1?L"YELLOW":quality==0?L"RED":L"--";
         ListView_SetItemText(spList,i,4,const_cast<wchar_t*>(status.c_str()));
-        std::wstring lock=row.locked?L"LOCKED":L"";
+        std::wstring lock=SpLiveAnchor(i)?L"LIVE":row.locked?L"LOCKED":L"";
         ListView_SetItemText(spList,i,5,const_cast<wchar_t*>(lock.c_str()));
         ++i;
     }
@@ -221,15 +255,22 @@ void SpRender(int focus=-1,bool followMove=false) {
     spRendering=false;
     SpUpdateTrackNumber();
 }
-void SpImport() {
-    if(!g_winamp || !IsWindow(g_winamp)) return;
-    SpSnapshot();
-    spRows.clear();spTargets.clear();
-    const int total=std::max(0,(int)SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTLENGTH));
-    for(int i=0;i<std::min(total,2000);++i) {
+bool SpImport(bool live) {
+    if(!g_winamp || !IsWindow(g_winamp)) return false;
+    auto snap=live?SpReadLiveSnapshot():liveplan::Snapshot{};
+    if(live && !snap.valid())
+        return SpLiveMessage(L"Start a track with Shuffle off before importing Live.");
+    const int total=live?(int)snap.paths.size():
+        std::max(0,(int)SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTLENGTH));
+    const int first=live?snap.current:0;
+    if(live && total-first>2000)
+        return SpLiveMessage(L"Live import supports up to 2000 remaining tracks. The current plan is unchanged.");
+    std::vector<PlannerRow> imported;
+    for(int i=first;i<total && i-first<2000;++i) {
         PlannerRow row;
-        row.path=PlaylistPath(i);
+        row.path=live?snap.paths[i]:PlaylistPath(i);
         row.originalIndex=i;
+        row.locked=live && i==first;
         auto* p=reinterpret_cast<const wchar_t*>(
           SendMessageW(g_winamp,WM_WA_IPC,(WPARAM)i,213 /* IPC_GETPLAYLISTTITLEW */));
         if(p) row.title=p;
@@ -247,11 +288,24 @@ void SpImport() {
                     row.bpm=bpm>=110?bpm/2:bpm*2;
             }
         }
-        spRows.push_back(std::move(row));
+        imported.push_back(std::move(row));
+    }
+    if(live && !snap.same(SpReadLiveSnapshot()))
+        return SpLiveMessage(L"Playback or playlist changed during import. Please refresh Live.");
+    if(live || spLive){spHasUndo=false;spUndo.clear();spPriorTargets.clear();}
+    else SpSnapshot();
+    spRows=std::move(imported);spTargets.clear();
+    spLive=live;spLiveBase=std::move(snap);
+    if(spWindow) {
+        SendDlgItemMessageW(spWindow,SP_LIVE,BM_SETCHECK,live?BST_CHECKED:BST_UNCHECKED,0);
+        SetWindowTextW(spWindow,live?L"WaveCue - Set Planner (Live)":L"WaveCue - Set Planner (Sandbox)");
+        SetDlgItemTextW(spWindow,SP_EXPORT,live?L"Export Live":L"Export to Winamp");
     }
     // Import preserves the Playlist Editor order, including silent separators
     // and tracks without analysis. Reserve is populated only by Sort All.
-    SpRender();
+    SpRender(live?0:-1);
+    if(live && spList)ListView_EnsureVisible(spList,0,FALSE);
+    return true;
 }
 // Live position is read from the current Winamp playlist, never the Planner order.
 // Read-only: no modal dialogs, playlist mutations, or synthesized input.
@@ -379,7 +433,7 @@ void SpRemoveSelected() {
     if(!spList || spRows.empty()) return;
     std::vector<int> selected;
     for(int i=-1;(i=ListView_GetNextItem(spList,i,LVNI_SELECTED))!=-1;)
-        if(i>=0 && i<(int)spRows.size()) selected.push_back(i);
+        if(i>=0 && i<(int)spRows.size() && !SpLiveAnchor(i)) selected.push_back(i);
     if(selected.empty()) return;
     const int focus=selected.front();
     SpSnapshot();
@@ -780,8 +834,101 @@ bool SpExportPathAvailable(const std::wstring& path) {
            !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// Native Playlist Editor IPC: unlike the main-window IPC, the message
+// selector is wParam and the item index is lParam. This removes a playlist
+// entry only (the same underlying operation used by Crop Selected).
+struct SpLiveAdapter {
+    HWND pe;
+    std::wstring anchor;
+    int64_t effectiveEnd;
+    bool matches(int count,int current) const {return SpLiveMatches(count,current,anchor);}
+    std::wstring path(int index) const {return PlaylistPath(index);}
+    void enqueue(const std::wstring& path) const {
+        struct EnqueueFileW {const wchar_t* filename;const wchar_t* title;int length;};
+        EnqueueFileW e{path.c_str(),nullptr,-1};
+        SendMessageW(g_winamp,WM_WA_IPC,(WPARAM)&e,1100 /* IPC_ENQUEUEFILEW */);
+    }
+    void erase(int index) const {
+        SendMessageW(pe,WM_WA_IPC,104 /* IPC_PE_DELETEINDEX */,index);
+    }
+    bool ready_to_crop() const {
+        if(SendMessageW(g_winamp,WM_WA_IPC,0,IPC_ISPLAYING)==3)return true;
+        const auto position=(int64_t)SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETOUTPUTTIME);
+        return position>=0 && effectiveEnd-position>=20000;
+    }
+};
+void SpExportLive(HWND hwnd) {
+    if(!spLiveBase.valid() || spRows.empty() || spRows[0].type ||
+       !spRows[0].locked || spRows[0].path!=spLiveBase.paths[spLiveBase.current]) {
+        SpLiveMessage(L"Live anchor is invalid. Refresh Live before exporting.");return;
+    }
+    if(!spLiveBase.same(SpReadLiveSnapshot())){
+        SpLiveMessage(L"Playback or Winamp playlist changed. Refresh Live before exporting. Nothing changed.");return;
+    }
+    if(spSmooth && !SpSmoothCheck(hwnd,true))return;
+    std::vector<std::wstring> tail;
+    for(size_t i=1;i<spRows.size();++i) {
+        const auto& row=spRows[i];
+        if(row.type)continue;
+        if(!SpExportPathAvailable(row.path)){
+            SpLiveMessage(L"A planned track is unavailable. Remove or replace it before exporting Live.");return;
+        }
+        tail.push_back(row.path);
+    }
+    // Ensure synchronous, non-interleaved native operations on Winamp's UI
+    // thread. Do not emulate keyboard input, send STOP/PLAY/SEEK, or clear.
+    auto pe=reinterpret_cast<HWND>(SendMessageW(g_winamp,WM_WA_IPC,1,260));
+    if(!IsWindow(pe) || GetWindowThreadProcessId(pe,nullptr)!=GetCurrentThreadId() ||
+       GetWindowThreadProcessId(g_winamp,nullptr)!=GetCurrentThreadId()){
+        SpLiveMessage(L"Live export requires the native Winamp playlist on the same UI thread.");return;
+    }
+    auto prompt=L"Keep the currently playing track and replace the rest of the Winamp playlist with "+
+        std::to_wstring(tail.size())+L" planned tracks (including the reserve)?\n\n"
+        L"Previously played entries will be removed from the playlist. Playback will not be restarted.";
+    if(MessageBoxW(hwnd,prompt.c_str(),L"Export Live",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;
+    // Revalidate AFTER the modal dialog: the next song may have started.
+    if(!spLiveBase.same(SpReadLiveSnapshot())){
+        SpLiveMessage(L"Playback or playlist changed during confirmation. Refresh Live. Nothing changed.");return;
+    }
+    for(const auto& path:tail)if(!SpExportPathAvailable(path)){
+        SpLiveMessage(L"A planned track became unavailable. Nothing changed.");return;
+    }
+    pe=reinterpret_cast<HWND>(SendMessageW(g_winamp,WM_WA_IPC,1,260));
+    if(!IsWindow(pe) || GetWindowThreadProcessId(pe,nullptr)!=GetCurrentThreadId()){
+        SpLiveMessage(L"Playlist Editor unavailable. Nothing changed.");return;
+    }
+    const auto& anchor=spLiveBase.paths[spLiveBase.current];
+    int64_t end=(int64_t)SendMessageW(g_winamp,WM_WA_IPC,2,IPC_GETOUTPUTTIME);
+    auto cues=LoadCues(anchor);
+    if(g_masterAuto && cues.auto_apply && cues.end_ms>=0)
+        end=end>0?std::min(end,cues.end_ms):cues.end_ms;
+    SpLiveAdapter adapter{pe,anchor,end};
+    if(!adapter.ready_to_crop()){
+        SpLiveMessage(L"Live export needs at least 20 seconds before the track or Auto OUT ends. Refresh on the next track.");return;
+    }
+    const auto result=liveplan::replace_tail(spLiveBase,tail,adapter);
+    if(result!=liveplan::Outcome::complete) {
+        // Never try to recover with Clear/Play. If an unexpected IPC failed,
+        // the original playing row was never targeted for deletion.
+        spLiveBase={};
+        SetWindowTextW(hwnd,L"WaveCue - Set Planner (Live - Refresh required)");
+        SpLiveMessage(result==liveplan::Outcome::partial?
+            L"Live export interrupted. Inspect the Winamp playlist: some entries may have been added or removed. Refresh Live."
+            :L"Live export stopped; the original playlist was preserved. Refresh Live.");
+        return;
+    }
+    // Permit another edit/export while THIS occurrence remains playing.
+    spLiveBase.current=0;
+    spLiveBase.paths.clear();spLiveBase.paths.push_back(adapter.anchor);
+    spLiveBase.paths.insert(spLiveBase.paths.end(),tail.begin(),tail.end());
+    int n=0;
+    for(auto& row:spRows)if(!row.type)row.originalIndex=n++;
+    // Undo remains private, and cannot revive a plan from before Live import.
+    SpUpdateTrackNumber();
+}
 void SpExportToWinamp(HWND hwnd) {
     if(!g_winamp || !IsWindow(g_winamp) || spRows.empty()) return;
+    if(spLive){SpExportLive(hwnd);return;}
     if(spSmooth && !SpSmoothCheck(hwnd,true))return;
     std::vector<std::wstring> paths;
     size_t skipped=0;
@@ -893,7 +1040,11 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(g_font)SendMessageW(smooth,WM_SETFONT,(WPARAM)g_font,TRUE);
             SendMessageW(smooth,BM_SETCHECK,spSmooth?BST_CHECKED:BST_UNCHECKED,0);
         }
-        SpAddButton(hwnd,SP_EXPORT,L"Export to Winamp",764,545,168);
+        HWND live=CreateWindowExW(0,L"BUTTON",L"Live",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
+            858,12,74,23,hwnd,(HMENU)(INT_PTR)SP_LIVE,g_plugin.hDllInstance,nullptr);
+        if(live){if(g_font)SendMessageW(live,WM_SETFONT,(WPARAM)g_font,TRUE);
+            SendMessageW(live,BM_SETCHECK,spLive?BST_CHECKED:BST_UNCHECKED,0);}
+        SpAddButton(hwnd,SP_EXPORT,spLive?L"Export Live":L"Export to Winamp",764,545,168);
         HWND numberLabel=CreateWindowExW(0,L"STATIC",L"WINAMP #",
             WS_CHILD|WS_VISIBLE|SS_LEFT,465,15,95,21,hwnd,nullptr,
             g_plugin.hDllInstance,nullptr);
@@ -931,11 +1082,27 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
-        if(wp==SP_NUMBER_TIMER) {SpUpdateTrackNumber();return 0;}
+        if(wp==SP_NUMBER_TIMER) {
+            // Invalidate even if playback later returns to the same path/row.
+            // A stale Live plan must be explicitly refreshed.
+            if(spLive && spLiveBase.valid() &&
+               !SpLiveMatches((int)spLiveBase.paths.size(),spLiveBase.current,
+                              spLiveBase.paths[spLiveBase.current])) {
+                spLiveBase={};
+                SetWindowTextW(hwnd,L"WaveCue - Set Planner (Live - Refresh required)");
+            }
+            SpUpdateTrackNumber();return 0;
+        }
         break;
     case WM_COMMAND:
         switch(LOWORD(wp)) {
-        case SP_IMPORT: SpImport();break;
+        case SP_IMPORT: SpImport(spLive);break;
+        case SP_LIVE:{
+            const bool want=SendDlgItemMessageW(hwnd,SP_LIVE,BM_GETCHECK,0,0)==BST_CHECKED;
+            if(want!=spLive && !SpImport(want))
+                SendDlgItemMessageW(hwnd,SP_LIVE,BM_SETCHECK,spLive?BST_CHECKED:BST_UNCHECKED,0);
+            break;
+        }
         case SP_SMOOTH:spSmooth=SendMessageW((HWND)lp,BM_GETCHECK,0,0)==BST_CHECKED;break;
         case SP_GOOFY:spGoofy=SendMessageW((HWND)lp,BM_GETCHECK,0,0)==BST_CHECKED;break;
         case SP_EXPORT: SpExportToWinamp(hwnd);break;
@@ -981,7 +1148,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(hdr->code==NM_CLICK) {
                 auto* hit=reinterpret_cast<NMITEMACTIVATE*>(lp);
                 if(hit->iSubItem==6 && hit->iItem>=0 && hit->iItem<int(spRows.size()) &&
-                   !spRows[hit->iItem].type && !SpInReserve(hit->iItem)){
+                   !spRows[hit->iItem].type && !SpInReserve(hit->iItem) && !SpLiveAnchor(hit->iItem)){
                     size_t slot=0;
                     for(int i=0;i<hit->iItem;++i)if(!spRows[i].type)++slot;
                     SpSnapshot();
@@ -989,7 +1156,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                     SpRender(hit->iItem);return 0;
                 }
                 if(hit->iItem>=0 && hit->iItem<(int)spRows.size() &&
-                   hit->iSubItem==5) {
+                   hit->iSubItem==5 && !SpLiveAnchor(hit->iItem)) {
                     SpSnapshot();
                     spRows[hit->iItem].locked=!spRows[hit->iItem].locked;
                     SpRender(hit->iItem);
@@ -998,7 +1165,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             }
             if(hdr->code==NM_DBLCLK) {
                 auto* hit=reinterpret_cast<NMITEMACTIVATE*>(lp);
-                if(hit->iSubItem!=6 && hit->iItem>=0&&hit->iItem<(int)spRows.size()) {
+                if(hit->iSubItem!=6 && hit->iItem>=0&&hit->iItem<(int)spRows.size() && !SpLiveAnchor(hit->iItem)) {
                     SpSnapshot();spRows[hit->iItem].locked=!spRows[hit->iItem].locked;
                     SpRender(hit->iItem);
                 } return 0;
@@ -1014,7 +1181,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                         // User-selected Win32 color dialog HSL palette (scale 0..240):
                         // Green H80 S240 L103, Red H0 S237 L103,
                         // Yellow H40 S240 L120, Locked H160 S240 L120.
-                        draw->clrText=spRows[i].locked?RGB(0,0,255):
+                        draw->clrText=SpLiveAnchor(i)?RGB(110,230,210):spRows[i].locked?RGB(0,0,255):
                             q==2?RGB(0,219,0):q==1?RGB(255,255,0):
                             q==0?RGB(218,2,2):RGB(199,213,200);
                     }
@@ -1056,7 +1223,7 @@ void ShowSetPlanner() {
       CW_USEDEFAULT,CW_USEDEFAULT,958,650,g_hwnd,nullptr,g_plugin.hDllInstance,nullptr);
     if(spWindow) {
         ShowWindow(spWindow,SW_SHOW);UpdateWindow(spWindow);
-        if(spRows.empty()) SpImport();else SpRender();
+        if(spRows.empty()) SpImport(spLive);else SpRender();
         SpUpdateTrackNumber();
     }
 }

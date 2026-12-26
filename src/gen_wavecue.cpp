@@ -47,6 +47,7 @@
 #include "energy_stream.hpp"
 #include "energy_lamps.hpp"
 #include "planner_search.hpp"
+#include "live_plan.hpp"
 #include "harmonic_probe.hpp"
 #include "BTrack.h"
 #define DR_FLAC_IMPLEMENTATION
