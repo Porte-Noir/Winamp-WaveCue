@@ -200,23 +200,63 @@ struct SpCellColors {
     }
 };
 std::vector<SpCellColors> spCellColors;
-// Draw in the right margin of Energy, independent of Win7 font coverage.
+// Pixel-aligned 16 x 15 warning lens. The mask keeps the current selection
+// background transparent outside the dark outline, including high contrast.
 void SpWarningIcon(HDC dc,int item) {
     RECT cell{};
-    if(!ListView_GetSubItemRect(spList,item,7,LVIR_BOUNDS,&cell) ||
-       cell.right-cell.left<60 || cell.bottom-cell.top<13)return;
-    const int x=cell.right-11,y=(cell.top+cell.bottom)/2;
+    if(!ListView_GetSubItemRect(spList,item,7,LVIR_BOUNDS,&cell))return;
+    const int height=int(cell.bottom-cell.top);
+    if(height<13)return;
     const int saved=SaveDC(dc);
     if(!saved)return;
+    if(spBoldFont)SelectObject(dc,spBoldFont);
+    const bool high=spCellColors[item].energy==3;
+    SIZE extent{};
+    if(!GetTextExtentPoint32W(dc,high?L"High":L"Low",high?4:3,&extent)){
+        RestoreDC(dc,saved);return;
+    }
+    // Report view has a six-pixel text inset. Keep a four-pixel gap
+    // after the measured word, regardless of the Energy column width.
+    const int x=int(cell.left)+6+int(extent.cx)+4;
+    const int y=int(cell.top)+(height-15)/2;
+    if(x+16>cell.right){RestoreDC(dc,saved);return;}
+    struct Icon { DWORD mask[240]{}, color[240]{}; };
+    static const Icon icon=[](){
+        constexpr const char* rows[]={
+            "      .##.      ",
+            "      #++#      ",
+            "     .+@@+.     ",
+            "     #@@@@#     ",
+            "    .+@!!@+.    ",
+            "    #@@!!@@#    ",
+            "   .+@@!!@@+.   ",
+            "   #@@@!!@@@#   ",
+            "  .+@@@!!@@@+.  ",
+            "  #@@@@@@@@@@#  ",
+            " .+@@@@!!@@@@+. ",
+            " #@@@@@!!@@@@@# ",
+            ".+@@@@@@@@@@@@+.",
+            ".#++++++++++++#.",
+            " .############. "
+        };
+        Icon out{};
+        for(int j=0;j<15;++j)for(int i=0;i<16;++i){
+            const char p=rows[j][i];
+            const int n=j*16+i;
+            out.mask[n]=(p==' ')?0x00ffffffu:0u;
+            out.color[n]=p=='@'?0x00fff348u-DWORD(j)*0x00000304u:
+                p=='+'?0x00df9d16u:p=='!'?0x00171004u:
+                p=='#'?0x00302008u:0u;
+        }
+        return out;
+    }();
+    BITMAPINFO bmi{};
+    auto& h=bmi.bmiHeader;
+    h.biSize=sizeof(h);h.biWidth=16;h.biHeight=-15;
+    h.biPlanes=1;h.biBitCount=32;h.biCompression=BI_RGB;
     IntersectClipRect(dc,cell.left,cell.top,cell.right,cell.bottom);
-    SelectObject(dc,GetStockObject(BLACK_PEN));
-    SelectObject(dc,GetStockObject(DC_BRUSH));
-    SetDCBrushColor(dc,RGB(255,215,55));
-    POINT triangle[]={{x,y-6},{x+7,y+6},{x-7,y+6}};
-    Polygon(dc,triangle,3);
-    RECT bar{x-1,y-2,x+1,y+2},dot{x-1,y+3,x+1,y+5};
-    FillRect(dc,&bar,(HBRUSH)GetStockObject(BLACK_BRUSH));
-    FillRect(dc,&dot,(HBRUSH)GetStockObject(BLACK_BRUSH));
+    StretchDIBits(dc,x,y,16,15,0,0,16,15,icon.mask,&bmi,DIB_RGB_COLORS,SRCAND);
+    StretchDIBits(dc,x,y,16,15,0,0,16,15,icon.color,&bmi,DIB_RGB_COLORS,SRCPAINT);
     RestoreDC(dc,saved);
 }
 void SpRender(int focus=-1,bool followMove=false) {
