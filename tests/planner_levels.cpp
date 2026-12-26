@@ -1,0 +1,28 @@
+#include "../src/planner_levels.hpp"
+#include <cassert>
+#include <limits>
+#include <iostream>
+using planner_levels::Reference;
+int main(){
+    std::vector<double> calm{8.8,8.9,9.,9.1,9.2,9.3,9.4,9.5,9.6};
+    Reference baseline(calm);
+    for(int i=0;i<9;i++)assert(baseline.rate(calm[i]).level==1+i/3);
+    for(int count:{1,2,3}){
+        auto input=calm;
+        for(int i=0;i<count;++i)input.push_back(12.+i*.1);
+        std::reverse(input.begin(),input.end());
+        Reference mixed(input);
+        for(double s:calm)assert(mixed.rate(s).level==baseline.rate(s).level && !mixed.rate(s).warning);
+        for(int i=0;i<count;++i)assert(mixed.rate(input[i]).warning && mixed.rate(input[i]).level==3);
+    }
+    Reference both({6,9,9,9,9,9,9,12});
+    assert(both.rate(6).warning && both.rate(6).level==1);
+    assert(both.rate(12).warning && both.rate(12).level==3);
+    assert(!both.rate(9).warning && both.rate(9).level==2);
+    assert(!Reference({9,9,9,9,9,9,10,10}).rate(10).warning);
+    assert(!Reference({8,9,10,11,12,13,14,15}).rate(15).warning);
+    assert(!Reference({9,9,9,9,9,9,13}).rate(13).warning);
+    assert(Reference({}).rate(9).level==0);
+    assert(both.rate(std::numeric_limits<double>::quiet_NaN()).level==0);
+    std::cout<<"Planner level checks passed\n";
+}

@@ -1,6 +1,7 @@
 // WaveCue Set Planner - private, in-memory planning surface.
 // Included inside gen_wavecue.cpp's anonymous namespace, after cache helpers.
 // Planning is private until Export to Winamp is explicitly confirmed.
+#include "planner_levels.hpp"
 constexpr int SP_IMPORT=3101, SP_SORT=3102, SP_SORT_SEL=3103, SP_UP=3104,
  SP_DOWN=3105, SP_REMOVE=3106, SP_PLUS2=3107, SP_MINUS2=3108,
  SP_PLUS7=3109, SP_MINUS7=3110, SP_END=3111, SP_UNDO=3112,
@@ -13,6 +14,7 @@ struct PlannerRow {
     bool locked=false;
     std::optional<double> rawEnergy;
     int level=0;
+    bool energyWarning=false;
 };
 HWND spWindow=nullptr, spList=nullptr, spTrackNumber=nullptr;
 constexpr UINT_PTR SP_NUMBER_TIMER=3192;
@@ -25,18 +27,18 @@ void SpLevels(){
     for(auto& row:spRows){
         if(row.type==2)active=false;
         if(row.type)continue;
-        ++count;row.level=0;
+        ++count;row.level=0;row.energyWarning=false;
         if(active && row.rawEnergy)known.push_back(*row.rawEnergy);
     }
     spTargets.resize(count,0);
     if(known.empty())return;
-    std::sort(known.begin(),known.end());
+    const planner_levels::Reference reference(known);
     for(auto& row:spRows){
         if(row.type==2)break;
         if(row.type || !row.rawEnergy)continue;
-        auto range=std::equal_range(known.begin(),known.end(),*row.rawEnergy);
-        auto mid=(range.first-known.begin())+(range.second-known.begin());
-        row.level=1+int(3*mid/(2*known.size()));
+        const auto rating=reference.rate(*row.rawEnergy);
+        row.level=rating.level;
+        row.energyWarning=rating.warning;
     }
 }
 bool spHasUndo=false;
@@ -186,6 +188,7 @@ void SpUpdateTrackNumber();
 struct SpCellColors {
     COLORREF row;
     int target,energy;
+    bool warning;
     COLORREF forColumn(int column) const {
         const int level=column==6?target:column==7?energy:0;
         switch(level){
@@ -197,6 +200,25 @@ struct SpCellColors {
     }
 };
 std::vector<SpCellColors> spCellColors;
+// Draw in the right margin of Energy, independent of Win7 font coverage.
+void SpWarningIcon(HDC dc,int item) {
+    RECT cell{};
+    if(!ListView_GetSubItemRect(spList,item,7,LVIR_BOUNDS,&cell) ||
+       cell.right-cell.left<60 || cell.bottom-cell.top<13)return;
+    const int x=cell.right-11,y=(cell.top+cell.bottom)/2;
+    const int saved=SaveDC(dc);
+    if(!saved)return;
+    IntersectClipRect(dc,cell.left,cell.top,cell.right,cell.bottom);
+    SelectObject(dc,GetStockObject(BLACK_PEN));
+    SelectObject(dc,GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc,RGB(255,215,55));
+    POINT triangle[]={{x,y-6},{x+7,y+6},{x-7,y+6}};
+    Polygon(dc,triangle,3);
+    RECT bar{x-1,y-2,x+1,y+2},dot{x-1,y+3,x+1,y+5};
+    FillRect(dc,&bar,(HBRUSH)GetStockObject(BLACK_BRUSH));
+    FillRect(dc,&dot,(HBRUSH)GetStockObject(BLACK_BRUSH));
+    RestoreDC(dc,saved);
+}
 void SpRender(int focus=-1,bool followMove=false) {
     if(!spList || !IsWindow(spList)) return;
     // ListView_DeleteAllItems resets its scroll position. Remember the
@@ -241,7 +263,7 @@ void SpRender(int focus=-1,bool followMove=false) {
         const COLORREF rowColor=SpLiveAnchor(i)?RGB(110,230,210):row.locked?RGB(0,0,255):
             quality==2?RGB(0,219,0):quality==1?RGB(255,255,0):
             quality==0?RGB(218,2,2):RGB(199,213,200);
-        spCellColors.push_back({rowColor,row.type?0:spTargets[trackNumber-1],row.type?0:row.level});
+        spCellColors.push_back({rowColor,row.type?0:spTargets[trackNumber-1],row.type?0:row.level,row.energyWarning});
         std::wstring status=row.type==2?L"RESERVE":row.type==1?SpBreakStatus(i):
           inReserve?L"UNSORTED":quality==2?L"GREEN":
           quality==1?L"YELLOW":quality==0?L"RED":L"--";
@@ -1195,13 +1217,19 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 auto* draw=reinterpret_cast<NMLVCUSTOMDRAW*>(lp);
                 if(draw->nmcd.dwDrawStage==CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
                 if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT)
-                    return CDRF_NOTIFYSUBITEMDRAW;
+                    return CDRF_NOTIFYSUBITEMDRAW|CDRF_NOTIFYPOSTPAINT;
                 if(draw->nmcd.dwDrawStage==(CDDS_ITEMPREPAINT|CDDS_SUBITEM)) {
                     const auto i=draw->nmcd.dwItemSpec;
                     if(i>=spCellColors.size())return CDRF_DODEFAULT;
                     draw->clrTextBk=RGB(0,0,0);
                     draw->clrText=spCellColors[i].forColumn(draw->iSubItem);
                     return CDRF_NEWFONT;
+                }
+                if(draw->nmcd.dwDrawStage==CDDS_ITEMPOSTPAINT) {
+                    const auto i=draw->nmcd.dwItemSpec;
+                    if(i<spCellColors.size() && spCellColors[i].warning)
+                        SpWarningIcon(draw->nmcd.hdc,(int)i);
+                    return CDRF_DODEFAULT;
                 }
             }
         }

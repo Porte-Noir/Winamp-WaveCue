@@ -36,3 +36,14 @@ All four resulted in 70/94 on the reserved subset. V3 is retained. Further resea
 Portable focused tests are in tests/energy_integration.cpp (stream and target priorities), tests/energy_cache.cpp (cache validity), tests/energy_lamps.cpp (thresholds), and tests/smooth.cpp (constraints and target exceptions). Run them with assertions enabled. Build Win32 with the usual Windows workflow. Preserve the single-DLL installation, optional analysis, existing cues, and playback responsiveness. Test MP3, FLAC, M4A, OGG, AIFF, unusual Unicode names, decode errors, and large catalogue indexing. Do not infer energy when analysis was unavailable.
 
 The creator's raw questionnaire, track metadata, external screenshots and research archive are retained privately. They are not part of the public GPL source package. No claim of priority over other open-source music analysis projects is made.
+
+## Experimental Live branch — unusually high or low energy
+
+A yellow warning triangle appears beside High or Low in the Energy column.
+With at least eight measured active tracks, the planner flags scores whose
+distance from the median exceeds the larger of 1.4 raw V3 units and
+3.5 × 1.4826 × median absolute deviation. These are provisional tuning choices.
+One pass removes flagged values from the reference distribution before
+computing the usual tie-aware thirds. Flagged tracks retain the corresponding
+outer tier for sorting and Smooth. Unmeasured tracks and reserve entries stay
+outside the calculation. The stored scores and waveform lights are unchanged.
