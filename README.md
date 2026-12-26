@@ -46,7 +46,7 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 - Persistent In/Out points, Auto In/Out and protected Seek mode
 - Track preview, BPM analysis and musical keys in Camelot notation
 - Visual streaming-delay indication
-- Optional local Energy V3 analysis with three matching status lights on each waveform
+- Optional local Energy V3 analysis with three matching status lights on each waveform. Live branch palette: unscanned black, Low blue (#0040FF), Medium green (#00FF00), High magenta (#FE01F1).
 - Headphone preview and mouse navigation, loop controls and [Control API](docs/CONTROL_API.md)
 - On-demand playlist duration estimate using saved cue points and compatible DirectSound crossfade/buffer settings
 - Optional Early Cue-In for compatible local decoder and DirectSound combinations — [diagnostics and maintenance](docs/EARLY_CUE_IN.md)

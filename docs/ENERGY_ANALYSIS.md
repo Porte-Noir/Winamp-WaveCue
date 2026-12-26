@@ -10,7 +10,7 @@ Energy is a subjective DJ preparation aid. WaveCue calculates a continuous ordin
 - `src/hybrid.hpp`: ten additional descriptors from stereo PCM at 20 kHz, FFT windows of 1,024 samples with a 400-sample hop. The retained V3 score is a fixed weighted sum of 15 inputs, obtained from a 40/60 blend of the V1 and V2 pairwise models. Coefficients and input ordering are defined in this header. No direct BPM multiplier.
 - `src/energy_stream.hpp`: streaming resampling and accumulation, using the decoded audio path.
 - `src/energy_cache.inc`: separate .wfc.energy record with file size, modification stamp, model version, validity and raw score. Atomic replacement; stale, corrupt or non-finite records are rejected. Update the model/cache version if score semantics change.
-- `src/energy_lamps.hpp`: fixed thresholds 10.144690088308888 and 11.074640113862625 (tertiles of the 200-track calibration pool); unavailable = 0, Low = 1, Medium = 2, High = 3.
+- `src/energy_lamps.hpp`: fixed thresholds 10.144690088308888 and 11.074640113862625 (tertiles of the 200-track calibration pool); unavailable = 0, Low = 1, Medium = 2, High = 3. The experimental Live build uses blue (#0040FF), green (#00FF00) and magenta (#FE01F1) respectively for Low, Medium and High. Unavailable scores retain the unlit lens.
 - `src/set_planner.inc`, `src/planner_search.hpp`: relative tiers and position targets; protected transitions, locks and harmonic constraints remain part of the objective. Smooth requires a measured Medium between opposite extremes unless the arrival matches an explicit target. Unknowns cannot hide a jump.
 - `src/wave_library.inc`: fixed-tier catalogue filter and revision-aware refresh.
 

@@ -2269,7 +2269,7 @@ void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score){
     constexpr int side=15;
     static const auto lenses=[](){
         std::array<std::array<DWORD,225>,4> images{};
-        const int base[4][3]={{10,11,15},{31,246,81},{255,230,26},{255,45,36}};
+        const int base[4][3]={{10,11,15},{0,64,255},{0,255,0},{254,1,241}};
         for(int k=0;k<4;++k)for(int y=0;y<15;++y)for(int x=0;x<15;++x){
             const double dx=x-7.,dy=y-7.,r=std::sqrt(dx*dx+dy*dy);
             const double highlight=std::exp(-((dx+1.6)*(dx+1.6)+(dy+2)*(dy+2))/3.);
@@ -2278,7 +2278,8 @@ void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score){
                 const double bg=(BG>>(8*c))&255;
                 const double rim=dy+dx*.45>0 ? 99+7*c : 4;
                 double v=base[k][c]*(1.08-.017*r*r)+(k?188:34)*highlight;
-                if(k && r<3.)v+=38*(1-r/3.);
+                // Keep the core at the exact requested RGB, with a small upper-left reflection.
+                if(k && r<=4.6)v=base[k][c]*std::min(1.,1.12-.035*r*r)+175.*std::max(0.,highlight-.18);
                 if(r>4.6)v=r<5.7?4:rim;
                 if(r>6.5)v+=(bg-v)*std::min(1.,r-6.5);
                 pixel=(pixel<<8)|DWORD(std::clamp(v,0.,255.));
