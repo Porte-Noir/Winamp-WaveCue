@@ -181,6 +181,22 @@ std::wstring SpBreakStatus(int index) {
         ? L"BREAK OK" : L"BREAK !";
 }
 void SpUpdateTrackNumber();
+// Cache colors at render time. Marker rows have no target slot, and a
+// reordered ListView still reports logical subitem numbers 6 and 7.
+struct SpCellColors {
+    COLORREF row;
+    int target,energy;
+    COLORREF forColumn(int column) const {
+        const int level=column==6?target:column==7?energy:0;
+        switch(level){
+        case 1:return RGB(0,64,255);
+        case 2:return RGB(0,255,0);
+        case 3:return RGB(254,1,241);
+        default:return row;
+        }
+    }
+};
+std::vector<SpCellColors> spCellColors;
 void SpRender(int focus=-1,bool followMove=false) {
     if(!spList || !IsWindow(spList)) return;
     // ListView_DeleteAllItems resets its scroll position. Remember the
@@ -197,6 +213,7 @@ void SpRender(int focus=-1,bool followMove=false) {
     if(rowHeight<=0) rowHeight=20;
     SendMessageW(spList,WM_SETREDRAW,FALSE,0);
     ListView_DeleteAllItems(spList);
+    spCellColors.clear();spCellColors.reserve(spRows.size());
     int i=0, trackNumber=0;
     for(const auto& row:spRows) {
         std::wstring title=row.type==2 ? L"=== END OF PLAYLIST / RESERVE BELOW ===" :
@@ -209,7 +226,7 @@ void SpRender(int focus=-1,bool followMove=false) {
         // Keep the ListView index separate for editing, selection and sorting.
         std::wstring n=row.type==0?std::to_wstring(++trackNumber):L"";
         if(!row.type){
-            const wchar_t* labels[]={L"Default",L"Low",L"Medium",L"High"};
+            const wchar_t* labels[]={L"",L"Low",L"Medium",L"High"};
             std::wstring target=labels[spTargets[trackNumber-1]];
             std::wstring level=row.level?labels[row.level]:L"--";
             ListView_SetItemText(spList,i,6,target.data());
@@ -221,6 +238,10 @@ void SpRender(int focus=-1,bool followMove=false) {
         ListView_SetItemText(spList,i,3,const_cast<wchar_t*>(row.key.c_str()));
         const bool inReserve=SpInReserve(i);
         const int quality=row.type==0 && !inReserve?SpQuality(i):-1;
+        const COLORREF rowColor=SpLiveAnchor(i)?RGB(110,230,210):row.locked?RGB(0,0,255):
+            quality==2?RGB(0,219,0):quality==1?RGB(255,255,0):
+            quality==0?RGB(218,2,2):RGB(199,213,200);
+        spCellColors.push_back({rowColor,row.type?0:spTargets[trackNumber-1],row.type?0:row.level});
         std::wstring status=row.type==2?L"RESERVE":row.type==1?SpBreakStatus(i):
           inReserve?L"UNSORTED":quality==2?L"GREEN":
           quality==1?L"YELLOW":quality==0?L"RED":L"--";
@@ -1064,7 +1085,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         SpAddButton(hwnd,SP_MINUS7,L"-7",452,545,58);
         SpAddButton(hwnd,SP_END,L"End of Playlist",520,545,137);
         HWND hint=CreateWindowExW(0,L"STATIC",
-          L"Click Target to cycle Default / Low / Medium / High. A matching target overrides Smooth on entry.",
+          L"Click Target to cycle Low / Medium / High / clear. A matching target overrides Smooth on entry.",
           WS_CHILD|WS_VISIBLE,12,584,905,23,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         if(hint&&g_font)SendMessageW(hint,WM_SETFONT,(WPARAM)g_font,TRUE);
         return 0;
@@ -1173,18 +1194,13 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(hdr->code==NM_CUSTOMDRAW) {
                 auto* draw=reinterpret_cast<NMLVCUSTOMDRAW*>(lp);
                 if(draw->nmcd.dwDrawStage==CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-                if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT) {
-                    int i=(int)draw->nmcd.dwItemSpec;
-                    if(i>=0&&i<(int)spRows.size()) {
-                        int q=SpQuality(i);
-                        draw->clrTextBk=RGB(0,0,0);
-                        // User-selected Win32 color dialog HSL palette (scale 0..240):
-                        // Green H80 S240 L103, Red H0 S237 L103,
-                        // Yellow H40 S240 L120, Locked H160 S240 L120.
-                        draw->clrText=SpLiveAnchor(i)?RGB(110,230,210):spRows[i].locked?RGB(0,0,255):
-                            q==2?RGB(0,219,0):q==1?RGB(255,255,0):
-                            q==0?RGB(218,2,2):RGB(199,213,200);
-                    }
+                if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT)
+                    return CDRF_NOTIFYSUBITEMDRAW;
+                if(draw->nmcd.dwDrawStage==(CDDS_ITEMPREPAINT|CDDS_SUBITEM)) {
+                    const auto i=draw->nmcd.dwItemSpec;
+                    if(i>=spCellColors.size())return CDRF_DODEFAULT;
+                    draw->clrTextBk=RGB(0,0,0);
+                    draw->clrText=spCellColors[i].forColumn(draw->iSubItem);
                     return CDRF_NEWFONT;
                 }
             }
