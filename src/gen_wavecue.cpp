@@ -2264,11 +2264,10 @@ void DrawMetadataOnlyBadges(HDC dc) {
 // Small, recessed lenses. Rasterize once and blit from memory on repaint.
 void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score){
     const int value=wavecue::lamps::level(score);
-    if(!value)return;
     constexpr int side=15;
     static const auto lenses=[](){
         std::array<std::array<DWORD,225>,4> images{};
-        const int base[4][3]={{10,11,15},{31,246,81},{255,213,26},{255,45,36}};
+        const int base[4][3]={{10,11,15},{31,246,81},{255,230,26},{255,45,36}};
         for(int k=0;k<4;++k)for(int y=0;y<15;++y)for(int x=0;x<15;++x){
             const double dx=x-7.,dy=y-7.,r=std::sqrt(dx*dx+dy*dy);
             const double highlight=std::exp(-((dx+1.6)*(dx+1.6)+(dy+2)*(dy+2))/3.);
@@ -2294,7 +2293,7 @@ void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score){
     for(int i=0;i<3;++i){
         int y=(plot.top+plot.bottom)/2+(1-i)*pitch-7;
         SetDIBitsToDevice(dc,plot.right+6,y,side,side,0,0,0,side,
-            lenses[wavecue::lamps::lamp(value,i)].data(),&info,DIB_RGB_COLORS);
+            lenses[value].data(),&info,DIB_RGB_COLORS);
     }
 }
 
