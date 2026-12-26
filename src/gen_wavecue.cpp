@@ -44,6 +44,7 @@
 #include "control_v1.hpp"
 #include "preview_audio.hpp"
 #include "core.hpp"
+#include "energy_stream.hpp"
 #include "planner_search.hpp"
 #include "harmonic_probe.hpp"
 #include "BTrack.h"
@@ -114,6 +115,8 @@ HWND g_hwnd = nullptr;
 HWND g_propertiesHwnd = nullptr;
 constexpr UINT ID_PROPERTIES_MENU = 0x1F10;
 constexpr int ID_PROPERTIES_CLOSE = 1101;
+constexpr int ID_PREF_ENERGY=1299;
+std::atomic<bool> g_energyEnabled{false};
 constexpr int ID_PREF_GENERAL = 1201, ID_PREF_ANALYSIS = 1202, ID_PREF_ABOUT = 1203, ID_PREF_PLANNER = 1204, ID_PREF_PLANNER_OPEN = 1220, ID_PREF_LIBRARY = 1205, ID_PREF_LIBRARY_OPEN = 1221;
 constexpr int ID_PREF_BATCH = 1211, ID_PREF_BATCH_CANCEL = 1212, ID_PREF_AUTO = 1213;
 constexpr int ID_PREF_SHOW_BPM = 1214, ID_PREF_SHOW_KEY = 1215, ID_PREF_RMS_GAIN = 1216;
@@ -181,6 +184,8 @@ bool SelectedLoading() { return g_selectedLoad != wavecue::WaveQueue::None; }
 std::wstring g_status = L"Selectionnez un morceau dans la playlist de Winamp.";
 
 struct WaveData {
+    bool energyDone=false;
+    std::optional<double> energyScore;
     uint64_t duration_ms = 0;
     std::vector<uint16_t> peaks;
     std::vector<uint16_t> rms; // 50ms loudness envelope
@@ -200,7 +205,7 @@ RECT g_playingPlot = {28, 83, 1000, 218};
 
 // Decoding runs exclusively in a background MTA thread.
 struct FileStamp { uint64_t size = 0; uint64_t modified = 0; };
-struct Task { std::wstring path; FileStamp stamp; uint64_t generation = 0; bool playing = false; bool batch = false; bool doBpm = true; bool doKey = true; bool index = false; };
+struct Task { std::wstring path; FileStamp stamp; uint64_t generation = 0; bool playing = false; bool batch = false; bool doBpm = true; bool doKey = true; bool index = false; bool doEnergy=false; };
 struct Result {
     Task task;
     std::shared_ptr<WaveData> wave;
@@ -333,12 +338,13 @@ void CommitCues() {
 }
 
 bool AnalysisComplete(const WaveData& wave, const Task& task) {
-    return (!task.doBpm || wave.bpm != -2) &&
+    return (!task.doEnergy || wave.energyDone) && (!task.doBpm || wave.bpm != -2) &&
            (!task.doKey || wave.harmonicKey != -2);
 }
 void ApplyAnalysisChoices(Task& task) {
     task.doBpm = g_analyzeBpm.load();
     task.doKey = g_analyzeKey.load();
+    task.doEnergy=g_energyEnabled.load();
 }
 
 bool TaskCurrent(const Task& task) {
@@ -638,9 +644,13 @@ void WorkerMain() {
             if(ReadKeyCache(task)!=-2) task.doKey=false;
         }
         // Missing BPM can be estimated from an existing cached RMS envelope.
+        task.doEnergy=task.doEnergy && g_energyEnabled.load();
+        std::optional<double> previousEnergy;
+        bool energyCached=task.doEnergy && ReadEnergy(task,previousEnergy);
+        if(energyCached)task.doEnergy=false;
         auto cachedWave = LoadCache(task);
         const uint64_t decodeStart = GetTickCount64();
-        if (cachedWave && (!task.doKey || cachedWave->harmonicKey != -2))
+        if (cachedWave && !task.doEnergy && (!task.doKey || cachedWave->harmonicKey != -2))
             result->wave = std::move(cachedWave);
         else if (hasExt(L".flac")) result->wave = DecodeFlac(task, result->error);
         else if (hasExt(L".ogg") || hasExt(L".oga"))
@@ -670,6 +680,12 @@ void WorkerMain() {
                 result->wave->bpm = EstimateBpmFromRms(*result->wave, task);
                 result->wave->bpmMs = GetTickCount64() - bpmStart;
             }
+            if(energyCached){
+                result->wave->energyDone=true;
+                result->wave->energyScore=previousEnergy;
+            }
+            if(task.doEnergy && result->wave->energyDone && TaskCurrent(task) && result->error.empty())
+                SaveEnergy(task,result->wave->energyScore);
             result->wave->bpmDouble = ReadBpmChoice(task.path);
             if (TaskCurrent(task)) {
                 if(task.index) {
@@ -1468,7 +1484,7 @@ void RequestLoad() {
             return;
         }
         // Existing waveform remains visible while user-requested analysis runs.
-        g_status = L"Waveform en cache. Detection harmonique experimentale...";
+        g_status = L"Waveform en cache. Analyse complementaire...";
     } else g_wave.reset();
     g_progress = 0;
     // Share a playing-owned job, without giving the selection permission to
@@ -2900,7 +2916,8 @@ std::wstring AnalysisMetrics(const WaveData& wave, const Task& task) {
         wave.fromCache && wave.bpmMs == 0 ? L"en cache" :
         std::to_wstring(wave.bpmMs) + L" ms";
     return origin + L" | Decode : " + decode +
-        L"\r\nKeyFinder : " + key + L" | BTrack : " + bpm;
+        L"\r\nKeyFinder : " + key + L" | BTrack : " + bpm +
+        (task.doEnergy ? (wave.energyScore ? L" | E: OK" : L" | E: --") : L"");
 }
 
 void UpdateAnalysisMetricsLabel() {
@@ -2957,13 +2974,14 @@ void LoadAnalysisPreferences() {
         g_analyzeBpm = g_showBpm;
         g_analyzeKey = g_showKey;
         g_normalizeRms = gain != 0;
+        int energy=0;g_energyEnabled=(fscanf_s(f,"%d",&energy)==1 && energy==1);
     }
     fclose(f);
 }
 void SaveAnalysisPreferences() {
     FILE* f = nullptr;
     if (_wfopen_s(&f, (g_dataDir + L"\\analysis_display.txt").c_str(), L"wb") != 0 || !f) return;
-    fprintf(f, "%d %d %d\n", g_showBpm ? 1 : 0, g_showKey ? 1 : 0, g_normalizeRms ? 1 : 0);
+    fprintf(f, "%d %d %d %d\n", g_showBpm ? 1 : 0, g_showKey ? 1 : 0, g_normalizeRms ? 1 : 0,g_energyEnabled.load()?1:0);
     fclose(f);
 }
 
@@ -3127,7 +3145,9 @@ void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pend
             // no peaks, RMS or audio data are loaded for completed titles.
             int key=-2,bpm=-2;
             ReadTrackMetadata(task,key,bpm);
-            if(key!=-2 && bpm!=-2) continue;
+            task.doEnergy=g_energyEnabled.load();
+            std::optional<double> prior;
+            if(key!=-2 && bpm!=-2 && (!task.doEnergy || ReadEnergy(task,prior))) continue;
             pending.push_back(std::move(task));
         }
     } while(pending.size()<10000 && FindNextFileW(h,&data));
@@ -3255,9 +3275,9 @@ void ShowPropertiesPage(int page) {
         HWND bpm = AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP, L"BUTTON",
             L"Analyze BPM (BTrack)", 219, 308, 423, 25, ID_PREF_SHOW_BPM);
         SendMessageW(bpm, BM_SETCHECK, g_showBpm ? BST_CHECKED : BST_UNCHECKED, 0);
-        AddPrefControl(SS_LEFT, L"STATIC",
-            L"Skipped when disabled; BPM can be computed from cached RMS.",
-            235, 339, 423, 24);
+        HWND energyBox=AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP,L"BUTTON",
+            L"Analyze Energy (V3) - cache for Set Planner",219,339,423,25,ID_PREF_ENERGY);
+        SendMessageW(energyBox,BM_SETCHECK,g_energyEnabled.load()?BST_CHECKED:BST_UNCHECKED,0);
         g_analysisMetricsLabel = AddPrefControl(SS_LEFT, L"STATIC",
             g_lastAnalysisMetrics.c_str(), 219, 370, 425, 48);
     } else if (page == 2) {
@@ -3487,7 +3507,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
         if (id == ID_PREF_PLANNER_OPEN) { ShowSetPlanner(); return 0; }
         if (id == ID_PREF_BATCH) { StartBatch(); return 0; }
         if (id == ID_PREF_BATCH_CANCEL) { CancelBatch(); return 0; }
-        if ((id == ID_PREF_SHOW_BPM || id == ID_PREF_SHOW_KEY ||
+        if ((id == ID_PREF_ENERGY || id == ID_PREF_SHOW_BPM || id == ID_PREF_SHOW_KEY ||
              id == ID_PREF_RMS_GAIN) && HIWORD(wparam) == BN_CLICKED) {
             const bool checked = SendMessageW(reinterpret_cast<HWND>(lparam),
                 BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -3499,6 +3519,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 g_showKey = checked;
                 g_analyzeKey = checked;
             }
+            if(id==ID_PREF_ENERGY)g_energyEnabled=checked;
             if (id == ID_PREF_RMS_GAIN) g_normalizeRms = checked;
             SaveAnalysisPreferences();
             if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);

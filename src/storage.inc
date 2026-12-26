@@ -115,6 +115,7 @@ constexpr uint32_t CACHE_MAGIC = 0x45554357u;
 constexpr uint32_t RMS_CACHE_VERSION = 5; // BPM enabled, re-analyze constructor-only diagnostic caches
 
 // Keep each track's original/alternative tempo preference independent from analysis.
+#include "energy_cache.inc"
 std::wstring BpmChoicePath(const std::wstring& path) { return CachePath(path) + L".fast"; }
 bool ReadBpmChoice(const std::wstring& path) {
     FILE* f = nullptr;
@@ -224,6 +225,7 @@ std::shared_ptr<WaveData> LoadCache(const Task& task) {
     int metadataKey=-2,metadataBpm=-2;
     ReadTrackMetadata(task,metadataKey,metadataBpm);
     wave->bpm=metadataBpm;
+    if(task.doEnergy)wave->energyDone=ReadEnergy(task,wave->energyScore);
     wave->harmonicKey=metadataKey;
     wave->bpmDouble = ReadBpmChoice(task.path);
     wave->peaks.resize(hdr.peak_count);

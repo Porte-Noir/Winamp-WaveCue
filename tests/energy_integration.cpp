@@ -1,0 +1,27 @@
+#include "../src/energy_stream.hpp"
+#include "../src/planner_search.hpp"
+#include <cassert>
+#include <iostream>
+using namespace wavecue::planner;
+int main(){
+    std::vector<Song> s={{{1,L'A'},120,0,0,1,3},{{1,L'A'},120,0,0,2,0},{{1,L'A'},120,0,0,3,1}};
+    auto protect=protected_breaks(s);
+    auto run=[&](std::vector<unsigned char> slots){return refine_order(s,slots,protect,false,1000).order;};
+    assert((run({1,0,1})==std::vector<int>{2,1,0}));
+    assert((run({0,1,0})==identity(3)));
+    for(auto& row:s)row.target=0;
+    assert(run({1,1,1})==identity(3));
+    wavecue::v3::Analysis off(false,44100),silent(true,44100);
+    for(int i=0;i<441000;++i)silent.add(0,0);
+    assert(!off.finish()&&!silent.finish());
+    for(int rate:{22050,44100,48000,96000}){
+        wavecue::v3::Analysis on(true,rate);
+        for(int i=0;i<rate*20;++i){
+            double t=double(i)/rate;
+            double x=sin(440*t*6.2831853)*(.45+.35*sin(12*t));
+            on.add(x,-x);
+        }
+        auto result=on.finish();assert(result && std::isfinite(*result));
+        std::cout<<rate<<" Hz OK\n";
+    }
+}

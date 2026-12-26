@@ -11,10 +11,34 @@ struct PlannerRow {
     std::wstring title, path, key;
     int bpm=-1, jump=0, originalIndex=-1;
     bool locked=false;
+    std::optional<double> rawEnergy;
+    int level=0;
 };
 HWND spWindow=nullptr, spList=nullptr, spTrackNumber=nullptr;
 constexpr UINT_PTR SP_NUMBER_TIMER=3192;
 std::vector<PlannerRow> spRows, spUndo;
+std::vector<int> spTargets,spPriorTargets;
+void SpLevels(){
+    std::vector<double> known;
+    size_t count=0;
+    bool active=true;
+    for(auto& row:spRows){
+        if(row.type==2)active=false;
+        if(row.type)continue;
+        ++count;row.level=0;
+        if(active && row.rawEnergy)known.push_back(*row.rawEnergy);
+    }
+    spTargets.resize(count,0);
+    if(known.empty())return;
+    std::sort(known.begin(),known.end());
+    for(auto& row:spRows){
+        if(row.type==2)break;
+        if(row.type || !row.rawEnergy)continue;
+        auto range=std::equal_range(known.begin(),known.end(),*row.rawEnergy);
+        auto mid=(range.first-known.begin())+(range.second-known.begin());
+        row.level=1+int(3*mid/(2*known.size()));
+    }
+}
 bool spHasUndo=false;
 bool spGoofy=false;
 HFONT spBoldFont=nullptr;
@@ -35,7 +59,7 @@ wavecue::planner::Key SpKey(const PlannerRow* row) {
 int SpSelectedFirst() {
     return spList ? ListView_GetNextItem(spList,-1,LVNI_SELECTED) : -1;
 }
-void SpSnapshot() { spUndo=spRows; spHasUndo=true; }
+void SpSnapshot() { spUndo=spRows; spPriorTargets=spTargets; spHasUndo=true; }
 bool SpInReserve(int pos) {
     for(int i=0;i<pos && i<(int)spRows.size();++i)
         if(spRows[i].type==2) return true;
@@ -112,6 +136,7 @@ void SpRender(int focus=-1,bool followMove=false) {
     // visible region before rebuilding so edits do not jump the viewport.
     if(spRendering) return;
     spRendering=true;
+    SpLevels();
     const int previousTop=ListView_GetTopIndex(spList);
     RECT itemRect{};
     int rowHeight=0;
@@ -132,6 +157,13 @@ void SpRender(int focus=-1,bool followMove=false) {
         // Count real playlist entries only; planner-only markers have no track number.
         // Keep the ListView index separate for editing, selection and sorting.
         std::wstring n=row.type==0?std::to_wstring(++trackNumber):L"";
+        if(!row.type){
+            const wchar_t* labels[]={L"Default",L"Low",L"Medium",L"High"};
+            std::wstring target=labels[spTargets[trackNumber-1]];
+            std::wstring level=row.level?labels[row.level]:L"--";
+            ListView_SetItemText(spList,i,6,target.data());
+            ListView_SetItemText(spList,i,7,level.data());
+        }
         ListView_SetItemText(spList,i,1,const_cast<wchar_t*>(n.c_str()));
         std::wstring bpm=row.bpm>0?std::to_wstring(row.bpm):L"--";
         ListView_SetItemText(spList,i,2,const_cast<wchar_t*>(bpm.c_str()));
@@ -175,7 +207,7 @@ void SpRender(int focus=-1,bool followMove=false) {
 void SpImport() {
     if(!g_winamp || !IsWindow(g_winamp)) return;
     SpSnapshot();
-    spRows.clear();
+    spRows.clear();spTargets.clear();
     const int total=std::max(0,(int)SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETLISTLENGTH));
     for(int i=0;i<std::min(total,2000);++i) {
         PlannerRow row;
@@ -188,6 +220,7 @@ void SpImport() {
         FileStamp stamp{};
         if(!row.path.empty() && ReadFileStamp(row.path,stamp)) {
             Task task{row.path,stamp};
+            ReadEnergy(task,row.rawEnergy);
             int key=-2,bpm=-2;
             ReadTrackMetadata(task,key,bpm);
             if(key>=0) row.key=harmonic::Camelot(key);
@@ -554,7 +587,11 @@ std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
 }
 std::vector<wavecue::planner::Song> SpCompactRows(const std::vector<PlannerRow>& rows) {
     std::vector<wavecue::planner::Song> compact;compact.reserve(rows.size());
-    for(const auto& row:rows) compact.push_back({SpKey(&row),row.bpm,row.type,row.jump});
+    size_t slot=0;
+    for(const auto& row:rows){
+        int target=row.type?0:spTargets.at(slot++);
+        compact.push_back({SpKey(&row),row.bpm,row.type,row.jump,row.level,target});
+    }
     return compact;
 }
 void SpRefineAcrossLocks(const std::vector<PlannerRow>& original,const std::vector<bool>& selection) {
@@ -582,6 +619,7 @@ void SpSort(bool selectionOnly) {
         for(int i=-1;(i=ListView_GetNextItem(spList,i,LVNI_SELECTED))!=-1;)
             if(i<(int)selection.size()) selection[i]=true;
     }
+    SpLevels();
     SpSnapshot();
     // Seed the search with the existing local beam pass. Fixed positions
     // remain intact; later refinement may exchange songs across locks.
@@ -765,13 +803,15 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         ListView_SetTextBkColor(spList,RGB(0,0,0));
         ListView_SetTextColor(spList,RGB(199,213,200));
         SetWindowSubclass(spList,SpListKeyboard,1,0);
-        const wchar_t* labels[]={L"Track",L"#",L"BPM",L"Camelot",L"Transition",L"Lock"};
-        const int widths[]={495,43,65,83,120,90};
-        for(int j=0;j<6;++j) {
+        const wchar_t* labels[]={L"Track",L"#",L"BPM",L"Camelot",L"Transition",L"Lock",L"Target",L"Energy"};
+        const int widths[]={345,43,65,83,120,90,75,75};
+        for(int j=0;j<8;++j) {
             LVCOLUMNW c{}; c.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             c.pszText=const_cast<wchar_t*>(labels[j]);c.cx=widths[j];c.iSubItem=j;
             ListView_InsertColumn(spList,j,&c);
         }
+        int order[]={6,0,1,7,2,3,4,5};
+        ListView_SetColumnOrderArray(spList,8,order);
         // Match WaveCue's existing UI typeface and size, changing weight only.
         HFONT baseFont=g_font?g_font:(HFONT)GetStockObject(DEFAULT_GUI_FONT);
         LOGFONTW boldStyle{};
@@ -808,7 +848,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         SpAddButton(hwnd,SP_MINUS7,L"-7",452,545,58);
         SpAddButton(hwnd,SP_END,L"End of Playlist",520,545,137);
         HWND hint=CreateWindowExW(0,L"STATIC",
-          L"Select a track for its Winamp number. Double-click or click Lock to lock. Remove only edits the Planner.",
+          L"Click Target to cycle Default / Low / Medium / High. Energy follows the track. Double-click the title to lock.",
           WS_CHILD|WS_VISIBLE,12,584,905,23,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         if(hint&&g_font)SendMessageW(hint,WM_SETFONT,(WPARAM)g_font,TRUE);
         return 0;
@@ -843,7 +883,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         case SP_PLUS7:SpInsert(1,7);break;
         case SP_MINUS7:SpInsert(1,-7);break;
         case SP_END:SpInsert(2);break;
-        case SP_UNDO:if(spHasUndo){spRows=spUndo;spHasUndo=false;SpRender();}break;
+        case SP_UNDO:if(spHasUndo){spRows=spUndo;spTargets=spPriorTargets;spHasUndo=false;SpRender();}break;
         } return 0;
     case WM_LBUTTONUP: {
         if(spDragFrom>=0) {
@@ -874,6 +914,14 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             }
             if(hdr->code==NM_CLICK) {
                 auto* hit=reinterpret_cast<NMITEMACTIVATE*>(lp);
+                if(hit->iSubItem==6 && hit->iItem>=0 && hit->iItem<int(spRows.size()) &&
+                   !spRows[hit->iItem].type && !SpInReserve(hit->iItem)){
+                    size_t slot=0;
+                    for(int i=0;i<hit->iItem;++i)if(!spRows[i].type)++slot;
+                    SpSnapshot();
+                    spTargets[slot]=(spTargets[slot]+1)%4;
+                    SpRender(hit->iItem);return 0;
+                }
                 if(hit->iItem>=0 && hit->iItem<(int)spRows.size() &&
                    hit->iSubItem==5) {
                     SpSnapshot();
@@ -884,7 +932,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             }
             if(hdr->code==NM_DBLCLK) {
                 auto* hit=reinterpret_cast<NMITEMACTIVATE*>(lp);
-                if(hit->iItem>=0&&hit->iItem<(int)spRows.size()) {
+                if(hit->iSubItem!=6 && hit->iItem>=0&&hit->iItem<(int)spRows.size()) {
                     SpSnapshot();spRows[hit->iItem].locked=!spRows[hit->iItem].locked;
                     SpRender(hit->iItem);
                 } return 0;

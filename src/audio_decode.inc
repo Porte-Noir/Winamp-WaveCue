@@ -48,6 +48,7 @@ std::shared_ptr<WaveData> DecodeFlac(const Task& task, std::wstring& error) {
     constexpr drflac_uint64 CHUNK = 4096;
     std::vector<drflac_int16> samples(static_cast<size_t>(CHUNK) * channels);
     auto wave = std::make_shared<WaveData>();
+    wavecue::v3::Analysis energy(task.doEnergy,rate);
     std::unique_ptr<harmonic::Probe> harmonicProbe;
     if (task.doKey) harmonicProbe = std::make_unique<harmonic::Probe>(static_cast<int>(rate));
     RmsAccumulator rms;
@@ -61,14 +62,16 @@ std::shared_ptr<WaveData> DecodeFlac(const Task& task, std::wstring& error) {
             if (bin >= 1000000) { error = L"FLAC trop long pour cette version."; break; }
             if (!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
             int maximum = 0;
-            double mixed = 0;
+            double mixed = 0, left=0, right=0;
             for (drflac_uint32 ch = 0; ch < channels; ++ch) {
                 int sample = static_cast<int>(samples[static_cast<size_t>(i) * channels + ch]);
                 if(!task.index) maximum = std::max(maximum, sample < 0 ? -sample : sample);
+                if(task.doEnergy && ch<2)(ch?right:left)=sample/32768.;
                 mixed += static_cast<double>(sample);
             }
             if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(std::max<int>(
                 wave->peaks[bin], std::min(maximum, 32767)));
+            if(task.doEnergy)energy.add(left,channels==1?left:right);
             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
             if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
         }
@@ -82,6 +85,7 @@ std::shared_ptr<WaveData> DecodeFlac(const Task& task, std::wstring& error) {
     if (frameCount == 0 || (!task.index && wave->peaks.empty())) {
         error = L"FLAC sans echantillons audio."; return {};
     }
+    if(task.doEnergy){wave->energyScore=energy.finish();wave->energyDone=true;}
     FinishDecodedWave(*wave, task, rms, harmonicProbe.get(), frameCount, rate);
     return wave;
 }
@@ -112,6 +116,7 @@ std::shared_ptr<WaveData> DecodeOgg(const Task& task, std::wstring& error) {
     constexpr int chunkFrames = 4096;
     std::vector<short> samples(static_cast<size_t>(chunkFrames) * channels);
     auto wave = std::make_shared<WaveData>();
+    wavecue::v3::Analysis energy(task.doEnergy,rate);
     std::unique_ptr<harmonic::Probe> harmonicProbe;
     if (task.doKey) harmonicProbe = std::make_unique<harmonic::Probe>(rate);
     RmsAccumulator rms;
@@ -127,14 +132,16 @@ std::shared_ptr<WaveData> DecodeOgg(const Task& task, std::wstring& error) {
             if (bin >= 1000000) { error = L"OGG trop long pour cette version."; break; }
             if (!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
             int peak = 0;
-            double mixed = 0;
+            double mixed = 0, left=0, right=0;
             for (int ch = 0; ch < channels; ++ch) {
                 const int sample = samples[static_cast<size_t>(i) * channels + ch];
                 if(!task.index) peak = std::max(peak, sample < 0 ? -sample : sample);
+                if(task.doEnergy && ch<2)(ch?right:left)=sample/32768.;
                 mixed += static_cast<double>(sample);
             }
             if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
                 std::max<int>(wave->peaks[bin], std::min(peak, 32767)));
+            if(task.doEnergy)energy.add(left,channels==1?left:right);
             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
             if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
         }
@@ -148,6 +155,7 @@ std::shared_ptr<WaveData> DecodeOgg(const Task& task, std::wstring& error) {
     if (!frames || (!task.index && wave->peaks.empty())) {
         error = L"Aucun echantillon audio Vorbis exploitable."; return {};
     }
+    if(task.doEnergy){wave->energyScore=energy.finish();wave->energyDone=true;}
     FinishDecodedWave(*wave, task, rms, harmonicProbe.get(), frames, static_cast<uint32_t>(rate));
     return wave;
 }
@@ -258,6 +266,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
     constexpr size_t chunkFrames = 4096;
     std::vector<unsigned char> samples(chunkFrames * static_cast<size_t>(frameBytes));
     auto wave = std::make_shared<WaveData>();
+    wavecue::v3::Analysis energy(task.doEnergy,rate);
     std::unique_ptr<harmonic::Probe> harmonicProbe;
     if (task.doKey) harmonicProbe = std::make_unique<harmonic::Probe>(rate);
     RmsAccumulator rms;
@@ -272,7 +281,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
             if (bin >= 1000000) { error = L"AIFF trop long pour cette version."; break; }
             if (!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
             int peak = 0;
-            double mixed = 0;
+            double mixed = 0, left=0, right=0;
             for (uint32_t ch = 0; ch < channels; ++ch) {
                 const unsigned char* p = samples.data() +
                     (i * channels + ch) * bytesPerSample;
@@ -291,6 +300,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
                         (signedSample * (int64_t(1) << (16 - width)));
                     amplitude = static_cast<int>(std::min<int64_t>(32767,
                         sample16 < 0 ? -sample16 : sample16));
+                    if(task.doEnergy && ch<2)(ch?right:left)=sample16/32768.;
                     mixed += static_cast<double>(sample16) / 32768.0;
                 } else {
                     uint64_t raw = 0;
@@ -308,6 +318,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
                     if (std::isfinite(sample)) {
                         amplitude = static_cast<int>(std::min(32767.0,
                             std::fabs(sample) * 32767.0));
+                        if(task.doEnergy && ch<2)(ch?right:left)=sample;
                         mixed += sample;
                     }
                 }
@@ -315,6 +326,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
             }
             if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
                 std::max<int>(wave->peaks[bin], peak));
+            if(task.doEnergy)energy.add(left,channels==1?left:right);
             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / channels));
             if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / channels);
         }
@@ -329,6 +341,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
     if (!frames || (!task.index && wave->peaks.empty())) {
         error = L"Lecture des echantillons AIFF impossible."; return {};
     }
+    if(task.doEnergy){wave->energyScore=energy.finish();wave->energyDone=true;}
     FinishDecodedWave(*wave, task, rms, harmonicProbe.get(), frames, rate);
     return wave;
 }
@@ -359,6 +372,7 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
         error = L"Echec Media Foundation (" + stage + L", " + hrCode + L").";
     } else {
         wave = std::make_shared<WaveData>();
+        wavecue::v3::Analysis energy(task.doEnergy,rate);
         std::unique_ptr<harmonic::Probe> harmonicProbe;
         if (task.doKey) harmonicProbe = std::make_unique<harmonic::Probe>(static_cast<int>(rate));
         RmsAccumulator rms;
@@ -397,14 +411,16 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
                             if (bin >= 1000000) { error = L"Morceau trop long pour cette version."; break; }
                             if(!task.index && bin >= wave->peaks.size()) wave->peaks.resize(bin + 1, 0);
                             int maximum = 0;
-                            double mixed = 0;
+                            double mixed = 0, left=0, right=0;
                             for (UINT32 ch = 0; ch < channels; ++ch) {
                                 const int sample = static_cast<int>(pcm[i * channels + ch]);
                                 if(!task.index) maximum = std::max(maximum, sample < 0 ? -sample : sample);
+                                if(task.doEnergy && ch<2)(ch?right:left)=sample/32768.;
                                 mixed += static_cast<double>(sample);
                             }
                             if(!task.index) wave->peaks[bin] = static_cast<uint16_t>(
                                 std::max<int>(wave->peaks[bin], std::min(maximum, 32767)));
+                            if(task.doEnergy)energy.add(left,channels==1?left:right);
                             if (harmonicProbe) harmonicProbe->Add(static_cast<float>(mixed / (32768.0 * channels)));
                             if(!task.index || bin<2500) rms.Add(*wave, bin, mixed / (32768.0 * channels));
                         }
@@ -426,6 +442,7 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
         }
         if (!TaskCurrent(task)) wave.reset();
         if (wave && frameCount && (task.index || !wave->peaks.empty())) {
+            if(task.doEnergy){wave->energyScore=energy.finish();wave->energyDone=true;}
             FinishDecodedWave(*wave, task, rms, harmonicProbe.get(), frameCount, rate);
         }
         else if (wave) { error = L"Aucune donnee audio exploitable."; wave.reset(); }

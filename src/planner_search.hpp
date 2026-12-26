@@ -118,6 +118,7 @@ struct Song {
     int bpm = -1;
     int type = 0; // 0 song, 1 explicit break, 2 reserve boundary
     int jump = 0;
+    int level=0, target=0;
 };
 
 struct Score {
@@ -169,6 +170,11 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
     int previousBpm=-1, jump=0, repetitions=0;
     for (size_t i=0;i<order.size();++i) {
         const auto& row=songs[order[i]];
+        // Targets stay with positions, levels travel with audio.
+        if(!row.type && songs[i].target){
+            int delta=row.level ? row.level-songs[i].target : 1;
+            result.weight+=60*delta*delta;
+        }
         if (row.type==2) break;
         if (row.type==1) {
             if (!satisfied_break(songs,order,i)) {
