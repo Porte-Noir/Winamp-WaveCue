@@ -45,6 +45,7 @@
 #include "preview_audio.hpp"
 #include "core.hpp"
 #include "energy_stream.hpp"
+#include "energy_lamps.hpp"
 #include "planner_search.hpp"
 #include "harmonic_probe.hpp"
 #include "BTrack.h"
@@ -142,6 +143,7 @@ HBRUSH g_lcdDotBrush = nullptr; // cached Winamp-style LCD background texture
 std::wstring g_dataDir;
 std::wstring g_cacheDir;
 std::wstring g_selectedPath;
+std::optional<double> g_selectedEnergy,g_playingEnergy;
 int g_selectedMetaKey=-2,g_selectedMetaBpm=-2;
 int g_playingMetaKey=-2,g_playingMetaBpm=-2;
 int g_selectedIndex = -1;
@@ -646,7 +648,7 @@ void WorkerMain() {
         // Missing BPM can be estimated from an existing cached RMS envelope.
         task.doEnergy=task.doEnergy && g_energyEnabled.load();
         std::optional<double> previousEnergy;
-        bool energyCached=task.doEnergy && ReadEnergy(task,previousEnergy);
+        bool energyCached=ReadEnergy(task,previousEnergy);
         if(energyCached)task.doEnergy=false;
         auto cachedWave = LoadCache(task);
         const uint64_t decodeStart = GetTickCount64();
@@ -1385,7 +1387,8 @@ bool SeekReady() {
 
 void PlayingWaveReady() {
     if(!g_hwnd) return;
-    InvalidateRect(g_hwnd,&g_playingPlot,FALSE);
+    RECT area=g_playingPlot; area.right+=27;
+    InvalidateRect(g_hwnd,&area,FALSE);
     for(auto& button:g_buttons) {
         if(button.id!=BUTTON_SEEK) continue;
         button.enabled=SeekReady();
@@ -1411,7 +1414,7 @@ void ChangeSelected(int index, const std::wstring& path) {
     CancelAnalysis();
     g_selectedIndex = index;
     g_selectedPath = path;
-    g_selectedMetaKey=-2; g_selectedMetaBpm=-2;
+    g_selectedMetaKey=-2; g_selectedMetaBpm=-2; g_selectedEnergy.reset();
     g_cues = LoadCues(path);
     g_wave.reset();
     g_mode = ModeNone;
@@ -1429,6 +1432,7 @@ void ChangeSelected(int index, const std::wstring& path) {
             ApplyAnalysisChoices(cacheTask);
             ReadTrackMetadata(cacheTask,g_selectedMetaKey,g_selectedMetaBpm);
             g_wave = LoadCache(cacheTask);
+            if(!g_wave)ReadEnergy(cacheTask,g_selectedEnergy);
         }
         if (g_wave) {
             Task probe{};
@@ -1536,7 +1540,7 @@ void AcceptWorkerResult() {
             }
             g_status = success ? L"Waveform prete (partagee avec Actually Playing)." :
                 (playingDone->error.empty() ? L"Impossible d'analyser ce fichier." : playingDone->error);
-            InvalidateRect(g_hwnd, &g_plot, FALSE);
+            InvalidateRect(g_hwnd, nullptr, FALSE);
         }
         RefreshButtonLayout();
         PlayingWaveReady();
@@ -1663,7 +1667,7 @@ void PollWinamp() {
         g_playingPath = playPath;
         g_playbackCues = LoadCues(playPath);
         ResetPlayingWave();
-        g_playingMetaKey=-2; g_playingMetaBpm=-2;
+        g_playingMetaKey=-2; g_playingMetaBpm=-2; g_playingEnergy.reset();
         // Reuse cache first, then optionally decode the playing track when
         // Auto Load is enabled. Playback and IN/OUT are unaffected.
         if (!playPath.empty()) {
@@ -1677,6 +1681,7 @@ void PollWinamp() {
                     Task cacheTask{playPath, stamp, g_playGeneration.load(), true};
                     ReadTrackMetadata(cacheTask,g_playingMetaKey,g_playingMetaBpm);
                     g_playingWave = LoadCache(cacheTask);
+                    if(!g_playingWave)ReadEnergy(cacheTask,g_playingEnergy);
                 }
             }
         }
@@ -1975,7 +1980,7 @@ int ButtonUnder(POINT pt) {
 void Layout(int width, int height) {
     // One compact row for LOAD, SEEK, IN and OUT, even at minimum window width.
     const int left = 22, right = std::max(left + 280, width - left);
-    g_playingPlot = {left, 80, right, 203};
+    g_playingPlot = {left, 80, right-5, 203};
     g_buttons.clear();
     const int masterLeft = std::max(left + 445, right - 153);
     const int delayLeft = left + 143;
@@ -2056,7 +2061,7 @@ void Layout(int width, int height) {
         narrow?L"PLAN":shortTools?L"PLANNER":L"SET PLANNER",true});
     g_buttons.push_back({ID_PREF_LIBRARY_OPEN,{right-libraryWidth,height-39,right,height-11},
         narrow?L"LIBRARY":shortTools?L"CATALOGUE":L"WAVE CATALOGUE",true});
-    g_plot = {left,322,right,std::max(365,height-50)};
+    g_plot = {left,322,right-5,std::max(365,height-50)};
 }
 
 bool ToolVisible(int id);
@@ -2256,6 +2261,43 @@ void DrawMetadataOnlyBadges(HDC dc) {
              DT_CENTER|DT_VCENTER|DT_SINGLELINE,g_bigFont);
     }
 }
+// Small, recessed lenses. Rasterize once and blit from memory on repaint.
+void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score){
+    const int value=wavecue::lamps::level(score);
+    if(!value)return;
+    constexpr int side=15;
+    static const auto lenses=[](){
+        std::array<std::array<DWORD,225>,4> images{};
+        const int base[4][3]={{10,11,15},{31,246,81},{255,213,26},{255,45,36}};
+        for(int k=0;k<4;++k)for(int y=0;y<15;++y)for(int x=0;x<15;++x){
+            const double dx=x-7.,dy=y-7.,r=std::sqrt(dx*dx+dy*dy);
+            const double highlight=std::exp(-((dx+1.6)*(dx+1.6)+(dy+2)*(dy+2))/3.);
+            DWORD pixel=0;
+            for(int c=0;c<3;++c){
+                const double bg=(BG>>(8*c))&255;
+                const double rim=dy+dx*.45>0 ? 99+7*c : 4;
+                double v=base[k][c]*(1.08-.017*r*r)+(k?188:34)*highlight;
+                if(k && r<3.)v+=38*(1-r/3.);
+                if(r>4.6)v=r<5.7?4:rim;
+                if(r>6.5)v+=(bg-v)*std::min(1.,r-6.5);
+                pixel=(pixel<<8)|DWORD(std::clamp(v,0.,255.));
+            }
+            images[k][y*15+x]=pixel;
+        }
+        return images;
+    }();
+    BITMAPINFO info{};
+    auto& h=info.bmiHeader;
+    h.biSize=sizeof(h);h.biWidth=side;h.biHeight=-side;
+    h.biPlanes=1;h.biBitCount=32;h.biCompression=BI_RGB;
+    const int pitch=std::min(23,int(plot.bottom-plot.top-15)/2);
+    for(int i=0;i<3;++i){
+        int y=(plot.top+plot.bottom)/2+(1-i)*pitch-7;
+        SetDIBitsToDevice(dc,plot.right+6,y,side,side,0,0,0,side,
+            lenses[wavecue::lamps::lamp(value,i)].data(),&info,DIB_RGB_COLORS);
+    }
+}
+
 void DrawWave(HDC dc) {
     // Cached neutral LCD dots over pure black, with original cyan RMS envelope.
     RectFill(dc, g_plot, LCD_BG);
@@ -2438,6 +2480,7 @@ void Paint(HWND hwnd) {
     Text(dc, g_playingPath.empty() ? L"Aucune lecture" : FileLabel(g_playingPath),
          playingFile, LCD, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     DrawPlayingWave(dc);
+    DrawEnergyLamps(dc,g_playingPlot,g_playingWave?g_playingWave->energyScore:g_playingEnergy);
     Line(dc, 22, 242, w - 22, 242, BORDER);
     RECT selectedLabel{22, 249, 174, 278};
     Text(dc, L"SELECTED TRACK", selectedLabel, SECTION_YELLOW, DT_SINGLELINE | DT_VCENTER);
@@ -2459,6 +2502,7 @@ void Paint(HWND hwnd) {
     }
     DrawDelaySlider(dc);
     DrawWave(dc);
+    DrawEnergyLamps(dc,g_plot,g_wave?g_wave->energyScore:g_selectedEnergy);
     const auto cursor=CurrentCursor();
     const bool showNav=g_wave && cursor.cue>=0;
     // Starting at NAV is not a seek. Keep this display fallback out of cue placement.

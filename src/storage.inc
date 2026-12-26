@@ -225,7 +225,7 @@ std::shared_ptr<WaveData> LoadCache(const Task& task) {
     int metadataKey=-2,metadataBpm=-2;
     ReadTrackMetadata(task,metadataKey,metadataBpm);
     wave->bpm=metadataBpm;
-    if(task.doEnergy)wave->energyDone=ReadEnergy(task,wave->energyScore);
+    wave->energyDone=ReadEnergy(task,wave->energyScore);
     wave->harmonicKey=metadataKey;
     wave->bpmDouble = ReadBpmChoice(task.path);
     wave->peaks.resize(hdr.peak_count);
