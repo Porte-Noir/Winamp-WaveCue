@@ -183,21 +183,11 @@ std::wstring SpBreakStatus(int index) {
         ? L"BREAK OK" : L"BREAK !";
 }
 void SpUpdateTrackNumber();
-// Cache colors at render time. Marker rows have no target slot, and a
-// reordered ListView still reports logical subitem numbers 6 and 7.
+// Target and Energy share the track color. Keep the level for warning placement.
 struct SpCellColors {
     COLORREF row;
-    int target,energy;
+    int energy;
     bool warning;
-    COLORREF forColumn(int column) const {
-        const int level=column==6?target:column==7?energy:0;
-        switch(level){
-        case 1:return RGB(0,64,255);
-        case 2:return RGB(0,255,0);
-        case 3:return RGB(254,1,241);
-        default:return row;
-        }
-    }
 };
 std::vector<SpCellColors> spCellColors;
 // Pixel-aligned 16 x 15 warning lens. The mask keeps the current selection
@@ -303,7 +293,7 @@ void SpRender(int focus=-1,bool followMove=false) {
         const COLORREF rowColor=SpLiveAnchor(i)?RGB(110,230,210):row.locked?RGB(0,0,255):
             quality==2?RGB(0,219,0):quality==1?RGB(255,255,0):
             quality==0?RGB(218,2,2):RGB(199,213,200);
-        spCellColors.push_back({rowColor,row.type?0:spTargets[trackNumber-1],row.type?0:row.level,row.energyWarning});
+        spCellColors.push_back({rowColor,row.type?0:row.level,row.energyWarning});
         std::wstring status=row.type==2?L"RESERVE":row.type==1?SpBreakStatus(i):
           inReserve?L"UNSORTED":quality==2?L"GREEN":
           quality==1?L"YELLOW":quality==0?L"RED":L"--";
@@ -1262,7 +1252,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                     const auto i=draw->nmcd.dwItemSpec;
                     if(i>=spCellColors.size())return CDRF_DODEFAULT;
                     draw->clrTextBk=RGB(0,0,0);
-                    draw->clrText=spCellColors[i].forColumn(draw->iSubItem);
+                    draw->clrText=spCellColors[i].row;
                     return CDRF_NEWFONT;
                 }
                 if(draw->nmcd.dwDrawStage==CDDS_ITEMPOSTPAINT) {
