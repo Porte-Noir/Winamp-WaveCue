@@ -25,7 +25,7 @@ uint64_t wlCatalogIndexGeneration=0;
 std::vector<int> wlVisible; // -1 for folder headers; otherwise index in wlTracks
 std::vector<std::wstring> wlHeaders;
 std::vector<std::wstring> wlCollapsed;
-bool wlPopulating=false;
+
 // Last submitted filters; typing in either edit field never changes results.
 std::wstring wlAppliedKey;
 int wlAppliedBpm=0,wlAppliedEnergy=0;
@@ -111,26 +111,74 @@ bool WlCachedTrack(const std::wstring& path,LibraryTrack& out) {
     }
     return true;
 }
-void WlScanFolder(const std::wstring& folder,int depth) {
-    if(depth>35 || wlTracks.size()>=30000) return;
+// A single low-priority worker owns the scan. Only the window thread
+// publishes results. The worker never sends messages or touches controls.
+struct WlJob {
+    std::atomic<bool> cancel{false},done{false};
+    enum Stage { Discover, Order, Read, Filter, Sort, Group };
+    std::atomic<int> stage{Discover};
+    std::atomic<size_t> count{0},total{0},hits{0};
+    bool scan=false,failed=false,ascending=true;
+    int column=0,bpm=0,energy=0,selected=-1,selectedRow=-1;
+    uint64_t generation=0,revision=0;
+    std::wstring signature,key;
+    std::vector<std::wstring> roots,collapsed,headers;
+    std::vector<LibraryTrack> tracks;
+    std::vector<int> visible;
+    size_t matches=0;
+};
+std::unique_ptr<WlJob> wlJob;
+std::thread wlWorker;
+HWND wlProgress=nullptr;
+constexpr UINT_PTR wlTimer=3408;
+void WlScanFolder(WlJob& job,std::vector<std::wstring>& paths,const std::wstring& folder,int depth) {
+    if(depth>35 || job.cancel.load()) return;
     WIN32_FIND_DATAW data{};
-    const std::wstring pattern=folder+L"\\*";
-    HANDLE found=FindFirstFileW(pattern.c_str(),&data);
+    HANDLE found=FindFirstFileW((folder+L"\\*").c_str(),&data);
     if(found==INVALID_HANDLE_VALUE) return;
+    struct Guard { HANDLE h; ~Guard(){FindClose(h);} } guard{found};
     do {
+        if(job.cancel.load()) return;
+        if(data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) continue;
         const std::wstring name=data.cFileName;
         if(name==L"." || name==L"..") continue;
-        const bool directory=(data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
-        const bool reparse=(data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0;
-        if(reparse) continue; // avoid loops via junctions/symlinks
-        const std::wstring full=folder+L"\\"+name;
-        if(directory) WlScanFolder(full,depth+1);
+        if(data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)
+            WlScanFolder(job,paths,folder+L"\\"+name,depth+1);
         else if(WlAudioFile(name)) {
-            LibraryTrack track;
-            if(WlCachedTrack(full,track)) wlTracks.push_back(std::move(track));
+            paths.push_back(folder+L"\\"+name);
+            job.count=paths.size();
         }
-    } while(wlTracks.size()<30000 && FindNextFileW(found,&data));
-    FindClose(found);
+    } while(FindNextFileW(found,&data));
+}
+bool WlPathLess(const std::wstring& a,const std::wstring& b) {
+    const size_t x=a.find_last_of(L"\\/")+1,y=b.find_last_of(L"\\/")+1;
+    const int dir=_wcsnicmp(a.c_str(),b.c_str(),std::min(x,y));
+    if(dir) return dir<0;
+    if(x!=y) return x<y;
+    return _wcsicmp(a.c_str()+x,b.c_str()+y)<0;
+}
+void WlReadCatalog(WlJob& job) {
+    std::vector<std::wstring> paths;
+    for(const auto& root:job.roots) WlScanFolder(job,paths,root,0);
+    if(job.cancel.load()) return;
+    job.stage=WlJob::Order;
+    std::sort(paths.begin(),paths.end(),WlPathLess);
+    paths.erase(std::unique(paths.begin(),paths.end(),[](const auto& a,const auto& b){
+        return _wcsicmp(a.c_str(),b.c_str())==0;
+    }),paths.end());
+    job.total=paths.size();
+    job.count=0;
+    job.stage=WlJob::Read;
+    for(auto& path:paths) {
+        if(job.cancel.load()) return;
+        LibraryTrack track;
+        if(WlCachedTrack(path,track)) {
+            job.tracks.push_back(std::move(track));
+            job.hits=job.tracks.size();
+        }
+        std::wstring().swap(path);
+        ++job.count;
+    }
 }
 // Windows-native UTF-16 folder lists, with the former single-folder file
 // retained as a migration source. Only catalogue selections are saved here.
@@ -333,6 +381,8 @@ void WlRebuild();
 void WlFoldersChanged() {
     WlSaveRoot();
     WlUpdateFolderField();
+    ListView_SetItemCountEx(wlList,0,0);
+    wlVisible.clear();wlHeaders.clear();
     wlTracks.clear();
     wlCatalogReady=false;
     wlCatalogFolderSignature.clear();
@@ -366,105 +416,181 @@ int WlCamelotOrder(const std::wstring& key) {
         return 1000;
     return static_cast<int>((n-1)*2+(*end==L'B'?1:0));
 }
-bool WlTrackLess(size_t a,size_t b) {
-    const auto& x=wlTracks[a];
-    const auto& y=wlTracks[b];
-    if(wlSortColumn==1) {
+bool WlTrackLess(const LibraryTrack& x,const LibraryTrack& y,int column,bool ascending) {
+    if(column==1) {
         const int kx=WlCamelotOrder(x.key),ky=WlCamelotOrder(y.key);
         if(kx!=ky) {
             if(kx==1000) return false;
             if(ky==1000) return true;
-            return wlSortAscending?kx<ky:kx>ky;
+            return ascending?kx<ky:kx>ky;
         }
-    } else if(wlSortColumn==2) {
+    } else if(column==2) {
         const bool mx=x.bpm<=0,my=y.bpm<=0;
         if(mx!=my) return !mx;
         if(!mx && x.bpm!=y.bpm)
-            return wlSortAscending?x.bpm<y.bpm:x.bpm>y.bpm;
-    } else if(wlSortColumn==3 && x.energy!=y.energy) {
+            return ascending?x.bpm<y.bpm:x.bpm>y.bpm;
+    } else if(column==3 && x.energy!=y.energy) {
         if(!x.energy || !y.energy)return x.energy!=0;
-        return wlSortAscending?x.energy<y.energy:x.energy>y.energy;
+        return ascending?x.energy<y.energy:x.energy>y.energy;
     }
     // Stable, deterministic folder-path order followed by filename.
     return _wcsicmp(x.path.c_str(),y.path.c_str())<0;
 }
-void WlRebuild() {
-    if(!wlList || !IsWindow(wlList) || wlPopulating) return;
-    wlPopulating=true;
-    const int oldTop=ListView_GetTopIndex(wlList);
-    // Preserve the selected file when the order or a folder header changes.
-    const int oldSelection=ListView_GetNextItem(wlList,-1,LVNI_SELECTED);
-    const int selectedTrack=oldSelection>=0 && oldSelection<(int)wlVisible.size()
-        ? wlVisible[oldSelection] : -1;
-    const std::wstring& key=wlAppliedKey;
-    const int target=wlAppliedBpm;
-    const bool searching=wlSearchSubmitted;
-    SendMessageW(wlList,WM_SETREDRAW,FALSE,0);
-    ListView_DeleteAllItems(wlList);
-    wlVisible.clear();
-    wlHeaders.clear();
+void WlBuildView(WlJob& j) {
+    const auto& tracks=j.scan?j.tracks:wlTracks;
+    j.stage=WlJob::Filter;
     std::vector<size_t> matches;
-    if(searching) {
-        matches.reserve(wlTracks.size());
-        for(size_t t=0;t<wlTracks.size();++t) {
-            const auto& track=wlTracks[t];
-            if(!key.empty() && track.key!=key) continue;
-            if(!WlTempoMatch(track.bpm,target)) continue;
-            if(wlAppliedEnergy && track.energy!=wlAppliedEnergy) continue;
-            matches.push_back(t);
-        }
-        if(wlSortColumn!=0)
-            std::sort(matches.begin(),matches.end(),WlTrackLess);
+    for(size_t t=0;t<tracks.size();++t) {
+        if(j.cancel.load()) return;
+        const auto& track=tracks[t];
+        if(!j.key.empty() && track.key!=j.key) continue;
+        if(!WlTempoMatch(track.bpm,j.bpm)) continue;
+        if(j.energy && track.energy!=j.energy) continue;
+        matches.push_back(t);
     }
-    std::wstring lastFolder;
-    int selectedRow=-1;
+    j.matches=matches.size();
+    if(j.column) {
+        j.stage=WlJob::Sort;
+        std::sort(matches.begin(),matches.end(),[&](size_t a,size_t b){
+            return WlTrackLess(tracks[a],tracks[b],j.column,j.ascending);
+        });
+    }
+    j.stage=WlJob::Group;
+    std::sort(j.collapsed.begin(),j.collapsed.end());
+    bool hidden=false;
     for(size_t t:matches) {
-        const auto& track=wlTracks[t];
-        if(track.folder!=lastFolder) {
-            lastFolder=track.folder;
-            wlHeaders.push_back(lastFolder);
-            const std::wstring header=(WlCollapsed(lastFolder)?L"[+] ":L"[-] ")+lastFolder;
-            LVITEMW item{};item.mask=LVIF_TEXT;
-            item.iItem=ListView_GetItemCount(wlList);
-            item.pszText=const_cast<wchar_t*>(header.c_str());
-            ListView_InsertItem(wlList,&item);
-            wlVisible.push_back(-static_cast<int>(wlHeaders.size()));
+        if(j.cancel.load()) return;
+        const auto& folder=tracks[t].folder;
+        if(j.headers.empty() || j.headers.back()!=folder) {
+            hidden=std::binary_search(j.collapsed.begin(),j.collapsed.end(),folder);
+            j.headers.push_back(folder);
+            j.visible.push_back(-static_cast<int>(j.headers.size()));
         }
-        if(WlCollapsed(lastFolder)) continue;
-        LVITEMW item{};item.mask=LVIF_TEXT;
-        item.iItem=ListView_GetItemCount(wlList);
-        std::wstring name=L"   "+track.name;
-        item.pszText=const_cast<wchar_t*>(name.c_str());
-        const int pos=ListView_InsertItem(wlList,&item);
-        std::wstring bpm=track.bpm>0?std::to_wstring(track.bpm):L"--";
-        ListView_SetItemText(wlList,pos,1,const_cast<wchar_t*>(track.key.c_str()));
-        ListView_SetItemText(wlList,pos,2,const_cast<wchar_t*>(bpm.c_str()));
-        std::wstring energy=track.energy?wlLevels[track.energy]:L"--";
-        ListView_SetItemText(wlList,pos,3,energy.data());
-        wlVisible.push_back(static_cast<int>(t));
-        if(static_cast<int>(t)==selectedTrack) selectedRow=pos;
+        if(hidden) continue;
+        if(static_cast<int>(t)==j.selected) j.selectedRow=static_cast<int>(j.visible.size());
+        j.visible.push_back(static_cast<int>(t));
     }
-    if(selectedRow>=0)
-        ListView_SetItemState(wlList,selectedRow,LVIS_SELECTED,LVIS_SELECTED);
-    // Rebuilding a ListView resets its scroll to zero; restore the previous
-    // viewport rather than jumping back to the start of an 8,000-track catalog.
-    const int count=ListView_GetItemCount(wlList);
-    if(count>0) {
-        const int top=std::max(0,std::min(oldTop,count-1));
+}
+void WlRun(WlJob* job) {
+    SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+    try {
+        if(job->scan) WlReadCatalog(*job);
+        if(!job->cancel.load()) WlBuildView(*job);
+    } catch(...) {job->failed=true;}
+    job->done=true;
+}
+void WlPaintProgress(const DRAWITEMSTRUCT& d) {
+    HDC dc=d.hDC;
+    FillRect(dc,&d.rcItem,(HBRUSH)GetStockObject(BLACK_BRUSH));
+    if(!wlJob) return;
+    auto& j=*wlJob;
+    int stage=j.stage.load();
+    auto count=j.count.load(),total=j.total.load();
+    const wchar_t* labels[]={L"Finding audio files",L"Sorting paths and removing duplicates",
+        L"Reading cached key, BPM and energy",L"Matching search filters",
+        L"Sorting matches",L"Grouping results by folder"};
+    std::wstring detail;
+    bool measured=stage==WlJob::Read && total;
+    if(stage==WlJob::Discover) detail=std::to_wstring(count)+L" audio files found";
+    if(measured) detail=std::to_wstring(count)+L" / "+std::to_wstring(total)+L" files   -   "+
+        std::to_wstring(j.hits.load())+L" cached   -   "+std::to_wstring(100ULL*count/total)+L"%";
+    int saved=SaveDC(dc);
+    if(!saved)return;
+    SetBkMode(dc,TRANSPARENT);
+    if(wlBoldFont) SelectObject(dc,wlBoldFont);
+    SetTextColor(dc,RGB(170,235,190));
+    RECT title{12,205,526,234},subtitle{12,263,526,290};
+    DrawTextW(dc,j.cancel.load()?L"Cancelling...":labels[stage],-1,&title,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
+    RECT bar{69,244,469,252};
+    RectFill(dc,bar,RGB(46,49,59));
+    if(measured) bar.right=bar.left+LONG(400ULL*count/total);
+    else {bar.left+=std::abs(int(GetTickCount()/5%680)-340);bar.right=bar.left+60;}
+    RectFill(dc,bar,RGB(62,201,144));
+    if(g_font) SelectObject(dc,g_font);
+    SetTextColor(dc,RGB(190,195,213));
+    DrawTextW(dc,detail.c_str(),-1,&subtitle,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
+    RestoreDC(dc,saved);
+}
+void WlBusy(bool busy) {
+    for(int id:{WL_BROWSE,WL_FOLDERS,WL_CLEAR,WL_KEY,WL_BPM,WL_ENERGY,WL_OPEN,WL_ADD})
+        EnableWindow(GetDlgItem(wlWindow,id),!busy);
+    SetDlgItemTextW(wlWindow,WL_REFRESH,busy?L"Cancel":L"Search");
+    if(busy && !wlJob->scan) return;
+    ShowWindow(wlList,busy?SW_HIDE:SW_SHOWNA);
+    ShowWindow(wlProgress,busy?SW_SHOWNA:SW_HIDE);
+}
+void WlTick() {
+    if(!wlJob) return;
+    if(!wlJob->done.load()) {
+        if(!wlJob->scan && (GetWindowLongW(wlList,GWL_STYLE)&WS_VISIBLE)) {
+            ShowWindow(wlList,SW_HIDE);
+            ShowWindow(wlProgress,SW_SHOWNA);
+            SetTimer(wlWindow,wlTimer,100,nullptr);
+        }
+        InvalidateRect(wlProgress,nullptr,FALSE);return;
+    }
+    KillTimer(wlWindow,wlTimer);
+    wlWorker.join();
+    auto j=std::move(wlJob);
+    if(j->failed || j->cancel.load()) {
+        wlSearchSubmitted=false;
+        ListView_SetItemCountEx(wlList,0,0);
+        wlVisible.clear();wlHeaders.clear();
+        SetWindowTextW(wlInfo,j->failed?L"Search failed. Try fewer folders.":L"Search cancelled.");
+    } else {
+        const int top=j->scan?0:ListView_GetTopIndex(wlList);
+        ListView_SetItemCountEx(wlList,0,0);
+        if(j->scan) {
+            wlTracks.swap(j->tracks);
+            wlCatalogFolderSignature.swap(j->signature);
+            wlCatalogIndexGeneration=j->generation;
+            wlEnergyRevision=j->revision;
+            wlCatalogReady=true;
+        }
+        wlHeaders.swap(j->headers);
+        wlVisible.swap(j->visible);
+        ListView_SetItemCountEx(wlList,static_cast<int>(wlVisible.size()),0);
+        if(j->selectedRow>=0)
+            ListView_SetItemState(wlList,j->selectedRow,LVIS_SELECTED,LVIS_SELECTED);
         RECT first{};
-        const int rowHeight=ListView_GetItemRect(wlList,0,&first,LVIR_BOUNDS)
-            ? std::max(12,(int)(first.bottom-first.top)) : 18;
-        if(top>0) ListView_Scroll(wlList,0,top*rowHeight);
+        if(top>0 && !wlVisible.empty() && ListView_GetItemRect(wlList,0,&first,LVIR_BOUNDS))
+            ListView_Scroll(wlList,0,std::min(top,int(wlVisible.size())-1)*(first.bottom-first.top));
+        SetWindowTextW(wlInfo,(std::to_wstring(j->matches)+L" cached tracks matching filters").c_str());
     }
-    SendMessageW(wlList,WM_SETREDRAW,TRUE,0);
-    InvalidateRect(wlList,nullptr,FALSE);
-    if(wlInfo) {
-        std::wstring info=searching ?
-            (std::to_wstring(matches.size())+L" cached tracks matching filters") :
-            L"Choose Camelot, BPM or Energy to display results";
-        SetWindowTextW(wlInfo,info.c_str());
+    WlBusy(false);
+}
+void WlRebuild() {
+    if(!wlList || wlJob) return;
+    if(!wlSearchSubmitted) {
+        ListView_SetItemCountEx(wlList,0,0);
+        wlVisible.clear();wlHeaders.clear();
+        SetWindowTextW(wlInfo,L"Choose Camelot, BPM or Energy to display results");
+        return;
     }
-    wlPopulating=false;
+    try {
+        auto j=std::make_unique<WlJob>();
+        j->key=wlAppliedKey;j->bpm=wlAppliedBpm;j->energy=wlAppliedEnergy;
+        j->column=wlSortColumn;j->ascending=wlSortAscending;j->collapsed=wlCollapsed;
+        j->signature=WlFolderSignature(wlFolders);
+        j->revision=g_energyRevision.load();
+        const bool idle=!g_indexRunning.load();
+        j->generation=idle?g_indexGeneration.load():0;
+        j->scan=!wlCatalogReady || wlCatalogFolderSignature!=j->signature ||
+            (idle && (wlEnergyRevision!=j->revision || wlCatalogIndexGeneration!=j->generation));
+        if(j->scan) j->roots=wlFolders;
+        const int selected=ListView_GetNextItem(wlList,-1,LVNI_SELECTED);
+        if(!j->scan && selected>=0 && selected<int(wlVisible.size())) j->selected=wlVisible[selected];
+        if(!SetTimer(wlWindow,wlTimer,j->scan?100:25,nullptr)) {
+            SetWindowTextW(wlInfo,L"Search timer unavailable.");return;
+        }
+        wlWorker=std::thread(WlRun,j.get());
+        wlJob=std::move(j);
+    } catch(...) {
+        KillTimer(wlWindow,wlTimer);
+        SetWindowTextW(wlInfo,L"Could not start search.");return;
+    }
+    SetWindowTextW(wlInfo,L"Searching cached tracks...");
+    WlBusy(true);
 }
 void WlRefresh() {
     if(wlFolders.empty()) {
@@ -490,42 +616,6 @@ void WlRefresh() {
     wlAppliedKey=key;
     wlAppliedBpm=target;
     wlSearchSubmitted=true;
-    const uint64_t currentIndex=g_indexGeneration.load();
-    const bool indexFinished=!g_indexRunning.load();
-    const std::wstring signature=WlFolderSignature(wlFolders);
-    const uint64_t revision=g_energyRevision.load();
-    const bool needsScan=!wlCatalogReady ||
-        (indexFinished && revision!=wlEnergyRevision) ||
-        wlCatalogFolderSignature!=signature ||
-        (indexFinished && wlCatalogIndexGeneration!=currentIndex);
-    if(needsScan) {
-        if(wlInfo) SetWindowTextW(wlInfo,L"Reading cached tracks...");
-        SetCursor(LoadCursorW(nullptr,IDC_WAIT));
-        wlTracks.clear();
-        for(const auto& folder:wlFolders) {
-            if(wlTracks.size()>=30000) break;
-            WlScanFolder(folder,0);
-        }
-        // Overlapping roots may find the same track twice.
-        std::stable_sort(wlTracks.begin(),wlTracks.end(),[](const LibraryTrack& a,const LibraryTrack& b){
-            const auto aSlash=a.path.find_last_of(L"\\/");
-            const auto bSlash=b.path.find_last_of(L"\\/");
-            const std::wstring aDir=aSlash==std::wstring::npos?L"":a.path.substr(0,aSlash);
-            const std::wstring bDir=bSlash==std::wstring::npos?L"":b.path.substr(0,bSlash);
-            const int group=_wcsicmp(aDir.c_str(),bDir.c_str());
-            if(group!=0) return group<0;
-            return _wcsicmp(a.name.c_str(),b.name.c_str())<0;
-        });
-        wlTracks.erase(std::unique(wlTracks.begin(),wlTracks.end(),
-            [](const LibraryTrack& a,const LibraryTrack& b) {
-                return _wcsicmp(a.path.c_str(),b.path.c_str())==0;
-            }),wlTracks.end());
-        wlCatalogFolderSignature=signature;
-        wlCatalogIndexGeneration=indexFinished?currentIndex:0;
-        wlEnergyRevision=revision;
-        wlCatalogReady=true;
-        SetCursor(LoadCursorW(nullptr,IDC_ARROW));
-    }
     WlRebuild();
 }
 int WlSelectedTrack() {
@@ -584,6 +674,12 @@ void WlAddToPlanner() {
 }
 LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     switch(msg) {
+    case WM_TIMER:
+        if(wp==wlTimer){ WlTick();return 0; }
+        break;
+    case WM_DRAWITEM:
+        if(wp==3412){ WlPaintProgress(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE; }
+        break;
     case WM_MOUSEWHEEL:
         WlScrollResults(wp);
         return 0;
@@ -643,8 +739,10 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             SendMessageW(wlEnergy,CB_SETCURSEL,0,0);
         }
         wlList=CreateWindowExW(WS_EX_CLIENTEDGE,L"SysListView32",L"",
-            WS_CHILD|WS_VISIBLE|LVS_REPORT|LVS_SHOWSELALWAYS|WS_TABSTOP,
+            WS_CHILD|WS_VISIBLE|LVS_REPORT|LVS_OWNERDATA|LVS_SHOWSELALWAYS|WS_TABSTOP,
             12,88,538,530,hwnd,(HMENU)(INT_PTR)WL_LIST,g_plugin.hDllInstance,nullptr);
+        wlProgress=CreateWindowExW(WS_EX_CLIENTEDGE,L"STATIC",L"",WS_CHILD|SS_OWNERDRAW,
+            12,88,538,530,hwnd,(HMENU)(INT_PTR)3412,g_plugin.hDllInstance,nullptr);
         ListView_SetExtendedListViewStyle(wlList,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
         ListView_SetBkColor(wlList,RGB(0,0,0));
         ListView_SetTextBkColor(wlList,RGB(0,0,0));
@@ -678,6 +776,10 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     }
     case WM_COMMAND: {
         const int id=LOWORD(wp);
+        if(wlJob) {
+            if(id==WL_REFRESH) wlJob->cancel=true;
+            return 0;
+        }
         if(id==WL_BROWSE) {
             if(WlChooseFolder(hwnd,wlFolders)) WlFoldersChanged();
         } else if(id==WL_FOLDERS) {
@@ -694,6 +796,29 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_NOTIFY: {
         const auto* hdr=reinterpret_cast<NMHDR*>(lp);
         if(hdr && hdr->hwndFrom==wlList) {
+            if(hdr->code==LVN_GETDISPINFOW) {
+                auto& item=reinterpret_cast<NMLVDISPINFOW*>(lp)->item;
+                if(!(item.mask&LVIF_TEXT) || !item.pszText || item.cchTextMax<=0) return 0;
+                std::wstring value;
+                if(item.iItem>=0 && item.iItem<int(wlVisible.size())) {
+                    const int index=wlVisible[item.iItem];
+                    if(index<0 && !item.iSubItem && -index<=int(wlHeaders.size())) {
+                        const auto& group=wlHeaders[-index-1];
+                        value=(WlCollapsed(group)?L"[+] ":L"[-] ")+group;
+                    } else if(index>=0 && index<int(wlTracks.size())) {
+                        const auto& t=wlTracks[index];
+                        switch(item.iSubItem) {
+                        case 0:value=L"   "+t.name;break;
+                        case 1:value=t.key;break;
+                        case 2:value=t.bpm>0?std::to_wstring(t.bpm):L"--";break;
+                        case 3:value=t.energy?wlLevels[t.energy]:L"--";break;
+                        }
+                    }
+                }
+                lstrcpynW(item.pszText,value.c_str(),item.cchTextMax);
+                return 0;
+            }
+            if(wlJob && (hdr->code==NM_DBLCLK || hdr->code==LVN_COLUMNCLICK)) return 0;
             if(hdr->code==LVN_COLUMNCLICK) {
                 const auto* click=reinterpret_cast<const NMLISTVIEW*>(lp);
                 const int column=click->iSubItem;
@@ -743,6 +868,11 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     }
     case WM_CLOSE:ShowWindow(hwnd,SW_HIDE);return 0;
     case WM_DESTROY:
+        KillTimer(hwnd,wlTimer);
+        if(wlJob) wlJob->cancel=true;
+        if(wlWorker.joinable()) wlWorker.join();
+        wlJob.reset();wlProgress=nullptr;
+        wlVisible.clear();wlHeaders.clear();
         if(wlBoldFont) {DeleteObject(wlBoldFont);wlBoldFont=nullptr;}
         wlWindow=nullptr;wlList=nullptr;wlPath=nullptr;wlKey=nullptr;
         wlBpm=nullptr;wlEnergy=nullptr;wlInfo=nullptr;
