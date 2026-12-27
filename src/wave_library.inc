@@ -55,6 +55,18 @@ LRESULT CALLBACK WlWheelChildProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
     if(msg==WM_MOUSEWHEEL) {WlScrollResults(wp);return 0;}
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
+// Repaint the viewport after native scrolling. With owner data, a partial
+// blit can leave stale subitems along either edge on classic Windows.
+LRESULT CALLBACK WlListProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR) {
+    if(msg!=WM_MOUSEWHEEL && msg!=WM_VSCROLL && msg!=WM_KEYDOWN &&
+       msg!=LVM_SCROLL && msg!=LVM_ENSUREVISIBLE)
+        return DefSubclassProc(hwnd,msg,wp,lp);
+    const int top=ListView_GetTopIndex(hwnd);
+    const LRESULT result=DefSubclassProc(hwnd,msg,wp,lp);
+    if(IsWindowVisible(hwnd) && top!=ListView_GetTopIndex(hwnd))
+        RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_NOCHILDREN);
+    return result;
+}
 void WlAttachWheel(HWND child) {
     if(child) SetWindowSubclass(child,WlWheelChildProc,1,0);
 }
@@ -391,7 +403,7 @@ void WlFoldersChanged() {
     wlSearchSubmitted=false;
     WlRebuild();
     if(wlInfo) SetWindowTextW(wlInfo,
-        L"Folders changed. Choose Camelot, BPM or Energy, then Search");
+        L"Folders changed. Set filters and click Search.");
 }
 // 0 = outside range, 1 = direct match, 2 = half/double-tempo match.
 // Always prefer the direct value when both representations are eligible.
@@ -498,16 +510,24 @@ void WlPaintProgress(const DRAWITEMSTRUCT& d) {
     if(!saved)return;
     SetBkMode(dc,TRANSPARENT);
     if(wlBoldFont) SelectObject(dc,wlBoldFont);
-    SetTextColor(dc,RGB(170,235,190));
-    RECT title{12,205,526,234},subtitle{12,263,526,290};
+    const LONG cx=(d.rcItem.left+d.rcItem.right)/2;
+    const LONG cy=(d.rcItem.top+d.rcItem.bottom)/2;
+    RECT title{6,cy-37,2*cx-6,cy-10},subtitle{6,cy+10,2*cx-6,cy+35};
+    SetTextColor(dc,RGB(255,222,75));
     DrawTextW(dc,j.cancel.load()?L"Cancelling...":labels[stage],-1,&title,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
-    RECT bar{69,244,469,252};
-    RectFill(dc,bar,RGB(46,49,59));
-    if(measured) bar.right=bar.left+LONG(400ULL*count/total);
-    else {bar.left+=std::abs(int(GetTickCount()/5%680)-340);bar.right=bar.left+60;}
-    RectFill(dc,bar,RGB(62,201,144));
+    // Recessed, segmented green meter, with a moving block during discovery.
+    RECT meter{cx-154,cy-7,cx+154,cy+7};
+    DrawEdge(dc,&meter,EDGE_SUNKEN,BF_RECT);
+    const int lit=measured?int(38ULL*count/total):0;
+    const int pos=std::abs(int((GetTickCount()/100)%66)-33);
+    for(int i=0;i<38;++i) {
+        const LONG x=cx-151+i*8;
+        RECT segment{x,cy-4,x+6,cy+4};
+        const bool on=measured?i<lit:(i>=pos && i<pos+5);
+        RectFill(dc,segment,on?RGB(0,235,0):RGB(0,50,0));
+    }
     if(g_font) SelectObject(dc,g_font);
-    SetTextColor(dc,RGB(190,195,213));
+    SetTextColor(dc,RGB(0,235,0));
     DrawTextW(dc,detail.c_str(),-1,&subtitle,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
     RestoreDC(dc,saved);
 }
@@ -707,32 +727,32 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     }
     case WM_CREATE: {
         wlPath=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",WlFolderSummary(wlFolders).c_str(),
-            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|ES_READONLY,12,13,333,26,hwnd,
+            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|ES_READONLY,8,9,244,26,hwnd,
             (HMENU)(INT_PTR)WL_PATH,g_plugin.hDllInstance,nullptr);
         auto makeButton=[&](int id,const wchar_t* label,int x,int y,int w){
             HWND h=CreateWindowExW(0,L"BUTTON",label,WS_CHILD|WS_VISIBLE|WS_TABSTOP,
                 x,y,w,27,hwnd,(HMENU)(INT_PTR)id,g_plugin.hDllInstance,nullptr);
             if(g_font) SendMessageW(h,WM_SETFONT,(WPARAM)g_font,TRUE);
         };
-        makeButton(WL_BROWSE,L"+",350,12,31);
-        makeButton(WL_FOLDERS,L"▼",386,12,31);
-        makeButton(WL_CLEAR,L"Clear",422,12,44);
-        makeButton(WL_REFRESH,L"Search",472,12,78);
+        makeButton(WL_BROWSE,L"+",256,8,27);
+        makeButton(WL_FOLDERS,L"▼",287,8,27);
+        makeButton(WL_CLEAR,L"Clear",318,8,46);
+        makeButton(WL_REFRESH,L"Search",368,8,64);
         CreateWindowExW(0,L"STATIC",L"Camelot",WS_CHILD|WS_VISIBLE,
-            12,52,73,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
+            8,46,70,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         wlKey=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",
-            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,87,48,64,25,hwnd,
+            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,80,42,52,25,hwnd,
             (HMENU)(INT_PTR)WL_KEY,g_plugin.hDllInstance,nullptr);
-        CreateWindowExW(0,L"STATIC",L"BPM (+/-10)",WS_CHILD|WS_VISIBLE,
-            166,52,109,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
+        CreateWindowExW(0,L"STATIC",L"BPM",WS_CHILD|WS_VISIBLE,
+            147,46,42,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         wlBpm=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",
-            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|ES_NUMBER,280,48,70,25,hwnd,
+            WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|ES_NUMBER,191,42,56,25,hwnd,
             (HMENU)(INT_PTR)WL_BPM,g_plugin.hDllInstance,nullptr);
         CreateWindowExW(0,L"STATIC",L"Energy",WS_CHILD|WS_VISIBLE,
-            365,52,68,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
+            262,46,60,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         wlEnergy=CreateWindowExW(0,L"COMBOBOX",L"",
             WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,
-            436,48,114,150,hwnd,(HMENU)(INT_PTR)WL_ENERGY,g_plugin.hDllInstance,nullptr);
+            324,42,108,150,hwnd,(HMENU)(INT_PTR)WL_ENERGY,g_plugin.hDllInstance,nullptr);
         if(wlEnergy){
             if(g_font)SendMessageW(wlEnergy,WM_SETFONT,(WPARAM)g_font,TRUE);
             for(auto label:wlLevels)SendMessageW(wlEnergy,CB_ADDSTRING,0,(LPARAM)label);
@@ -740,14 +760,15 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         wlList=CreateWindowExW(WS_EX_CLIENTEDGE,L"SysListView32",L"",
             WS_CHILD|WS_VISIBLE|LVS_REPORT|LVS_OWNERDATA|LVS_SHOWSELALWAYS|WS_TABSTOP,
-            12,88,538,530,hwnd,(HMENU)(INT_PTR)WL_LIST,g_plugin.hDllInstance,nullptr);
+            8,74,424,434,hwnd,(HMENU)(INT_PTR)WL_LIST,g_plugin.hDllInstance,nullptr);
         wlProgress=CreateWindowExW(WS_EX_CLIENTEDGE,L"STATIC",L"",WS_CHILD|SS_OWNERDRAW,
-            12,88,538,530,hwnd,(HMENU)(INT_PTR)3412,g_plugin.hDllInstance,nullptr);
+            8,74,424,434,hwnd,(HMENU)(INT_PTR)3412,g_plugin.hDllInstance,nullptr);
+        SetWindowSubclass(wlList,WlListProc,2,0);
         ListView_SetExtendedListViewStyle(wlList,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
         ListView_SetBkColor(wlList,RGB(0,0,0));
         ListView_SetTextBkColor(wlList,RGB(0,0,0));
         const wchar_t* columns[]={L"Track / Folder",L"Key",L"BPM",L"Energy"};
-        const int sizes[]={304,60,65,84};
+        const int sizes[]={225,48,52,72};
         for(int i=0;i<4;++i){
             LVCOLUMNW column{};column.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             column.pszText=const_cast<wchar_t*>(columns[i]);
@@ -763,10 +784,10 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         SendMessageW(wlList,WM_SETFONT,(WPARAM)(wlBoldFont?wlBoldFont:base),TRUE);
         for(HWND h:{wlPath,wlKey,wlBpm})
             if(h) SendMessageW(h,WM_SETFONT,(WPARAM)base,TRUE);
-        makeButton(WL_OPEN,L"Open Folder",12,633,126);
-        makeButton(WL_ADD,L"Add to Planner",146,633,143);
+        makeButton(WL_OPEN,L"Open Folder",8,515,126);
+        makeButton(WL_ADD,L"Add to Planner",289,515,143);
         wlInfo=CreateWindowExW(0,L"STATIC",L"Choose a folder and Search",
-            WS_CHILD|WS_VISIBLE,12,675,532,24,hwnd,(HMENU)(INT_PTR)WL_INFO,
+            WS_CHILD|WS_VISIBLE,8,549,424,22,hwnd,(HMENU)(INT_PTR)WL_INFO,
             g_plugin.hDllInstance,nullptr);
         if(g_font) SendMessageW(wlInfo,WM_SETFONT,(WPARAM)g_font,TRUE);
         // Route wheel events from focused controls to the result list.
@@ -860,7 +881,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                     draw->clrTextBk=RGB(0,0,0);
                     draw->clrText=header?RGB(165,210,151):
                         (alternate?RGB(255,230,85):RGB(0,219,0));
-                    return CDRF_NEWFONT;
+                    return CDRF_DODEFAULT;
                 }
             }
         }
@@ -894,9 +915,12 @@ void ShowWaveLibrary() {
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     cls.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);
     if(!RegisterClassExW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
+    const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
+    RECT frame{0,0,440,576};
+    AdjustWindowRectEx(&frame,style,FALSE,WS_EX_APPWINDOW);
     wlWindow=CreateWindowExW(WS_EX_APPWINDOW,cls.lpszClassName,L"WaveCue - Wave Catalogue",
-       WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
-       CW_USEDEFAULT,CW_USEDEFAULT,572,740,g_hwnd,nullptr,
+       style,
+       CW_USEDEFAULT,CW_USEDEFAULT,frame.right-frame.left,frame.bottom-frame.top,g_hwnd,nullptr,
        g_plugin.hDllInstance,nullptr);
     if(wlWindow) {
         ShowWindow(wlWindow,SW_SHOW);
