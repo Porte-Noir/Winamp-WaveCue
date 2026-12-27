@@ -428,6 +428,7 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 
 constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
 constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
+constexpr int ID_BLOCK_ARROW_SEEK=1249;
 constexpr int ID_EARLY_PAGE=1259;
 constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
 wavecue::WheelTiming wheelTiming;
@@ -444,6 +445,7 @@ constexpr TimingField timingFields[]={
     {L"PreviewSeekMs", L"Seek delay", &wavecue::WheelTiming::seek}
 };
 bool blockPlaylistDoubleClick=true;
+bool blockArrowSeek=false;
 HWND playlistWindow=nullptr;
 bool InPlaylist(HWND h) {
     return h && playlistWindow && (h==playlistWindow || IsChild(playlistWindow,h));
@@ -517,6 +519,7 @@ void EndProbe() {
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
     if(!WritePrivateProfileStringW(L"Navigation",L"BlockPlaylistDoubleClick",blockPlaylistDoubleClick?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Navigation",L"BlockArrowSeek",blockArrowSeek?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"ProtectWheelVolume",protectWheelVolume?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"Acceleration",accelerateWheel?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"ControlAPI",controlEnabled?L"1":L"0",file.c_str()) ||
@@ -541,6 +544,7 @@ void LoadPreview() {
     minStep=setting(L"MinStepMs",250,1,30000);
     maxStep=setting(L"MaxStepMs",15000,minStep,30000);
     blockPlaylistDoubleClick=setting(L"BlockPlaylistDoubleClick",1,0,1)!=0;
+    blockArrowSeek=setting(L"BlockArrowSeek",0,0,1)!=0;
     protectWheelVolume=setting(L"ProtectWheelVolume",1,0,1)!=0;
     mouseRapidStep=setting(L"MouseRapidStepMs",5950,1,30000);
     mouseRampMs=setting(L"MouseRampMs",220,100,1000);
@@ -1860,11 +1864,30 @@ void UpdateMouseRouting(bool enabled) {
     }
 }
 
+// Consume plain seek keys before Winamp translates accelerators. Leave
+// child controls (edits, sliders), menus and other tools in charge of arrows.
+bool BlockSeekKey(const MSG& msg) {
+    if(!blockArrowSeek || msg.message!=WM_KEYDOWN ||
+       (msg.wParam!=VK_LEFT && msg.wParam!=VK_RIGHT)) return false;
+    if(!msg.hwnd || (msg.hwnd!=g_winamp && msg.hwnd!=playlistWindow && msg.hwnd!=g_hwnd))
+        return false;
+    if((GetKeyState(VK_CONTROL)|GetKeyState(VK_SHIFT)|GetKeyState(VK_MENU)) & 0x8000)
+        return false;
+    GUITHREADINFO info{};
+    info.cbSize=sizeof(info);
+    return GetGUIThreadInfo(GetCurrentThreadId(),&info) &&
+        !(info.flags & (GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE|GUI_INMOVESIZE));
+}
+
 // Keep the thread-local fallback for Winamp messages and playlist protection.
 LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
     const auto result=CallNextHookEx(wheelHook,code,action,data);
     if(code!=HC_ACTION || action!=PM_REMOVE || !data || !g_hwnd) return result;
     auto& msg=*reinterpret_cast<MSG*>(data);
+    if(BlockSeekKey(msg)) {
+        msg.message=WM_NULL;
+        return result;
+    }
     // Keep the ordinary down/up pair so selection and dragging still work.
     if(msg.message==WM_LBUTTONDBLCLK && blockPlaylistDoubleClick && InPlaylist(msg.hwnd)) {
         msg.message=WM_LBUTTONDOWN;
@@ -3290,17 +3313,16 @@ void ShowPropertiesPage(int page) {
             L"Analyse automatiquement les nouveaux titres locaux.\r\n"
             L"Les fichiers deja en cache s'affichent immediatement.",
             237, 96, 415, 48);
-        AddPrefControl(SS_LEFT, L"STATIC", L"Playlist preloading", 218, 168, 420, 24);
-        AddPrefControl(SS_LEFT, L"STATIC",
-            L"Maximum : 30 titres locaux non analyses par lot.",
-            219, 200, 425, 24);
-        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Batch Load",
-            219, 238, 199, 29, ID_PREF_BATCH);
-        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Cancel",
-            429, 238, 100, 29, ID_PREF_BATCH_CANCEL);
-        g_batchProgressLabel = AddPrefControl(SS_LEFT, L"STATIC",
-            L"", 219, 280, 400, 24);
-        UpdatePropertiesProgress();
+        AddPrefControl(SS_LEFT,L"STATIC",L"Playback protection",218,168,420,24);
+        HWND guard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Block Winamp volume changes by mouse wheel",219,200,425,25,ID_PROTECT_VOLUME);
+        SendMessageW(guard,BM_SETCHECK,protectWheelVolume?BST_CHECKED:BST_UNCHECKED,0);
+        HWND clickGuard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Block double-click playback in Playlist Editor",219,233,425,25,ID_BLOCK_DOUBLE_CLICK);
+        SendMessageW(clickGuard,BM_SETCHECK,blockPlaylistDoubleClick?BST_CHECKED:BST_UNCHECKED,0);
+        HWND arrowGuard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Block seeking with Left / Right arrow keys",219,266,425,25,ID_BLOCK_ARROW_SEEK);
+        SendMessageW(arrowGuard,BM_SETCHECK,blockArrowSeek?BST_CHECKED:BST_UNCHECKED,0);
     } else if (page == 1) {
         AddPrefControl(SS_LEFT, L"STATIC", L"Analysis Preferences",
             218, 20, 420, 24);
@@ -3337,6 +3359,17 @@ void ShowPropertiesPage(int page) {
             219, 73, 427, 120);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Open Set Planner",
             219, 216, 205, 30, ID_PREF_PLANNER_OPEN);
+        AddPrefControl(SS_LEFT, L"STATIC", L"Playlist preloading", 218, 268, 420, 24);
+        AddPrefControl(SS_LEFT, L"STATIC",
+            L"Maximum : 30 titres locaux non analyses par lot.",
+            219, 300, 425, 24);
+        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Batch Load",
+            219, 338, 199, 29, ID_PREF_BATCH);
+        AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Cancel",
+            429, 338, 100, 29, ID_PREF_BATCH_CANCEL);
+        g_batchProgressLabel = AddPrefControl(SS_LEFT, L"STATIC",
+            L"", 219, 380, 400, 24);
+        UpdatePropertiesProgress();
     } else if (page == 4) {
         WlLoadRoot();
         WlLoadIndexFolders();
@@ -3423,16 +3456,10 @@ void ShowPropertiesPage(int page) {
         HWND apiBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
             L"Enable local control API (experimental)",219,67,425,25,ID_CONTROL);
         SendMessageW(apiBox,BM_SETCHECK,controlEnabled?BST_CHECKED:BST_UNCHECKED,0);
-        HWND guard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Block Winamp volume changes by mouse wheel",219,151,425,25,ID_PROTECT_VOLUME);
-        SendMessageW(guard,BM_SETCHECK,protectWheelVolume?BST_CHECKED:BST_UNCHECKED,0);
-        HWND clickGuard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
-            L"Block double-click playback in Playlist Editor",219,184,425,25,ID_BLOCK_DOUBLE_CLICK);
-        SendMessageW(clickGuard,BM_SETCHECK,blockPlaylistDoubleClick?BST_CHECKED:BST_UNCHECKED,0);
         AddPrefControl(SS_LEFT,L"STATIC",L"Enable only on a trusted desktop.",237,98,408,24);
         AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
             L"Winamp input routing available.":
-            L"Warning: wheel routing or protection unavailable.",219,217,430,24);
+            L"Warning: wheel routing or protection unavailable.",219,151,430,24);
     } else if(page==7) {
         AddPrefControl(SS_LEFT,L"STATIC",L"Early Cue-In",218,20,420,24);
         HWND early=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
@@ -3509,9 +3536,10 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             navigation.direction=0;
             return 0;
         }
-        if((id==ID_ACCEL || id==ID_CONTROL || id==ID_PROTECT_VOLUME || id==ID_BLOCK_DOUBLE_CLICK) && HIWORD(wparam)==BN_CLICKED) {
+        if((id==ID_ACCEL || id==ID_CONTROL || id==ID_PROTECT_VOLUME || id==ID_BLOCK_DOUBLE_CLICK || id==ID_BLOCK_ARROW_SEEK) && HIWORD(wparam)==BN_CLICKED) {
             const bool checked=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
             if(id==ID_BLOCK_DOUBLE_CLICK) blockPlaylistDoubleClick=checked;
+            else if(id==ID_BLOCK_ARROW_SEEK) blockArrowSeek=checked;
             else if(id==ID_PROTECT_VOLUME) protectWheelVolume=checked;
             else if(id==ID_CONTROL) controlEnabled=checked;
             else { accelerateWheel=checked; navigation.direction=0; EnableWindow(GetDlgItem(hwnd,ID_WHEEL_STEP),!checked); }
