@@ -2,8 +2,14 @@
 // Reads unified .meta caches; never analyzes audio.
 constexpr int WL_LIST=3400, WL_PATH=3401, WL_BROWSE=3402, WL_REFRESH=3403,
               WL_KEY=3404, WL_BPM=3405, WL_OPEN=3406, WL_ADD=3407,
-              WL_INFO=3408, WL_FOLDERS=3409, WL_CLEAR=3410, WL_ENERGY=3411;
+              WL_INFO=3408, WL_FOLDERS=3409, WL_CLEAR=3410, WL_ENERGY=3411,
+              WL_PROGRESS=3412, WL_FULLSCREEN=3413;
 constexpr UINT WM_WL_READY=WM_APP+84;
+constexpr DWORD wlWindowStyle=WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN;
+constexpr int wlMinWidth=440, wlMinHeight=280, wlInitialHeight=576;
+bool wlFullScreen=false;
+WINDOWPLACEMENT wlWindowedPlacement{sizeof(WINDOWPLACEMENT)};
+void WlToggleFullScreen();
 struct LibraryTrack {
     std::wstring path, name, folder, key;
     int bpm=-1;
@@ -38,6 +44,11 @@ int wlWheelRemainder=0;
 
 // Keep scrolling the results even when an edit field or button has focus.
 // Windows 7 often routes mouse-wheel messages to the focused child.
+bool WlHandleViewKey(WPARAM wp, LPARAM lp) {
+    if(wp!=VK_F11 && !(wp==VK_ESCAPE && wlFullScreen)) return false;
+    if(!(lp & (1LL<<30))) WlToggleFullScreen();
+    return true;
+}
 void WlScrollResults(WPARAM wp) {
     if(!wlList || !IsWindow(wlList)) return;
     wlWheelRemainder+=GET_WHEEL_DELTA_WPARAM(wp);
@@ -51,13 +62,15 @@ void WlScrollResults(WPARAM wp) {
     ListView_Scroll(wlList,0,-ticks*rowHeight*3);
 }
 LRESULT CALLBACK WlWheelChildProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
-                                  UINT_PTR,DWORD_PTR) {
-    if(msg==WM_MOUSEWHEEL) {WlScrollResults(wp);return 0;}
+                                  UINT_PTR,DWORD_PTR wheelPassthrough) {
+    if(msg==WM_KEYDOWN && WlHandleViewKey(wp,lp)) return 0;
+    if(msg==WM_MOUSEWHEEL && !wheelPassthrough) {WlScrollResults(wp);return 0;}
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
 // Repaint the viewport after native scrolling. With owner data, a partial
 // blit can leave stale subitems along either edge on classic Windows.
 LRESULT CALLBACK WlListProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR) {
+    if(msg==WM_KEYDOWN && WlHandleViewKey(wp,lp)) return 0;
     if(msg!=WM_MOUSEWHEEL && msg!=WM_VSCROLL && msg!=WM_KEYDOWN &&
        msg!=LVM_SCROLL && msg!=LVM_ENSUREVISIBLE)
         return DefSubclassProc(hwnd,msg,wp,lp);
@@ -692,13 +705,98 @@ void WlAddToPlanner() {
     spRows.insert(spRows.begin()+insert,std::move(row));
     SpRender(insert,true);
 }
+// Window sizing stays on the UI thread. Moving the list and the loading
+// overlay never starts a search or changes the in-memory catalogue.
+void WlLayout(HWND hwnd) {
+    if(!wlList || !wlProgress || !wlInfo || !wlPath) return;
+    RECT r{};
+    GetClientRect(hwnd,&r);
+    const int w=r.right, h=r.bottom;
+    if(w<wlMinWidth || h<wlMinHeight) return;
+    RECT before{};
+    GetWindowRect(wlList,&before);
+    const int listWidth=w-16, listHeight=h-142;
+    const bool widthChanged=before.right-before.left!=listWidth;
+    const struct { HWND control; int x,y,w,h; } moves[]={
+        {wlPath,8,9,w-196,26},
+        {GetDlgItem(hwnd,WL_BROWSE),w-184,8,27,27},
+        {GetDlgItem(hwnd,WL_FOLDERS),w-153,8,27,27},
+        {GetDlgItem(hwnd,WL_CLEAR),w-122,8,46,27},
+        {GetDlgItem(hwnd,WL_REFRESH),w-72,8,64,27},
+        {wlList,8,74,listWidth,listHeight},
+        {wlProgress,8,74,listWidth,listHeight},
+        {GetDlgItem(hwnd,WL_OPEN),8,h-61,126,27},
+        {GetDlgItem(hwnd,WL_FULLSCREEN),w/2-77,h-61,138,27},
+        {GetDlgItem(hwnd,WL_ADD),w-151,h-61,143,27},
+        {wlInfo,8,h-27,w-16,22}
+    };
+    HDWP batch=BeginDeferWindowPos(static_cast<int>(sizeof(moves)/sizeof(moves[0])));
+    for(const auto& m:moves) {
+        if(batch) batch=DeferWindowPos(batch,m.control,nullptr,m.x,m.y,m.w,m.h,
+            SWP_NOZORDER|SWP_NOACTIVATE);
+    }
+    if(batch) EndDeferWindowPos(batch);
+    else for(const auto& m:moves)
+        MoveWindow(m.control,m.x,m.y,m.w,m.h,TRUE);
+    if(widthChanged) {
+        const int other=ListView_GetColumnWidth(wlList,1)+
+            ListView_GetColumnWidth(wlList,2)+ListView_GetColumnWidth(wlList,3);
+        // Keep room for a vertical scroll bar even when loading an empty list.
+        const int first=std::max(140,listWidth-other-2*GetSystemMetrics(SM_CXEDGE)
+            -GetSystemMetrics(SM_CXVSCROLL)-2);
+        ListView_SetColumnWidth(wlList,0,first);
+    }
+    InvalidateRect(wlProgress,nullptr,FALSE);
+}
+void WlToggleFullScreen() {
+    if(!wlWindow || !IsWindow(wlWindow) || IsIconic(wlWindow)) return;
+    HWND hwnd=wlWindow;
+    if(!wlFullScreen) {
+        MONITORINFO mon{sizeof(MONITORINFO)};
+        if(!GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mon)) return;
+        wlWindowedPlacement.length=sizeof(wlWindowedPlacement);
+        if(!GetWindowPlacement(hwnd,&wlWindowedPlacement)) return;
+        if(IsZoomed(hwnd)) ShowWindow(hwnd,SW_RESTORE);
+        wlFullScreen=true;
+        const LONG_PTR style=GetWindowLongPtrW(hwnd,GWL_STYLE);
+        SetWindowLongPtrW(hwnd,GWL_STYLE,(style&~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW))|WS_POPUP);
+        const RECT& m=mon.rcMonitor;
+        SetWindowPos(hwnd,HWND_TOP,m.left,m.top,m.right-m.left,m.bottom-m.top,
+            SWP_FRAMECHANGED|SWP_NOACTIVATE);
+    } else {
+        wlFullScreen=false;
+        const LONG_PTR style=GetWindowLongPtrW(hwnd,GWL_STYLE);
+        SetWindowLongPtrW(hwnd,GWL_STYLE,(style&~static_cast<LONG_PTR>(WS_POPUP))|wlWindowStyle);
+        SetWindowPos(hwnd,nullptr,0,0,0,0,
+            SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
+        SetWindowPlacement(hwnd,&wlWindowedPlacement);
+    }
+    SetDlgItemTextW(hwnd,WL_FULLSCREEN,wlFullScreen?L"Exit full screen":L"Full screen (F11)");
+    WlLayout(hwnd);
+}
 LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     switch(msg) {
+    case WM_GETMINMAXINFO: {
+        auto* limits=reinterpret_cast<MINMAXINFO*>(lp);
+        RECT minRect{0,0,wlMinWidth,wlMinHeight};
+        AdjustWindowRectEx(&minRect,wlWindowStyle,FALSE,WS_EX_APPWINDOW);
+        if(!wlFullScreen) {
+            limits->ptMinTrackSize.x=std::max(limits->ptMinTrackSize.x,minRect.right-minRect.left);
+            limits->ptMinTrackSize.y=std::max(limits->ptMinTrackSize.y,minRect.bottom-minRect.top);
+        }
+        return 0;
+    }
+    case WM_SIZE:
+        if(wp!=SIZE_MINIMIZED) WlLayout(hwnd);
+        return 0;
+    case WM_KEYDOWN:
+        if(WlHandleViewKey(wp,lp)) return 0;
+        break;
     case WM_TIMER:
         if(wp==wlTimer){ WlTick();return 0; }
         break;
     case WM_DRAWITEM:
-        if(wp==3412){ WlPaintProgress(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE; }
+        if(wp==WL_PROGRESS){ WlPaintProgress(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE; }
         break;
     case WM_MOUSEWHEEL:
         WlScrollResults(wp);
@@ -762,7 +860,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             WS_CHILD|WS_VISIBLE|LVS_REPORT|LVS_OWNERDATA|LVS_SHOWSELALWAYS|WS_TABSTOP,
             8,74,424,434,hwnd,(HMENU)(INT_PTR)WL_LIST,g_plugin.hDllInstance,nullptr);
         wlProgress=CreateWindowExW(WS_EX_CLIENTEDGE,L"STATIC",L"",WS_CHILD|SS_OWNERDRAW,
-            8,74,424,434,hwnd,(HMENU)(INT_PTR)3412,g_plugin.hDllInstance,nullptr);
+            8,74,424,434,hwnd,(HMENU)(INT_PTR)WL_PROGRESS,g_plugin.hDllInstance,nullptr);
         SetWindowSubclass(wlList,WlListProc,2,0);
         ListView_SetExtendedListViewStyle(wlList,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
         ListView_SetBkColor(wlList,RGB(0,0,0));
@@ -785,6 +883,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         for(HWND h:{wlPath,wlKey,wlBpm})
             if(h) SendMessageW(h,WM_SETFONT,(WPARAM)base,TRUE);
         makeButton(WL_OPEN,L"Open Folder",8,515,126);
+        makeButton(WL_FULLSCREEN,L"Full screen (F11)",143,515,138);
         makeButton(WL_ADD,L"Add to Planner",289,515,143);
         wlInfo=CreateWindowExW(0,L"STATIC",L"Choose a folder and Search",
             WS_CHILD|WS_VISIBLE,8,549,424,22,hwnd,(HMENU)(INT_PTR)WL_INFO,
@@ -792,11 +891,18 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(g_font) SendMessageW(wlInfo,WM_SETFONT,(WPARAM)g_font,TRUE);
         // Route wheel events from focused controls to the result list.
         for(HWND child=GetWindow(hwnd,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
-            if(child!=wlList && child!=wlEnergy) WlAttachWheel(child);
+            if(child!=wlList) {
+                if(child==wlEnergy) SetWindowSubclass(child,WlWheelChildProc,1,1);
+                else WlAttachWheel(child);
+            }
+        WlLayout(hwnd);
         return 0;
     }
     case WM_COMMAND: {
         const int id=LOWORD(wp);
+        if(id==WL_FULLSCREEN && HIWORD(wp)==BN_CLICKED) {
+            WlToggleFullScreen();return 0;
+        }
         if(wlJob) {
             if(id==WL_REFRESH) wlJob->cancel=true;
             return 0;
@@ -887,7 +993,9 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         break;
     }
-    case WM_CLOSE:ShowWindow(hwnd,SW_HIDE);return 0;
+    case WM_CLOSE:
+        if(wlFullScreen) WlToggleFullScreen();
+        ShowWindow(hwnd,SW_HIDE);return 0;
     case WM_DESTROY:
         KillTimer(hwnd,wlTimer);
         if(wlJob) wlJob->cancel=true;
@@ -895,6 +1003,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         wlJob.reset();wlProgress=nullptr;
         wlVisible.clear();wlHeaders.clear();
         if(wlBoldFont) {DeleteObject(wlBoldFont);wlBoldFont=nullptr;}
+        wlFullScreen=false;
         wlWindow=nullptr;wlList=nullptr;wlPath=nullptr;wlKey=nullptr;
         wlBpm=nullptr;wlEnergy=nullptr;wlInfo=nullptr;
         wlTracks.clear();
@@ -905,7 +1014,8 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
 }
 void ShowWaveLibrary() {
     if(wlWindow && IsWindow(wlWindow)) {
-        ShowWindow(wlWindow,SW_RESTORE);SetForegroundWindow(wlWindow);return;
+        ShowWindow(wlWindow,IsIconic(wlWindow)?SW_RESTORE:SW_SHOW);
+        SetForegroundWindow(wlWindow);return;
     }
     WlLoadRoot();
     WNDCLASSEXW cls{};cls.cbSize=sizeof(cls);
@@ -915,8 +1025,8 @@ void ShowWaveLibrary() {
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     cls.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);
     if(!RegisterClassExW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
-    const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
-    RECT frame{0,0,440,576};
+    const DWORD style=wlWindowStyle;
+    RECT frame{0,0,wlMinWidth,wlInitialHeight};
     AdjustWindowRectEx(&frame,style,FALSE,WS_EX_APPWINDOW);
     wlWindow=CreateWindowExW(WS_EX_APPWINDOW,cls.lpszClassName,L"WaveCue - Wave Catalogue",
        style,
