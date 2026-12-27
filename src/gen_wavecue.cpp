@@ -2057,15 +2057,22 @@ void Layout(int width, int height) {
         x += bw + (width<758 && b.id!=BUTTON_AUTO ? 4 : 7);
     }
 
-    // Keep the duration beside its stopwatch, with PREVIEW to their left.
-    const int clockLeft = right - 28;
-    const int readoutRight = clockLeft - 7;
-    const int readoutLeft = readoutRight - 135;
-    // x includes the normal seven-pixel gap after AUTO IN/OUT.
-    constexpr int previewWidth = 107;
-    g_playlistClockCompact = readoutLeft - 20 - previewWidth < x + 17;
-    const int previewRight = g_playlistClockCompact ? clockLeft - 16 : readoutLeft - 20;
-    const int previewLeft = previewRight - previewWidth;
+    const int iconRight=x-7; // Exclude the trailing gap after AUTO IN/OUT.
+    const int available=right-iconRight-7;
+    const bool shortTools=available<260;
+    const bool narrow=available<153;
+    const int toolsWidth=narrow?131:shortTools?153:260;
+    const int libraryWidth=narrow?70:shortTools?85:138;
+    // Align PREVIEW with the planner. When the footer abbreviates its
+    // buttons, leave room for the stopwatch and put the total above it.
+    const int plannerLeft=right-toolsWidth;
+    const int clockLeft=right-28;
+    constexpr int previewWidth=107;
+    const int previewLeft=std::min(plannerLeft,clockLeft-7-previewWidth);
+    const int previewRight=previewLeft+previewWidth;
+    const int readoutLeft=previewRight+8;
+    const int readoutRight=clockLeft-7;
+    g_playlistClockCompact=shortTools;
     g_buttons.push_back({BUTTON_PREVIEW, {previewLeft, 281, previewRight, 309},
         L"PREVIEW", !g_selectedPath.empty() && !!g_wave});
     g_buttons.push_back({BUTTON_PLAYLIST_TOTAL, {clockLeft, 281, right, 309}, L"", true});
@@ -2076,14 +2083,8 @@ void Layout(int width, int height) {
         g_playlistClockLabel = {readoutLeft, 249, readoutRight, 278};
         g_playlistClockValue = {readoutLeft, 281, readoutRight, 309};
     }
-    const int iconRight=x-7; // Exclude the trailing gap after AUTO IN/OUT.
     g_buttons.push_back({BUTTON_LOOP_MODULE,{iconRight-iconWidth,loopTop,iconRight,loopBottom},L"",true});
-    const int available=right-iconRight-7;
-    const bool shortTools=available<260;
-    const bool narrow=available<153;
-    const int toolsWidth=narrow?131:shortTools?153:260;
-    const int libraryWidth=narrow?70:shortTools?85:138;
-    g_buttons.push_back({ID_PREF_PLANNER_OPEN,{right-toolsWidth,height-39,right-libraryWidth-7,height-11},
+    g_buttons.push_back({ID_PREF_PLANNER_OPEN,{plannerLeft,height-39,right-libraryWidth-7,height-11},
         narrow?L"PLAN":shortTools?L"PLANNER":L"SET PLANNER",true});
     g_buttons.push_back({ID_PREF_LIBRARY_OPEN,{right-libraryWidth,height-39,right,height-11},
         narrow?L"LIBRARY":shortTools?L"CATALOGUE":L"WAVE CATALOGUE",true});
