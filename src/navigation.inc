@@ -36,6 +36,16 @@ bool PlaceCursorCue(bool start, int64_t ms) {
                         wavecue::set_end(g_cues,ms,PlotDuration());
     if(ok) {
         ClearMarker();
+        g_cues.auto_apply=true;
+        if(!g_selectedPath.empty() && EqualPaths(g_selectedPath,g_playingPath)) {
+            // Editing behind the playhead must not immediately skip the live track.
+            auto position=g_playheadMs;
+            if(g_winamp && g_cues.end_ms>=0) {
+                const auto now=SendMessageW(g_winamp,WM_WA_IPC,0,IPC_GETOUTPUTTIME);
+                if(now>=0) position=now;
+            }
+            g_skipSent=g_cues.end_ms>=0 && position>=g_cues.end_ms;
+        }
         CommitCues();
         g_status=L"Repere sauvegarde : "+TimeLabel(ms);
     } else g_status=L"Repere invalide ou trop proche d'un autre cue.";

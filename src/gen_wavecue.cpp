@@ -132,6 +132,7 @@ bool g_autoAnalyzeSelection = false;
 bool g_showBpm = true, g_showKey = true, g_normalizeRms = true;
 std::atomic<bool> g_analyzeBpm{true}, g_analyzeKey{true};
 std::wstring g_lastAnalysisMetrics = L"Aucune analyse mesuree pendant cette session.";
+std::wstring g_analysisFooter = L"No analysis yet this session.";
 std::vector<HWND> g_propertyPageControls;
 HBRUSH g_propertiesBrush = nullptr;
 constexpr int BATCH_LIMIT = 30;
@@ -2924,7 +2925,6 @@ void ClickPlot(POINT pt) {
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return;
     }
-    bool ok = true;
     if(g_mode==ModeLoopIn || g_mode==ModeLoopOut) {
         if(PlaceLoop(g_mode==ModeLoopIn,ms)) g_mode=ModeNone;
         return;
@@ -2943,28 +2943,19 @@ void ClickPlot(POINT pt) {
         InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
     }
-    if (g_mode == ModeStart) {
-        ok = wavecue::set_start(g_cues, ms, PlotDuration());
-    } else if (g_mode == ModeEnd) {
-        ok = wavecue::set_end(g_cues, ms, PlotDuration());
-    } else {
-        if (MarkAtX(pt.x)) {
-            g_dragging = true;
-            g_moved = false;
-            g_down = pt;
-            SetCapture(g_hwnd);
-        } else {
-            ClearMarker();
-            g_status.clear();
-        }
-        InvalidateRect(g_hwnd, nullptr, FALSE);
+    if (g_mode == ModeStart || g_mode == ModeEnd) {
+        if (PlaceCursorCue(g_mode == ModeStart, ms)) g_mode = ModeNone;
         return;
     }
-    if (ok) {
-        CommitCues();
-        g_status = L"Repere sauvegarde : " + TimeLabel(ms);
-        g_mode = ModeNone;
-    } else g_status = L"Repere invalide ou trop proche d'un autre cue.";
+    if (MarkAtX(pt.x)) {
+        g_dragging = true;
+        g_moved = false;
+        g_down = pt;
+        SetCapture(g_hwnd);
+    } else {
+        ClearMarker();
+        g_status.clear();
+    }
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -2984,6 +2975,16 @@ std::wstring AnalysisMetrics(const WaveData& wave, const Task& task) {
     const std::wstring bpm = !task.doBpm ? L"desactive" :
         wave.fromCache && wave.bpmMs == 0 ? L"en cache" :
         std::to_wstring(wave.bpmMs) + L" ms";
+    // Keep the full two-line diagnostic for the waveform status area.
+    auto shortTime=[](bool enabled, bool cached, auto ms) -> std::wstring {
+        if(!enabled) return L"off";
+        if(cached) return L"cache";
+        return std::to_wstring(ms)+L"ms";
+    };
+    g_analysisFooter=L"RMS "+shortTime(true,wave.fromCache,wave.decodeMs)
+        +L" | Key "+shortTime(task.doKey,wave.fromCache && wave.keyMs==0,wave.keyMs)
+        +L" | BPM "+shortTime(task.doBpm,wave.fromCache && wave.bpmMs==0,wave.bpmMs)
+        +(task.doEnergy ? (wave.energyScore ? L" | E OK" : L" | E --") : L" | E off");
     return origin + L" | Decode : " + decode +
         L"\r\nKeyFinder : " + key + L" | BTrack : " + bpm +
         (task.doEnergy ? (wave.energyScore ? L" | E: OK" : L" | E: --") : L"");
@@ -2991,7 +2992,7 @@ std::wstring AnalysisMetrics(const WaveData& wave, const Task& task) {
 
 void UpdateAnalysisMetricsLabel() {
     if (g_analysisMetricsLabel && IsWindow(g_analysisMetricsLabel))
-        SetWindowTextW(g_analysisMetricsLabel, g_lastAnalysisMetrics.c_str());
+        SetWindowTextW(g_analysisMetricsLabel, g_analysisFooter.c_str());
 }
 
 void SaveAutoAnalyzePreference() {
@@ -3326,29 +3327,26 @@ void ShowPropertiesPage(int page) {
     } else if (page == 1) {
         AddPrefControl(SS_LEFT, L"STATIC", L"Analysis Preferences",
             218, 20, 420, 24);
-        AddPrefControl(SS_LEFT, L"STATIC", L"Waveform / RMS", 219, 62, 423, 23);
-        HWND rms = AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP, L"BUTTON",
-            L"Amplify quiet waveforms (display only)", 219, 96, 423, 25, ID_PREF_RMS_GAIN);
-        SendMessageW(rms, BM_SETCHECK, g_normalizeRms ? BST_CHECKED : BST_UNCHECKED, 0);
-        AddPrefControl(SS_LEFT, L"STATIC",
-            L"RMS envelope: 50 ms. Playback volume stays unchanged.",
-            235, 127, 421, 24);
-        AddPrefControl(SS_LEFT, L"STATIC", L"Musical key", 219, 166, 423, 23);
-        HWND key = AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP, L"BUTTON",
-            L"Analyze Key (Camelot)", 219, 200, 423, 25, ID_PREF_SHOW_KEY);
-        SendMessageW(key, BM_SETCHECK, g_showKey ? BST_CHECKED : BST_UNCHECKED, 0);
-        AddPrefControl(SS_LEFT, L"STATIC",
-            L"Skipped when disabled; prior cached keys remain available.",
-            235, 231, 423, 22);
-        AddPrefControl(SS_LEFT, L"STATIC", L"Tempo analysis", 219, 274, 423, 23);
-        HWND bpm = AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP, L"BUTTON",
-            L"Analyze BPM (BTrack)", 219, 308, 423, 25, ID_PREF_SHOW_BPM);
-        SendMessageW(bpm, BM_SETCHECK, g_showBpm ? BST_CHECKED : BST_UNCHECKED, 0);
-        HWND energyBox=AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP,L"BUTTON",
-            L"Analyze Energy (V3) - cache for Set Planner",219,339,423,25,ID_PREF_ENERGY);
-        SendMessageW(energyBox,BM_SETCHECK,g_energyEnabled.load()?BST_CHECKED:BST_UNCHECKED,0);
-        g_analysisMetricsLabel = AddPrefControl(SS_LEFT, L"STATIC",
-            g_lastAnalysisMetrics.c_str(), 219, 370, 425, 48);
+        auto option=[](int y, int id, bool enabled, const wchar_t* title, const wchar_t* detail) {
+            HWND box=AddPrefControl(BS_AUTOCHECKBOX | WS_TABSTOP,L"BUTTON",
+                title,219,y,423,25,id);
+            SendMessageW(box,BM_SETCHECK,enabled?BST_CHECKED:BST_UNCHECKED,0);
+            AddPrefControl(SS_LEFT,L"STATIC",detail,238,y+28,410,43);
+        };
+        option(62,ID_PREF_RMS_GAIN,g_normalizeRms,L"Amplify quiet waveforms (RMS)",
+            L"Boosts the waveform display only. Playback volume stays unchanged.");
+        option(148,ID_PREF_SHOW_KEY,g_showKey,L"Analyze musical key (Camelot)",
+            L"Detects the key for harmonic mixing. Previously cached keys remain available.");
+        option(234,ID_PREF_SHOW_BPM,g_showBpm,L"Analyze tempo (BPM)",
+            L"Uses BTrack to estimate the tempo for Set Planner and Wave Catalogue.");
+        option(320,ID_PREF_ENERGY,g_energyEnabled.load(),L"Analyze energy (Low / Medium / High)",
+            L"Caches energy for Wave Catalogue. Set Planner ranks tracks relative to the current set.");
+        RECT client{};
+        GetClientRect(g_propertiesHwnd,&client);
+        g_analysisMetricsLabel=AddPrefControl(SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS,
+            L"STATIC",g_analysisFooter.c_str(),218,client.bottom-54,client.right-354,29);
+        if(g_analysisMetricsLabel && g_loopFont)
+            SendMessageW(g_analysisMetricsLabel,WM_SETFONT,(WPARAM)g_loopFont,TRUE);
     } else if (page == 2) {
         AddPrefControl(SS_LEFT, L"STATIC", L"Set Planner", 218, 20, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
