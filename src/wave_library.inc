@@ -3,7 +3,7 @@
 constexpr int WL_LIST=3400, WL_PATH=3401, WL_BROWSE=3402, WL_REFRESH=3403,
               WL_KEY=3404, WL_BPM=3405, WL_OPEN=3406, WL_ADD=3407,
               WL_INFO=3408, WL_FOLDERS=3409, WL_CLEAR=3410, WL_ENERGY=3411,
-              WL_PROGRESS=3412, WL_FULLSCREEN=3413;
+              WL_PROGRESS=3412;
 constexpr UINT WM_WL_READY=WM_APP+84;
 constexpr DWORD wlWindowStyle=WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN;
 constexpr int wlMinWidth=440, wlMinHeight=280, wlInitialHeight=576;
@@ -726,7 +726,6 @@ void WlLayout(HWND hwnd) {
         {wlList,8,74,listWidth,listHeight},
         {wlProgress,8,74,listWidth,listHeight},
         {GetDlgItem(hwnd,WL_OPEN),8,h-61,126,27},
-        {GetDlgItem(hwnd,WL_FULLSCREEN),w/2-77,h-61,138,27},
         {GetDlgItem(hwnd,WL_ADD),w-151,h-61,143,27},
         {wlInfo,8,h-27,w-16,22}
     };
@@ -771,7 +770,6 @@ void WlToggleFullScreen() {
             SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
         SetWindowPlacement(hwnd,&wlWindowedPlacement);
     }
-    SetDlgItemTextW(hwnd,WL_FULLSCREEN,wlFullScreen?L"Exit full screen":L"Full screen (F11)");
     WlLayout(hwnd);
 }
 LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
@@ -883,7 +881,6 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         for(HWND h:{wlPath,wlKey,wlBpm})
             if(h) SendMessageW(h,WM_SETFONT,(WPARAM)base,TRUE);
         makeButton(WL_OPEN,L"Open Folder",8,515,126);
-        makeButton(WL_FULLSCREEN,L"Full screen (F11)",143,515,138);
         makeButton(WL_ADD,L"Add to Planner",289,515,143);
         wlInfo=CreateWindowExW(0,L"STATIC",L"Choose a folder and Search",
             WS_CHILD|WS_VISIBLE,8,549,424,22,hwnd,(HMENU)(INT_PTR)WL_INFO,
@@ -900,9 +897,6 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     }
     case WM_COMMAND: {
         const int id=LOWORD(wp);
-        if(id==WL_FULLSCREEN && HIWORD(wp)==BN_CLICKED) {
-            WlToggleFullScreen();return 0;
-        }
         if(wlJob) {
             if(id==WL_REFRESH) wlJob->cancel=true;
             return 0;
