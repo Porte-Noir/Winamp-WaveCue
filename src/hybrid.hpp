@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// WaveCue Energy V3 — Original concept, research and perceptual calibration by Porte-Noir (2026).
+// Additional term under GNU GPLv3 section 7(b): when conveying copies or
+// modified versions containing Porte-Noir's contributions to this file,
+// preserve the attribution above in the corresponding source.
 // WaveCue experimental V3, GPL-3.0-or-later.
 // Input for Spectrum: normalized stereo PCM, 20 kHz, hop 400, window 1024.
 // One instance per track, call Init before Frame. Caller supplies a full frame.

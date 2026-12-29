@@ -85,6 +85,12 @@ The **combined plugin DLL is distributed under GNU GPL version 3**, because GPL-
 
 Every official binary ZIP is accompanied by a **matching corresponding-source ZIP** with libraries, build scripts and source. See [docs/SOURCE_BUILD.md](docs/SOURCE_BUILD.md). Source for the generated binary is available for download alongside the executable.
 
+### WaveCue Energy V3 attribution
+
+> WaveCue Energy V3 — Original concept, research and perceptual calibration by Porte-Noir (2026).
+
+Under section 7(b) of the [GNU GPLv3](LICENSE), when distributing copies or modified versions containing Porte-Noir’s contributions to [hybrid.hpp](src/hybrid.hpp) or [energy_probe.hpp](src/energy_probe.hpp), preserve this credit in the corresponding source. This term applies only to those contributions. It requires no splash screen or in-app credit.
+
 ## Credits
 
 **Concept, direction, testing and validation:** Porte-Noir  
