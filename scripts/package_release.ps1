@@ -32,6 +32,11 @@ Copy-Item 'build/Release/gen_wavecue.dll' $binaryRoot
 Copy-Item 'build/Release/BUILD-INFO.txt' $binaryRoot
 Copy-Item 'build/Release/SHA256SUMS.txt' (Join-Path $binaryRoot 'DLL-SHA256SUMS.txt')
 if ($Version -eq 'v1.0.0-rc2') { Copy-Item 'docs/RELEASE_NOTES_RC2.md' $binaryRoot }
+if ($Version -eq 'v1.0.0-rc3') {
+  foreach ($doc in @('RELEASE_NOTES_RC3.md','ENERGY_ANALYSIS.md','CONTROL_API.md','EARLY_CUE_IN.md','SET_PLANNER_LIVE.md','SOURCE_BUILD.md')) {
+    Copy-Item (Join-Path 'docs' $doc) $binaryRoot
+  }
+}
 if ($Version -eq 'v1.0.0-beta') {
   foreach ($doc in @('RELEASE_NOTES_BETA.md','ENERGY_ANALYSIS.md','CONTROL_API.md','EARLY_CUE_IN.md')) {
     Copy-Item (Join-Path 'docs' $doc) $binaryRoot

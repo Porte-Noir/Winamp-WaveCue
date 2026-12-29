@@ -1,9 +1,9 @@
 # Building WaveCue and the Corresponding Source
 
-The official RC2 download offers **two adjacent packages**:
+The official RC3 download offers **two adjacent packages**:
 
-- WaveCue-v1.0.0-rc2-win32.zip — DLL and user-facing license and installation files
-- WaveCue-v1.0.0-rc2-source.zip — corresponding sources, upstream dependencies, build recipes and patches
+- WaveCue-v1.0.0-rc3-win32.zip — DLL and user-facing license and installation files
+- WaveCue-v1.0.0-rc3-source.zip — corresponding sources, upstream dependencies, build recipes and patches
 
 The *corresponding-source ZIP* is required because the source archives generated automatically by GitHub omit the third-party code that the build fetches. The source ZIP contains the actual WaveCue source commit and these third-party sources:
 

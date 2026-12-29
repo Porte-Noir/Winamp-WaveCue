@@ -10,7 +10,7 @@ Energy is a subjective DJ preparation aid. WaveCue calculates a continuous ordin
 - `src/hybrid.hpp`: ten additional descriptors from stereo PCM at 20 kHz, FFT windows of 1,024 samples with a 400-sample hop. The retained V3 score is a fixed weighted sum of 15 inputs, obtained from a 40/60 blend of the V1 and V2 pairwise models. Coefficients and input ordering are defined in this header. No direct BPM multiplier.
 - `src/energy_stream.hpp`: streaming resampling and accumulation, using the decoded audio path.
 - `src/energy_cache.inc`: separate .wfc.energy record with file size, modification stamp, model version, validity and raw score. Atomic replacement; stale, corrupt or non-finite records are rejected. Update the model/cache version if score semantics change.
-- `src/energy_lamps.hpp`: fixed thresholds 10.144690088308888 and 11.074640113862625 (tertiles of the 200-track calibration pool); unavailable = 0, Low = 1, Medium = 2, High = 3. The experimental Live build uses blue (#0040FF), green (#00FF00) and magenta (#FE01F1) respectively for Low, Medium and High. Unavailable scores retain the unlit lens.
+- `src/energy_lamps.hpp`: fixed thresholds 10.144690088308888 and 11.074640113862625 (tertiles of the 200-track calibration pool); unavailable = 0, Low = 1, Medium = 2, High = 3. RC3 uses blue (#0040FF), green (#00FF00) and magenta (#FE01F1) respectively for Low, Medium and High. Unavailable scores retain the unlit lens.
 - `src/set_planner.inc`, `src/planner_search.hpp`: relative tiers and position targets; protected transitions, locks and harmonic constraints remain part of the objective. Smooth requires a measured Medium between opposite extremes unless the arrival matches an explicit target. Unknowns cannot hide a jump.
 - `src/wave_library.inc`: fixed-tier catalogue filter and revision-aware refresh.
 
@@ -31,13 +31,28 @@ Adaptive high-band suppression conditioned on attacks was tested at four strengt
 
 All four resulted in 70/94 on the reserved subset. V3 is retained. Further research should evaluate genuinely complementary rhythmic measurements on unseen tracks, preserve a baseline, and measure both overall accuracy and extreme inversions. The 12-track bench measured 8.17 s for the initial prototype and 1.26 s for the optimized FFT bench, not a verified end-to-end plugin latency. The target is under three seconds per track on the user's hardware; measure cold and warm cache performance.
 
+## RC3 listening study
+
+A second questionnaire paired 162 selected tracks with each other and with older reference tracks. The DJ completed 300 comparisons. Nine ties were set aside. Two answers changed after listening again. The following counts use those revisions.
+
+| Comparison group | V3 agreements | Decisions |
+| --- | ---: | ---: |
+| Calibration | 166 | 233 |
+| Reserved, within the new selection | 34 | 43 |
+| Reserved, against reference tracks | 13 | 15 |
+| Total | 213 | 291 |
+
+Across the 291 decisions, V3 agreed on 49 of 51 pairs spanning Low and High, 107 of 116 across adjacent tiers and 57 of 99 within one tier. These groups use the fixed thresholds above. Several comparisons share tracks and all reflect one DJ's preferences.
+
+A separate research scanner measured seven additional features in each of four frequency bands across 826 files. On the 58 decisive reserved comparisons, the rhythm/timbre model that favored the stronger dimension matched 45 choices, the lighter blend matched 48 and V3 matched 47. A one-choice lead for the lighter blend gives little evidence of a reliable improvement. RC3 keeps V3. The extra 28 measurements remain outside the plug-in.
+
 ## Tests and maintenance
 
 Portable focused tests are in tests/energy_integration.cpp (stream and target priorities), tests/energy_cache.cpp (cache validity), tests/energy_lamps.cpp (thresholds), and tests/smooth.cpp (constraints and target exceptions). Run them with assertions enabled. Build Win32 with the usual Windows workflow. Preserve the single-DLL installation, optional analysis, existing cues, and playback responsiveness. Test MP3, FLAC, M4A, OGG, AIFF, unusual Unicode names, decode errors, and large catalogue indexing. Do not infer energy when analysis was unavailable.
 
 The creator's raw questionnaire, track metadata, external screenshots and research archive are retained privately. They are not part of the public GPL source package. No claim of priority over other open-source music analysis projects is made.
 
-## Experimental Live branch — unusually high or low energy
+## Unusually high or low energy
 
 A yellow warning triangle appears beside High or Low in the Energy column.
 With at least eight measured active tracks, the planner flags scores whose

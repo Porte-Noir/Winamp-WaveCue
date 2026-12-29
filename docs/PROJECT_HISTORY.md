@@ -18,8 +18,13 @@ The philosophy remains simple: modernize Winamp while preserving the qualities t
 
 **Technology supports the DJ. Artistic decisions remain human.**
 
+## From RC2 to RC3
+
+Porte-Noir tested the intensity model by comparing tracks in pairs. The resulting Energy V3 score helps shape the progression of a set. The catalogue uses a common scale across folders, while Set Planner adapts its levels to the tracks in the set. Build #346 brought the multi-track catalogue workflow together with Live planning and the playback controls used in RC3.
+
 ## Credits
 
 - Concept, project direction, testing and validation: **Porte-Noir**
 - AI-assisted development: **ChatGPT (OpenAI)**
-- License: **MIT** (see [LICENSE](../LICENSE))
+- Energy V3 concept, research and perceptual calibration by **Porte-Noir (2026)**, with analysis, simulations and implementation assistance from **Poe (ChatGPT, OpenAI)**.
+- Combined plug-in license **GNU GPLv3**. Original MIT terms are preserved in the LICENSES directory.
