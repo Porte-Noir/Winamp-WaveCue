@@ -96,6 +96,8 @@ Under section 7(b) of the [GNU GPLv3](LICENSE), when distributing copies or modi
 **Concept, direction, testing and validation:** Porte-Noir  
 **AI-assisted development:** ChatGPT (OpenAI)
 
+For WaveCue Energy V3, Poe (OpenAI’s ChatGPT) assisted with data analysis, simulations and implementation.
+
 Read [the story behind WaveCue](docs/PROJECT_HISTORY.md).
 
 ## Finding WaveCue

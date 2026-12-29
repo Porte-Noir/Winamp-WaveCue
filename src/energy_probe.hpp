@@ -3,6 +3,8 @@
 // Additional term under GNU GPLv3 section 7(b): when conveying copies or
 // modified versions containing Porte-Noir's contributions to this file,
 // preserve the attribution above in the corresponding source.
+//
+// WaveCue Energy V3: Poe (OpenAI ChatGPT) assisted with data analysis, simulations and implementation.
 // WaveCue research prototype. GPL-3.0-or-later, see repository LICENSE.
 // Offline-only; no playback hooks. The coefficients are engineering guesses,
 // not trained on a reference corpus. All amplitudes are finite normalized PCM.
