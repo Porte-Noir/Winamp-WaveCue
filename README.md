@@ -18,9 +18,32 @@ WaveCue is a free, open-source General Purpose plug-in for classic Winamp. Prepa
 
 RC3 is the recommended release candidate. The separate Beta download follows the beta branch. WaveCue is an independent community project with no affiliation to Winamp.
 
-### Listening tests
+## How Porte-Noir developed Energy V3
 
-Porte-Noir calibrated the intensity scale through paired listening sessions. In a follow-up questionnaire, Energy V3 agreed with 213 of 291 decisive choices, including 49 of 51 comparisons between Low and High. Tracks in the same tier were harder to distinguish (57 of 99). These results describe one DJ’s preferences. [Read the study and its limitations](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/ENERGY_ANALYSIS.md#rc3-listening-study).
+RC3 is the first WaveCue release candidate to include energy analysis. It grew out of a decision Porte-Noir already made by ear when planning a set. **Which of these two tracks feels more intense?** Getting that order right matters most when a quiet passage leads into a peak.
+
+Porte-Noir started with 200 tracks and made 490 decisive, non-repeated listening choices. The first model measured attacks, the balance of bass and treble, and sound density. The second added ten measurements, including how the spectrum changes over time and what happens during the loudest 15 seconds. V3 blends the two models and keeps BPM separate.
+
+### What a blues track revealed
+
+One blues recording sounded forceful to Porte-Noir but landed near the quiet end of the scale. Among 162 tracks, it had the **fourth-lowest** spectral change across the full mix. Looking at the highs alone, it ranked in the **top 25** for spectral change. A prominent bass part could be masking activity higher up.
+
+That discrepancy prompted a fresh scan of **826 files**. The research tool measured seven characteristics independently in four frequency bands. Porte-Noir also completed **300 more listening comparisons**, including nine ties, and revisited two decisions after a second listen.
+
+| Listening round | V3 agreed with the DJ | Low vs. High pairs only |
+| --- | ---: | ---: |
+| Original development set | 377 / 490 | 126 / 131 |
+| Follow-up set | 213 / 291 | 49 / 51 |
+
+These figures describe one DJ’s judgments. In the follow-up, V3 matched just 57 of 99 choices within the same tier. That makes the score most useful for shaping the broad rise and fall of a set. Close calls still reward a listen.
+
+### Why RC3 kept V3
+
+On 58 decisive comparisons held back for evaluation, V3 matched 47 choices. Two alternatives combining rhythm and timbre matched 45 and 48. The best gained one decision, too little to justify a more complex model. The 28 extra measurements remain in the research tool.
+
+Performance mattered too. On the same 12 tracks, optimizing the FFT brought average research benchmark time from 8.17 to 1.26 seconds per track. Actual scan time in Winamp depends on the decoder, hardware and cache.
+
+[Read the analysis methods, listening results and limitations](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/ENERGY_ANALYSIS.md)
 
 ## Screenshots
 
