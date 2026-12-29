@@ -686,23 +686,33 @@ void WlOpenFolder() {
     }
 }
 void WlAddToPlanner() {
-    const int index=WlSelectedTrack();
-    if(index<0 || index>=(int)wlTracks.size()) return;
-    const auto& found=wlTracks[index];
+    if(!wlList) return;
+    // Ctrl/Shift selection is native. Walk it in display order, skipping folder headers.
+    std::vector<int> selected;
+    for(int row=ListView_GetNextItem(wlList,-1,LVNI_SELECTED);
+        row>=0 && row<(int)wlVisible.size();
+        row=ListView_GetNextItem(wlList,row,LVNI_SELECTED)) {
+        const int index=wlVisible[row];
+        if(index>=0 && index<(int)wlTracks.size()) selected.push_back(index);
+    }
+    if(selected.empty()) return;
     ShowSetPlanner();
     if(!spWindow || !IsWindow(spWindow)) return;
-    PlannerRow row;
-    row.path=found.path;
-    row.title=found.name;
-    row.key=found.key;
-    row.bpm=found.bpm;
-    row.rawEnergy=found.rawEnergy;
-    row.originalIndex=-1;
     SpSnapshot();
     int insert=(int)spRows.size();
     for(int i=0;i<(int)spRows.size();++i)
         if(spRows[i].type==2) {insert=i;break;}
-    spRows.insert(spRows.begin()+insert,std::move(row));
+    // Make room once, before the reserve, and undo the whole batch together.
+    auto dest=spRows.insert(spRows.begin()+insert,selected.size(),PlannerRow{});
+    for(int index:selected) {
+        const auto& found=wlTracks[index];
+        dest->path=found.path;
+        dest->title=found.name;
+        dest->key=found.key;
+        dest->bpm=found.bpm;
+        dest->rawEnergy=found.rawEnergy;
+        ++dest;
+    }
     SpRender(insert,true);
 }
 // Window sizing stays on the UI thread. Moving the list and the loading
