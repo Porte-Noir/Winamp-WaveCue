@@ -51,6 +51,21 @@ int main(){
     fclose(legacy);
     assert(ReadEnergy(task,score,&k) && !k && score==11.2);
     assert(!ReadEnergy(task,score,&k,true));
+    // Cache records from the previous 11.500 cutoff. Keep the V3 score;
+    // request K1 only for an old record that is now in the candidate band.
+    for(double v:{11.49999,11.500,11.50696014,11.74999,11.750,12.0}){
+        legacy=nullptr;
+        if(_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") || !legacy)return 4;
+        const bool oldTested=v<11.500;
+        EnergyRecord old{stamp.size,stamp.modified,v,oldTested?0x57450401u:0x57450301u,oldTested?2u:1u};
+        fwrite(&old,sizeof old,1,legacy);
+        fclose(legacy);
+        assert(ReadEnergy(task,score,&k) && score==v && k==oldTested);
+        const bool needsNew=v>=11.500 && v<11.750;
+        assert(ReadEnergy(task,score,&k,true)==!needsNew && score==v);
+        SaveEnergy(task,v,false);
+        assert(ReadEnergy(task,score,&k,true) && score==v && !k);
+    }
     fs::resize_file(temp/"cache.energy",4);assert(!ReadEnergy(task,score));
     fs::remove_all(temp);
 }

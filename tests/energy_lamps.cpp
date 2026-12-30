@@ -7,7 +7,9 @@ int main(){
     assert(level(std::numeric_limits<double>::infinity())==0);
     assert(level(9.72699)==1 && level(9.727)==2 && level(10.04399)==2);
     assert(level(10.044)==3 && level(11.06999,true)==3);
-    assert(level(11.070)==4 && level(11.49999)==4 && level(11.5)==5);
-    assert(level(11.070,true)==5 && !candidate(11.5));
+    assert(level(11.070)==4 && level(11.5)==4 && level(11.74999)==4 && level(11.75)==5);
+    assert(level(11.50696014)==4 && level(11.50696014,true)==5);
+    assert(candidate(11.5) && candidate(11.74999) && !candidate(11.75));
+    assert(level(11.070,true)==5 && !candidate(11.75));
     assert(lens(1,0)==1 && lens(1,1)==0 && lens(5,1)==4);
 }
