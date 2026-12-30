@@ -31,6 +31,17 @@ jobs:
           # Build the static dependencies from source instead of restoring binaries.
           # Their actual source trees must be available for the GPL archive.
           "VCPKG_BINARY_SOURCES=clear" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Fetch pinned SQLite amalgamation (public domain)
+        shell: pwsh
+        run: |
+          $url = "https://www.sqlite.org/2026/sqlite-amalgamation-3510300.zip"
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/sqlite.zip"
+          Expand-Archive "$env:RUNNER_TEMP/sqlite.zip" "$env:RUNNER_TEMP/sqlite" -Force
+          $source = Join-Path "$env:RUNNER_TEMP/sqlite" "sqlite-amalgamation-3510300"
+          $actual = python -c "import hashlib,sys; print(hashlib.sha3_256(open(sys.argv[1],'rb').read()).hexdigest())" "$source/sqlite3.c"
+          if ($actual.Trim() -ne '32d5424f97e0a7fc5ed2f6335afbb58be4e0298bd7117a34e39d345ff13d859e') { throw "SQLite source checksum mismatch" }
+          New-Item -ItemType Directory -Force third_party/sqlite | Out-Null
+          Copy-Item "$source/sqlite3.c","$source/sqlite3.h","$source/sqlite3ext.h" third_party/sqlite
       - name: Fetch pinned dr_flac decoder
         shell: pwsh
         run: |
@@ -48,6 +59,15 @@ jobs:
         run: |
           git clone --quiet https://github.com/mixxxdj/libkeyfinder.git third_party/libkeyfinder
           git -C third_party/libkeyfinder checkout --quiet 941e517ebf853c2153a8b9d6efcc0c729199aa0b
+      - name: Serialize FFTW plan destruction in KeyFinder
+        shell: pwsh
+        run: |
+          $path = "third_party/libkeyfinder/src/fftadapter.cpp"
+          $source = Get-Content -Raw $path
+          $old = 'fftw_destroy_plan(priv->plan);'
+          if ([regex]::Matches($source,[regex]::Escape($old)).Count -ne 2) { throw "KeyFinder FFTW destructor changed" }
+          $source = $source.Replace($old,'{ std::lock_guard<std::mutex> lock(fftwPlanMutex); fftw_destroy_plan(priv->plan); }')
+          Set-Content -Path $path -Value $source -Encoding utf8
       - name: Provide Ninja 1.13.2 from PyPI for vcpkg
         shell: pwsh
         run: |

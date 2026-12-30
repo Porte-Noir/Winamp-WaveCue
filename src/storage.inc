@@ -115,18 +115,33 @@ constexpr uint32_t CACHE_MAGIC = 0x45554357u;
 constexpr uint32_t RMS_CACHE_VERSION = 5; // BPM enabled, re-analyze constructor-only diagnostic caches
 
 // Keep each track's original/alternative tempo preference independent from analysis.
+#define WAVECUE_SQLITE_CACHE 1
 #include "energy_cache.inc"
+#undef WAVECUE_SQLITE_CACHE
 std::wstring BpmChoicePath(const std::wstring& path) { return CachePath(path) + L".fast"; }
 bool ReadBpmChoice(const std::wstring& path) {
+    if(path.empty())return false;
+    const bool db=g_metadataDb.ready();
+    const auto id=wavecue::path_hash(path);
+    if(db){
+        const auto row=g_metadataDb.read(id);
+        if(row.hasTempo)return row.alternate;
+        if(!g_legacyCache)return false;
+    }
     FILE* f = nullptr;
     if (path.empty() || _wfopen_s(&f, BpmChoicePath(path).c_str(), L"rb") != 0 || !f)
         return false;
     const int c = fgetc(f);
     fclose(f);
+    if(db && (c=='0' || c=='1'))g_metadataDb.writeTempo(id,c=='1',true);
     return c == '1';
 }
 void WriteBpmChoice(const std::wstring& path, bool alternative) {
     if (path.empty()) return;
+    if(g_metadataDb.ready()){
+        g_metadataDb.writeTempo(wavecue::path_hash(path),alternative);
+        return;
+    }
     const std::wstring dest = BpmChoicePath(path);
     const std::wstring temp = dest + L".tmp";
     FILE* f = nullptr;
@@ -150,6 +165,17 @@ bool ValidTrackMetadata(int key, int bpm) {
 bool ReadTrackMetadata(const Task& task,int& key,int& bpm) {
     key=-2;
     bpm=-2;
+    const bool db=g_metadataDb.ready();
+    const auto id=wavecue::path_hash(task.path);
+    if(db){
+        const auto row=g_metadataDb.read(id);
+        if(row.hasMeta){
+            if(row.meta.size!=task.stamp.size || row.meta.modified!=task.stamp.modified ||
+               !ValidTrackMetadata(row.key,row.bpm))return false;
+            key=row.key;bpm=row.bpm;return true;
+        }
+        if(!g_legacyCache)return false;
+    }
     FILE* f=nullptr;
     if(_wfopen_s(&f,MetadataPath(task.path).c_str(),L"rb")!=0 || !f)
         return false;
@@ -163,6 +189,7 @@ bool ReadTrackMetadata(const Task& task,int& key,int& bpm) {
        !ValidTrackMetadata(k,b)) return false;
     key=k;
     bpm=b;
+    if(db)g_metadataDb.writeMeta(id,{task.stamp.size,task.stamp.modified},k,b,true);
     return true;
 }
 int ReadKeyCache(const Task& task) {
@@ -181,6 +208,10 @@ void WriteTrackMetadata(const Task& task,int key,int bpm) {
     if(bpm==-2) bpm=currentBpm;
     if(key==-2 && bpm==-2) return;
     if(key==currentKey && bpm==currentBpm) return;
+    if(g_metadataDb.ready()){
+        g_metadataDb.writeMeta(wavecue::path_hash(task.path),{stamp.size,stamp.modified},key,bpm);
+        return;
+    }
     const auto target=MetadataPath(task.path),temporary=target+L".tmp";
     FILE* f=nullptr;
     if(_wfopen_s(&f,temporary.c_str(),L"wb")!=0 || !f) return;

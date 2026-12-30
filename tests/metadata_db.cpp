@@ -1,0 +1,113 @@
+#include "../src/metadata_db.hpp"
+#include <cassert>
+#include <chrono>
+#include <filesystem>
+#include <thread>
+#include <vector>
+#include <cmath>
+using wavecue::cache::Database;
+#include "../src/core.hpp"
+#include "../src/energy_lamps.hpp"
+#include <optional>
+#include <cstdio>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+int _wfopen_s(FILE** f,const wchar_t* p,const wchar_t* m){
+    *f=fopen(std::filesystem::path(p).c_str(),m[0]=='r'?"rb":"wb");return !*f;
+}
+int GetCurrentProcessId(){return 1;}
+constexpr int MOVEFILE_REPLACE_EXISTING=1,MOVEFILE_WRITE_THROUGH=8;
+bool MoveFileExW(const wchar_t* a,const wchar_t* b,int){std::filesystem::rename(a,b);return true;}
+void DeleteFileW(const wchar_t* a){std::filesystem::remove(a);}
+#endif
+struct FileStamp{uint64_t size,modified;};
+struct Task{std::wstring path;FileStamp stamp;};
+FileStamp stamp{123,456};
+bool ReadFileStamp(const std::wstring&,FileStamp& out){out=stamp;return true;}
+std::wstring CachePath(const std::wstring& path){return path;}
+Database g_metadataDb;
+bool g_legacyCache=true;
+uint64_t g_energyRevision=0;
+#define WAVECUE_SQLITE_CACHE 1
+#include "../src/energy_cache.inc"
+#undef WAVECUE_SQLITE_CACHE
+int main(){
+    const auto dir=std::filesystem::temp_directory_path()/("wavecue-db-"+std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    assert(std::filesystem::create_directory(dir));
+    const auto path=dir/"metadata.sqlite3";
+    Database db;
+#ifdef _WIN32
+    assert(db.openUtf16(path.c_str()));
+#else
+    assert(db.openUtf8(path.c_str()));
+#endif
+    assert(db.ready()&&!db.read(1).hasMeta);
+    // A migrated record may fill an empty column, never override a newer row.
+    assert(db.writeMeta(1,{10,20},4,120,true));
+    assert(db.writeMeta(1,{99,88},7,140,true));
+    assert(db.read(1).meta.size==10&&db.read(1).key==4);
+    assert(db.writeEnergy(1,{10,20},10.82,0x57450403u,3,true));
+    assert(db.writeEnergy(1,{10,20},8.0,0x57450301u,1,true));
+    assert(db.writeTempo(1,true));assert(db.writeTempo(1,false,true));
+    auto row=db.read(1);assert(row.hasEnergy&&row.score==10.82&&row.valid==3&&row.alternate);
+    assert(db.writeMeta(1,{10,20},-2,130));row=db.read(1);assert(row.key==4&&row.bpm==130);
+    assert(db.writeMeta(1,{11,21},-2,140));row=db.read(1);assert(row.key==-2&&row.bpm==140);
+    assert(row.energy.size==10&&row.energy.modified==20&&row.alternate);
+    assert(db.writeEnergy(2,{3,4},0,0x57450301u,0));assert(db.read(2).hasEnergy&&!db.read(2).valid);
+    // Eight simultaneous independent writers and readers.
+    constexpr int count=1000;
+    std::vector<std::thread> writers;
+    for(int slot=0;slot<8;++slot)writers.emplace_back([&,slot]{
+        for(int n=0;n<count;++n){
+            const uint64_t id=0x8000000000000000ULL+slot*count+n;
+            assert(db.writeMeta(id,{123,456},n%24,120+slot));
+            assert(db.writeEnergy(id,{123,456},9.0+slot/10.,0x57450403u,1));
+            auto r=db.read(id);assert(r.hasMeta&&r.hasEnergy&&r.key==n%24&&r.bpm==120+slot);
+            assert(r.score==9.0+slot/10.&&r.energy.modified==456);
+        }
+    });
+    for(auto& thread:writers)thread.join();
+    assert(db.errors()==0);db.close();
+#ifdef _WIN32
+    assert(db.openUtf16(path.c_str()));
+#else
+    assert(db.openUtf8(path.c_str()));
+#endif
+    assert(db.read(1).alternate&&db.read(1).valid==3);
+    for(int slot=0;slot<8;++slot)for(int n=0;n<count;++n){
+        const uint64_t id=0x8000000000000000ULL+slot*count+n;
+        auto r=db.read(id);assert(r.hasMeta&&r.hasEnergy&&r.bpm==120+slot&&r.key==n%24);
+    }
+    db.close();
+    // Exercise the production energy-cache adapter with a real legacy record.
+    const auto migrationPath=dir/"migration.sqlite3";
+#ifdef _WIN32
+    assert(g_metadataDb.openUtf16(migrationPath.c_str()));
+#else
+    assert(g_metadataDb.openUtf8(migrationPath.c_str()));
+#endif
+    const auto source=dir/"legacy-track";
+    Task task{source.wstring(),stamp};
+    const auto old=task.path+L".energy";
+    FILE* f=nullptr;assert(!_wfopen_s(&f,old.c_str(),L"wb") && f);
+    const EnergyRecord legacy{stamp.size,stamp.modified,10.85,0x57450403u,3};
+    assert(fwrite(&legacy,sizeof legacy,1,f)==1);fclose(f);
+    std::optional<double> score;unsigned char k=0;
+    assert(ReadEnergy(task,score,&k,true)&&score==10.85&&k==2);
+    assert(g_metadataDb.read(wavecue::path_hash(task.path)).valid==3);
+    SaveEnergy(task,9.5,1);assert(ReadEnergy(task,score,&k,true)&&score==9.5&&k==1);
+    assert(std::filesystem::exists(std::filesystem::path(old)));
+    // Legacy source is untouched, even when new analysis supersedes it.
+    assert(!_wfopen_s(&f,old.c_str(),L"rb")&&f);
+    EnergyRecord observed{};assert(fread(&observed,sizeof observed,1,f)==1);fclose(f);
+    assert(observed.score==10.85&&observed.valid==3);
+    ++stamp.modified;task.stamp=stamp;assert(!ReadEnergy(task,score,&k,true));
+    SaveEnergy(task,{});assert(ReadEnergy(task,score,&k,true)&&!score&&k==0);
+    g_metadataDb.close();
+    std::filesystem::remove_all(dir);
+}

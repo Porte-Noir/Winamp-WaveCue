@@ -7,11 +7,28 @@ struct EnergyRecord {
 bool ReadEnergy(const Task& t,std::optional<double>& value,unsigned char* promoted=nullptr,bool needK1=false) {
     if(promoted)*promoted=false;
     value.reset();
+    EnergyRecord rec{};
+    bool ok=false;
+#ifdef WAVECUE_SQLITE_CACHE
+    const bool db=g_metadataDb.ready();
+    const auto id=wavecue::path_hash(t.path);
+    bool fromLegacy=false;
+    if(db){
+        const auto row=g_metadataDb.read(id);
+        if(row.hasEnergy){
+            rec={row.energy.size,row.energy.modified,row.score,row.version,row.valid};ok=true;
+        } else if(!g_legacyCache)return false;
+    }
+    if(!ok){
+#endif
     FILE* f=nullptr;
     if(_wfopen_s(&f,(CachePath(t.path)+L".energy").c_str(),L"rb") || !f)return false;
-    EnergyRecord rec{};
-    bool ok=fread(&rec,sizeof rec,1,f)==1 && fgetc(f)==EOF;
+    ok=fread(&rec,sizeof rec,1,f)==1 && fgetc(f)==EOF;
     fclose(f);
+#ifdef WAVECUE_SQLITE_CACHE
+        fromLegacy=ok && db;
+    }
+#endif
     // Read existing scores until the audio is reindexed. Legacy records
     // below High lack the descriptors needed for direct promotion.
     const bool legacy=rec.version==0x57450301;
@@ -19,6 +36,9 @@ bool ReadEnergy(const Task& t,std::optional<double>& value,unsigned char* promot
     if(!ok || (!legacy && !direct && rec.version!=0x57450401 && rec.version!=0x57450402) ||
        rec.valid>(legacy?1u:direct?3u:2u) || rec.size!=t.stamp.size ||
        rec.modified!=t.stamp.modified || !std::isfinite(rec.score))return false;
+#ifdef WAVECUE_SQLITE_CACHE
+    if(fromLegacy)g_metadataDb.writeEnergy(id,{rec.size,rec.modified},rec.score,rec.version,rec.valid,true);
+#endif
     if(rec.valid)value=rec.score;
     if(needK1 && rec.valid &&
        ((!direct && rec.score<wavecue::lamps::HighLimit) ||
@@ -37,6 +57,13 @@ void SaveEnergy(const Task& t,const std::optional<double>& value,unsigned char p
     EnergyRecord rec{current.size,current.modified,value.value_or(0.),
                      below?0x57450403u:high?0x57450401u:0x57450301u,
                      direct?3u:ordinary?2u:value?1u:0u};
+#ifdef WAVECUE_SQLITE_CACHE
+    if(g_metadataDb.ready()){
+        if(g_metadataDb.writeEnergy(wavecue::path_hash(t.path),{rec.size,rec.modified},rec.score,rec.version,rec.valid))
+            ++g_energyRevision;
+        return;
+    }
+#endif
     auto dest=CachePath(t.path)+L".energy",tmp=dest+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
     FILE* f=nullptr;
     if(_wfopen_s(&f,tmp.c_str(),L"wb")||!f)return;

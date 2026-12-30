@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(WinampWaveCue LANGUAGES CXX)
+project(WinampWaveCue LANGUAGES C CXX)
 
 if(NOT WIN32)
   message(FATAL_ERROR "Le plugin se compile uniquement sous Windows.")
@@ -30,11 +30,16 @@ target_include_directories(wavecue_btrack PUBLIC
 target_compile_definitions(wavecue_btrack PUBLIC USE_FFTW PRIVATE _USE_MATH_DEFINES)
 target_link_libraries(wavecue_btrack PUBLIC
   ${FFTW3_LIBRARY} ${LIBSAMPLERATE_LIBRARY})
+# SQLite amalgamation, pinned and checksum-checked by the Windows workflow.
+add_library(wavecue_sqlite STATIC third_party/sqlite/sqlite3.c)
+target_include_directories(wavecue_sqlite PUBLIC third_party/sqlite)
+target_compile_definitions(wavecue_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1
+  WINVER=0x0601 _WIN32_WINNT=0x0601)
 enable_language(RC)
 add_library(gen_wavecue SHARED src/gen_wavecue.cpp src/wavecue_version.rc)
 target_compile_features(gen_wavecue PRIVATE cxx_std_17)
 target_compile_definitions(gen_wavecue PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX WINVER=0x0601 _WIN32_WINNT=0x0601)
-target_link_libraries(gen_wavecue PRIVATE mfplat mfreadwrite mfuuid ole32 shell32 gdi32 user32 comctl32 keyfinder wavecue_btrack)
+target_link_libraries(gen_wavecue PRIVATE mfplat mfreadwrite mfuuid ole32 shell32 gdi32 user32 comctl32 keyfinder wavecue_btrack wavecue_sqlite)
 if(MSVC)
   target_compile_options(gen_wavecue PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/EHsc;/utf-8>")
 endif()
@@ -88,3 +93,15 @@ foreach(check IN ITEMS energy_cache energy_integration energy_lamps smooth plann
   endif()
   add_test(NAME wavecue_${check} COMMAND wavecue_${check}_tests)
 endforeach()
+
+
+add_executable(wavecue_metadata_db_tests tests/metadata_db.cpp)
+target_compile_features(wavecue_metadata_db_tests PRIVATE cxx_std_17)
+target_link_libraries(wavecue_metadata_db_tests PRIVATE wavecue_sqlite)
+if(MSVC)
+  target_compile_options(wavecue_metadata_db_tests PRIVATE /UNDEBUG /utf-8)
+else()
+  target_compile_options(wavecue_metadata_db_tests PRIVATE -UNDEBUG)
+endif()
+add_test(NAME wavecue_metadata_db COMMAND wavecue_metadata_db_tests)
+set_tests_properties(wavecue_metadata_db PROPERTIES TIMEOUT 120)

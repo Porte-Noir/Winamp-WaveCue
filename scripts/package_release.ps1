@@ -79,7 +79,7 @@ foreach ($decoder in @('dr_flac.h','stb_vorbis.c')) {
 }
 $third = Join-Path $sourceRoot 'third_party'
 New-Item -ItemType Directory -Force -Path $third | Out-Null
-foreach ($component in @('libkeyfinder','BTrack')) {
+foreach ($component in @('libkeyfinder','BTrack','sqlite')) {
   $original = Join-Path 'third_party' $component
   if (-not (Test-Path $original)) { throw "Third-party source missing: $original" }
   Copy-Item $original (Join-Path $third $component) -Recurse -Force
@@ -118,6 +118,7 @@ libKeyFinder: 941e517ebf853c2153a8b9d6efcc0c729199aa0b
 BTrack: 9d6127618a5679e9caa74c594b88f1d74f0e035f (patched by workflow)
 dr_flac: 4ffbded724cc3e3d2838eebca70858bf5984385a
 stb_vorbis: 1ee679ca2ef753a528db5ba6801e1067b40481b8
+SQLite: 3.51.3 (pinned amalgamation; public domain)
 
 For rebuild instructions and full licensing details, read
 docs/SOURCE_BUILD.md and THIRD_PARTY_NOTICES.md.

@@ -8,7 +8,8 @@ The official RC3 download offers **two adjacent packages**:
 The *corresponding-source ZIP* is required because the source archives generated automatically by GitHub omit the third-party code that the build fetches. The source ZIP contains the actual WaveCue source commit and these third-party sources:
 
 - dr_flac and stb_vorbis at pinned revisions
-- libKeyFinder and BTrack at pinned revisions, including the MSVC BTrack source modifications
+- SQLite 3.51.3 amalgamation (for the experimental Turbo Index branch)
+- libKeyFinder and BTrack at pinned revisions, including the FFTW planner synchronization and MSVC BTrack source modifications
 - FFTW3 and libsamplerate from vcpkg's unpacked source trees (actual installed versions recorded in SOURCE_MANIFEST.txt)
 - the vcpkg port recipes and patches, CMake file, workflow and source manifest
 

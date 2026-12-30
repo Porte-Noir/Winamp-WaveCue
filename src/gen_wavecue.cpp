@@ -45,6 +45,7 @@
 #include "control_v1.hpp"
 #include "preview_audio.hpp"
 #include "core.hpp"
+#include "metadata_db.hpp"
 #include "energy_stream.hpp"
 #include "energy_lamps.hpp"
 #include "planner_search.hpp"
@@ -53,6 +54,8 @@
 #include "live_plan.hpp"
 #include "harmonic_probe.hpp"
 #include "BTrack.h"
+// Share the planner mutex already used by libKeyFinder.
+namespace KeyFinder { extern std::mutex fftwPlanMutex; }
 #define DR_FLAC_IMPLEMENTATION
 #include "dr_flac.h"
 // Ogg Vorbis, decoded in the background without changing Winamp playback.
@@ -118,6 +121,7 @@ using wavecue::Cues;
 // Plugin state on the Winamp/UI thread.
 HWND g_hwnd = nullptr;
 HWND g_propertiesHwnd = nullptr;
+HWND tuWindow = nullptr;
 constexpr UINT ID_PROPERTIES_MENU = 0x1F10;
 constexpr int ID_PROPERTIES_CLOSE = 1101;
 constexpr int ID_PREF_ENERGY=1299;
@@ -148,6 +152,8 @@ HFONT g_bigFont = nullptr;
 HBRUSH g_lcdDotBrush = nullptr; // cached Winamp-style LCD background texture
 std::wstring g_dataDir;
 std::wstring g_cacheDir;
+wavecue::cache::Database g_metadataDb;
+bool g_legacyCache=false;
 std::wstring g_selectedPath;
 unsigned char g_selectedK1=0,g_playingK1=0;
 std::optional<double> g_selectedEnergy,g_playingEnergy;
@@ -215,7 +221,7 @@ RECT g_playingPlot = {28, 83, 1000, 218};
 
 // Decoding runs exclusively in a background MTA thread.
 struct FileStamp { uint64_t size = 0; uint64_t modified = 0; };
-struct Task { std::wstring path; FileStamp stamp; uint64_t generation = 0; bool playing = false; bool batch = false; bool doBpm = true; bool doKey = true; bool index = false; bool doEnergy=false; };
+struct Task { std::wstring path; FileStamp stamp; uint64_t generation = 0; bool playing = false; bool batch = false; bool doBpm = true; bool doKey = true; bool index = false; bool doEnergy=false; bool turbo=false; };
 struct Result {
     Task task;
     std::shared_ptr<WaveData> wave;
@@ -230,6 +236,10 @@ std::deque<Task> g_indexTasks;
 std::atomic<uint64_t> g_indexGeneration{0};
 std::atomic<int> g_indexCompleted{0}, g_indexTotal{0};
 std::atomic<bool> g_indexRunning{false};
+std::atomic<bool> g_turboActive{false};
+std::atomic<bool> g_turboStop{false};
+std::atomic<int> g_turboTotal{0},g_turboCompleted{0};
+void TurboDescribe(int slot,const std::wstring& path,const wchar_t* operation);
 HWND g_indexProgressLabel=nullptr;
 std::atomic<uint64_t> g_batchGeneration{0};
 std::atomic<bool> g_backgroundPreempt{false};
@@ -358,7 +368,8 @@ void ApplyAnalysisChoices(Task& task) {
 }
 
 bool TaskCurrent(const Task& task) {
-    if (task.index) return task.generation == g_indexGeneration.load() && !g_backgroundPreempt.load();
+    if (task.index) return task.generation == g_indexGeneration.load() &&
+        (task.turbo ? !g_turboStop.load() : !g_backgroundPreempt.load());
     if (task.batch)
         return task.generation == g_batchGeneration.load() && !g_backgroundPreempt.load();
     return task.generation == (task.playing ? g_playGeneration.load() : g_generation.load());
@@ -392,7 +403,16 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
     // RMS is sampled each 50ms; BTrack itself expects a 512-sample hop at
     // 44.1kHz (~11.6ms), so interpolate the low-resolution envelope.
     if (wave.rms.size() < startBin + 20 * 15) return -1;
-    BTrack tracker(512, 1024); // the library's documented standard settings
+    // BTrack and KeyFinder share FFTW. Plan construction/destruction must
+    // be serialized, while their independent FFT executions can overlap.
+    const auto destroy=[](BTrack* tracker){
+        std::lock_guard<std::mutex> lock(KeyFinder::fftwPlanMutex);delete tracker;
+    };
+    std::unique_ptr<BTrack,decltype(destroy)> tracker(nullptr,destroy);
+    {
+        std::lock_guard<std::mutex> lock(KeyFinder::fftwPlanMutex);
+        tracker.reset(new BTrack(512,1024));
+    }
     const size_t stop = std::min(wave.rms.size(), startBin + durationBins);
     constexpr double stepsPerBucket = 2205.0 / 512.0;
     const size_t steps = static_cast<size_t>((stop - startBin) * stepsPerBucket);
@@ -413,11 +433,11 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
         smooth += 0.025 * (energy - smooth);
         const double onset = std::max(0.0, energy - previous) +
                              0.25 * std::max(0.0, energy - smooth);
-        tracker.processOnsetDetectionFunctionSample(onset);
+        tracker->processOnsetDetectionFunctionSample(onset);
         previous = energy;
         // Give BTrack 15 seconds to settle, then sample its estimates.
         if (step > 15 * 44100 / 512 && step % 86 == 0) {
-            const double tempo = tracker.getCurrentTempoEstimate();
+            const double tempo = tracker->getCurrentTempoEstimate();
             if (std::isfinite(tempo) && tempo >= 80 && tempo <= 160)
                 tempos.push_back(tempo);
         }
@@ -436,7 +456,7 @@ constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=12
 constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
 constexpr int ID_BLOCK_ARROW_SEEK=1249;
 constexpr int ID_EARLY_PAGE=1259;
-constexpr int ID_PREF_OPEN_CACHE=1260;
+constexpr int ID_PREF_OPEN_CACHE=1260,ID_PREF_TURBO_INDEX=1261;
 constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
 wavecue::WheelTiming wheelTiming;
 struct TimingField {
@@ -609,9 +629,88 @@ bool RetryInterruptedTaskLocked(const Task& task) {
     }
     return true;
 }
-bool RetryInterruptedTask(const Task& task) {
-    std::lock_guard<std::mutex> lk(g_taskMutex);
-    return RetryInterruptedTaskLocked(task);
+
+// Shared analysis path for the ordinary decoder and Turbo Index.
+std::unique_ptr<Result> ProcessAnalysisTask(Task task,bool mfReady,int slot=-1) {
+    auto result = std::make_unique<Result>();
+    result->task = task;
+    const auto hasExt = [&](const wchar_t* ext) {
+        const size_t n = wcslen(ext);
+        return task.path.size() >= n &&
+            _wcsicmp(task.path.c_str() + task.path.size() - n, ext) == 0;
+    };
+    // If metadata was indexed earlier, avoid repeating the key probe
+    // and preserve BPM when the full waveform has yet to be generated.
+    int indexedKey=-2,indexedBpm=-2;
+    if(task.index) {
+        ReadTrackMetadata(task,indexedKey,indexedBpm);
+        task.doKey=indexedKey==-2;
+        task.doBpm=indexedBpm==-2;
+    } else {
+        // A full waveform requested after indexing must not repeat
+        // the expensive musical-key analysis from the metadata sidecar.
+        if(ReadKeyCache(task)!=-2) task.doKey=false;
+    }
+    // Missing BPM can be estimated from an existing cached RMS envelope.
+    task.doEnergy=task.doEnergy && g_energyEnabled.load();
+    std::optional<double> previousEnergy;
+    unsigned char previousK1=0;
+    bool energyCached=ReadEnergy(task,previousEnergy,&previousK1,task.doEnergy);
+    if(energyCached)task.doEnergy=false;
+    auto cachedWave = LoadCache(task);
+    TurboDescribe(slot,task.path,L"Decoding / Key / Energy");
+    const uint64_t decodeStart = GetTickCount64();
+    if (cachedWave && !task.doEnergy && (!task.doKey || cachedWave->harmonicKey != -2))
+        result->wave = std::move(cachedWave);
+    else if (hasExt(L".flac")) result->wave = DecodeFlac(task, result->error);
+    else if (hasExt(L".ogg") || hasExt(L".oga"))
+        result->wave = DecodeOgg(task, result->error);
+    else if (hasExt(L".aif") || hasExt(L".aiff") || hasExt(L".aifc"))
+        result->wave = DecodeAiff(task, result->error);
+    else if (mfReady) result->wave = DecodeWithMF(task, result->error);
+    else result->error = L"Windows Media Foundation n'est pas disponible.";
+    if (result->wave && !result->wave->fromCache)
+        result->wave->decodeMs = GetTickCount64() - decodeStart;
+    if (!TaskCurrent(task)) return result;
+    if (result->wave) {
+        if(task.index) {
+            if(!task.doKey) result->wave->harmonicKey=indexedKey;
+            if(!task.doBpm) result->wave->bpm=indexedBpm;
+        } else if(result->wave->bpm == -2) {
+            // Reuse a previously indexed tempo when the full waveform
+            // is requested later; never run BTrack a second time.
+            int key=-2,bpm=-2;
+            ReadTrackMetadata(task,key,bpm);
+            result->wave->bpm=bpm;
+        }
+        // BTrack class ABI is consistent across the plugin and static library.
+        // Run the experimental BPM estimator after decoding on the worker thread.
+        if (task.doBpm && result->wave->bpm == -2) {
+            TurboDescribe(slot,task.path,L"BPM");
+            const uint64_t bpmStart = GetTickCount64();
+            result->wave->bpm = EstimateBpmFromRms(*result->wave, task);
+            result->wave->bpmMs = GetTickCount64() - bpmStart;
+        }
+        if(energyCached){
+            result->wave->energyDone=true;
+            result->wave->energyScore=previousEnergy;
+            result->wave->k1=previousK1;
+        }
+        TurboDescribe(slot,task.path,L"Saving cache");
+        if(task.doEnergy && result->wave->energyDone && TaskCurrent(task) && result->error.empty())
+            SaveEnergy(task,result->wave->energyScore,result->wave->k1);
+        result->wave->bpmDouble = ReadBpmChoice(task.path);
+        if (TaskCurrent(task)) {
+            if(task.index) {
+                WriteTrackMetadata(task,result->wave->harmonicKey,
+                                   result->wave->bpm);
+                // No waveform is created during metadata-only indexing.
+            } else if (result->wave->fromCache) {
+                WriteTrackMetadata(task,result->wave->harmonicKey,result->wave->bpm);
+            } else SaveCache(task, *result->wave);
+        }
+    }
+    return result;
 }
 
 void WorkerMain() {
@@ -639,81 +738,7 @@ void WorkerMain() {
             }
             g_backgroundPreempt.store(false);
         }
-        auto result = std::make_unique<Result>();
-        result->task = task;
-        const auto hasExt = [&](const wchar_t* ext) {
-            const size_t n = wcslen(ext);
-            return task.path.size() >= n &&
-                _wcsicmp(task.path.c_str() + task.path.size() - n, ext) == 0;
-        };
-        // If metadata was indexed earlier, avoid repeating the key probe
-        // and preserve BPM when the full waveform has yet to be generated.
-        int indexedKey=-2,indexedBpm=-2;
-        if(task.index) {
-            ReadTrackMetadata(task,indexedKey,indexedBpm);
-            task.doKey=indexedKey==-2;
-            task.doBpm=indexedBpm==-2;
-        } else {
-            // A full waveform requested after indexing must not repeat
-            // the expensive musical-key analysis from the metadata sidecar.
-            if(ReadKeyCache(task)!=-2) task.doKey=false;
-        }
-        // Missing BPM can be estimated from an existing cached RMS envelope.
-        task.doEnergy=task.doEnergy && g_energyEnabled.load();
-        std::optional<double> previousEnergy;
-        unsigned char previousK1=0;
-        bool energyCached=ReadEnergy(task,previousEnergy,&previousK1,task.doEnergy);
-        if(energyCached)task.doEnergy=false;
-        auto cachedWave = LoadCache(task);
-        const uint64_t decodeStart = GetTickCount64();
-        if (cachedWave && !task.doEnergy && (!task.doKey || cachedWave->harmonicKey != -2))
-            result->wave = std::move(cachedWave);
-        else if (hasExt(L".flac")) result->wave = DecodeFlac(task, result->error);
-        else if (hasExt(L".ogg") || hasExt(L".oga"))
-            result->wave = DecodeOgg(task, result->error);
-        else if (hasExt(L".aif") || hasExt(L".aiff") || hasExt(L".aifc"))
-            result->wave = DecodeAiff(task, result->error);
-        else if (mfReady) result->wave = DecodeWithMF(task, result->error);
-        else result->error = L"Windows Media Foundation n'est pas disponible.";
-        if (result->wave && !result->wave->fromCache)
-            result->wave->decodeMs = GetTickCount64() - decodeStart;
-        if (RetryInterruptedTask(task)) continue;
-        if (result->wave) {
-            if(task.index) {
-                if(!task.doKey) result->wave->harmonicKey=indexedKey;
-                if(!task.doBpm) result->wave->bpm=indexedBpm;
-            } else if(result->wave->bpm == -2) {
-                // Reuse a previously indexed tempo when the full waveform
-                // is requested later; never run BTrack a second time.
-                int key=-2,bpm=-2;
-                ReadTrackMetadata(task,key,bpm);
-                result->wave->bpm=bpm;
-            }
-            // BTrack class ABI is consistent across the plugin and static library.
-            // Run the experimental BPM estimator after decoding on the worker thread.
-            if (task.doBpm && result->wave->bpm == -2) {
-                const uint64_t bpmStart = GetTickCount64();
-                result->wave->bpm = EstimateBpmFromRms(*result->wave, task);
-                result->wave->bpmMs = GetTickCount64() - bpmStart;
-            }
-            if(energyCached){
-                result->wave->energyDone=true;
-                result->wave->energyScore=previousEnergy;
-                result->wave->k1=previousK1;
-            }
-            if(task.doEnergy && result->wave->energyDone && TaskCurrent(task) && result->error.empty())
-                SaveEnergy(task,result->wave->energyScore,result->wave->k1);
-            result->wave->bpmDouble = ReadBpmChoice(task.path);
-            if (TaskCurrent(task)) {
-                if(task.index) {
-                    WriteTrackMetadata(task,result->wave->harmonicKey,
-                                       result->wave->bpm);
-                    // No waveform is created during metadata-only indexing.
-                } else if (result->wave->fromCache) {
-                    WriteTrackMetadata(task,result->wave->harmonicKey,result->wave->bpm);
-                } else SaveCache(task, *result->wave);
-            }
-        }
+        auto result=ProcessAnalysisTask(task,mfReady);
         {
             std::lock_guard<std::mutex> lk(g_taskMutex);
             if (RetryInterruptedTaskLocked(task)) continue;
@@ -3070,7 +3095,7 @@ void SaveAnalysisPreferences() {
 bool IsNavigationTool(HWND window) {
     // Check owners too, so popups of an excluded tool keep normal scrolling.
     for(HWND w=window; w; w=GetWindow(w,GW_OWNER)) {
-        if(w==spWindow || w==wlWindow || w==g_propertiesHwnd) return true;
+        if(w==spWindow || w==wlWindow || w==g_propertiesHwnd || w==tuWindow) return true;
         if(w==g_hwnd || w==g_winamp || w==playlistWindow) break;
         if(GetClassLongPtrW(w,GCW_ATOM)==32770) return true; // standard dialog
     }
@@ -3189,6 +3214,10 @@ void WlIndexStatus() {
     SetWindowTextW(g_indexProgressLabel,line.c_str());
 }
 void WlIndexCancel() {
+    if(g_turboActive.load()){
+        if(!g_turboStop.exchange(true))++g_indexGeneration;
+        WlIndexStatus();return;
+    }
     {
         std::lock_guard<std::mutex> lock(g_taskMutex);
         ++g_indexGeneration;
@@ -3198,8 +3227,8 @@ void WlIndexCancel() {
     WlIndexStatus();
 }
 void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pending,
-                    uint64_t generation) {
-    if(depth>35 || pending.size()>=10000 ||
+                    uint64_t generation,size_t limit=10000,bool turbo=false) {
+    if(depth>35 || pending.size()>=limit ||
        generation!=g_indexGeneration.load()) return;
     WIN32_FIND_DATAW data{};
     HANDLE h=FindFirstFileW((folder+L"\\*").c_str(),&data);
@@ -3211,13 +3240,14 @@ void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pend
         if(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
         const std::wstring path=folder+L"\\"+name;
         if(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            WlIndexCollect(path,depth+1,pending,generation);
+            WlIndexCollect(path,depth+1,pending,generation,limit,turbo);
         } else if(WlAudioFile(name)) {
             FileStamp stamp{};
             if(!ReadFileStamp(path,stamp)) continue;
             Task task{path,stamp};
             task.generation=generation;
             task.index=true;
+            task.turbo=turbo;
             task.doKey=true;
             task.doBpm=true;
             // Read only the small metadata sidecar:
@@ -3228,8 +3258,9 @@ void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pend
             std::optional<double> prior;
             if(key!=-2 && bpm!=-2 && (!task.doEnergy || ReadEnergy(task,prior,nullptr,true))) continue;
             pending.push_back(std::move(task));
+            if(turbo){g_turboTotal=static_cast<int>(pending.size());g_indexTotal=g_turboTotal.load();}
         }
-    } while(pending.size()<10000 && FindNextFileW(h,&data));
+    } while(pending.size()<limit && FindNextFileW(h,&data));
     FindClose(h);
 }
 void WlIndexUpdateField() {
@@ -3254,8 +3285,10 @@ void WlIndexClearPref() {
     wlIndexFolders.clear();
     WlIndexSaveFolders();
 }
+#include "turbo_index.inc"
+
 void WlIndexStart() {
-    if(g_indexRunning.load()) {
+    if(g_indexRunning.load() || g_turboActive.load()) {
         MessageBoxW(g_propertiesHwnd,L"An indexing job is already running.",
                     L"Wave Catalogue",MB_OK|MB_ICONINFORMATION);
         return;
@@ -3401,6 +3434,8 @@ void ShowPropertiesPage(int page) {
             219,255,199,29,ID_PREF_INDEX_START);
         AddPrefControl(BS_OWNERDRAW,L"BUTTON",L"Cancel",
             429,255,100,29,ID_PREF_INDEX_CANCEL);
+        AddPrefControl(BS_OWNERDRAW|WS_TABSTOP,L"BUTTON",L"Turbo",
+            534,255,94,29,ID_PREF_TURBO_INDEX);
         g_indexProgressLabel=AddPrefControl(SS_LEFT,L"STATIC",L"",
             219,304,425,30);
         WlIndexStatus();
@@ -3517,6 +3552,7 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
         if (id == ID_PROPERTIES_CLOSE) { SendMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
         if(id==ID_EARLY_PAGE) {ShowPropertiesPage(7);return 0;}
         if(id==ID_TECH_PAGE) {ShowPropertiesPage(6);return 0;}
+        if(id==ID_PREF_TURBO_INDEX && HIWORD(wparam)==BN_CLICKED){TurboOpen();return 0;}
         if(id==ID_PREF_OPEN_CACHE && HIWORD(wparam)==BN_CLICKED) {
             if(g_cacheDir.empty() || reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd,L"open",
                 g_cacheDir.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32) {
@@ -4120,7 +4156,15 @@ bool MakeStorage() {
     g_cacheDir = g_dataDir + L"\\cache";
     CreateDirectoryW(g_dataDir.c_str(), nullptr);
     CreateDirectoryW(g_cacheDir.c_str(), nullptr);
-    return GetFileAttributesW(g_cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if(GetFileAttributesW(g_cacheDir.c_str())==INVALID_FILE_ATTRIBUTES)return false;
+    // Legacy records are imported only as needed and left intact for rollback.
+    for(const wchar_t* suffix:{L"*.wfc.meta",L"*.wfc.energy",L"*.wfc.fast"}){
+        WIN32_FIND_DATAW entry{};
+        HANDLE h=FindFirstFileW((g_cacheDir+L"\\"+suffix).c_str(),&entry);
+        if(h!=INVALID_HANDLE_VALUE){FindClose(h);g_legacyCache=true;break;}
+    }
+    g_metadataDb.openUtf16((g_cacheDir+L"\\metadata.sqlite3").c_str());
+    return true;
 }
 
 } // anonymous namespace
@@ -4227,12 +4271,14 @@ static void PluginQuit() {
     }
     g_taskWake.notify_one();
     if (g_worker.joinable()) g_worker.join();
+    TurboShutdown();
     if (spWindow && IsWindow(spWindow))
         DestroyWindow(spWindow);
     if (wlWindow && IsWindow(wlWindow))
         DestroyWindow(wlWindow);
     if (g_propertiesHwnd && IsWindow(g_propertiesHwnd))
         DestroyWindow(g_propertiesHwnd);
+    g_metadataDb.close();
     g_propertiesHwnd = nullptr;
     if (g_propertiesBrush) DeleteObject(g_propertiesBrush);
     g_propertiesBrush = nullptr;
