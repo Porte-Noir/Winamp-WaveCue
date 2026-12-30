@@ -436,6 +436,7 @@ constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=12
 constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
 constexpr int ID_BLOCK_ARROW_SEEK=1249;
 constexpr int ID_EARLY_PAGE=1259;
+constexpr int ID_PREF_OPEN_CACHE=1260;
 constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
 wavecue::WheelTiming wheelTiming;
 struct TimingField {
@@ -3466,6 +3467,8 @@ void ShowPropertiesPage(int page) {
         AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
             L"Winamp input routing available.":
             L"Warning: wheel routing or protection unavailable.",219,151,430,24);
+        AddPrefControl(BS_OWNERDRAW|WS_TABSTOP,L"BUTTON",L"Open Cache Folder",
+            219,197,200,28,ID_PREF_OPEN_CACHE);
     } else if(page==7) {
         AddPrefControl(SS_LEFT,L"STATIC",L"Early Cue-In",218,20,420,24);
         HWND early=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
@@ -3514,6 +3517,14 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
         if (id == ID_PROPERTIES_CLOSE) { SendMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
         if(id==ID_EARLY_PAGE) {ShowPropertiesPage(7);return 0;}
         if(id==ID_TECH_PAGE) {ShowPropertiesPage(6);return 0;}
+        if(id==ID_PREF_OPEN_CACHE && HIWORD(wparam)==BN_CLICKED) {
+            if(g_cacheDir.empty() || reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd,L"open",
+                g_cacheDir.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32) {
+                MessageBoxW(hwnd,L"Could not open the WaveCue cache folder.",
+                    L"WaveCue - Technical",MB_OK|MB_ICONWARNING);
+            }
+            return 0;
+        }
         if((id==ID_TIMING_APPLY || id==ID_TIMING_RESET) && HIWORD(wparam)==BN_CLICKED) {
             wavecue::WheelTiming next;
             if(id==ID_TIMING_APPLY) {
