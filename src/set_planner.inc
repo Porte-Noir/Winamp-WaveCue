@@ -630,16 +630,6 @@ void SpFinishSort(){
         }
     }
     SpRender();
-    if(job->goofy){
-        int consecutive=0,excess=0;
-        for(const auto& row:spRows){
-            if(row.type==2)break;
-            if(!row.type)excess+=wavecue::planner::goofy_b_step(consecutive,SpKey(&row));
-        }
-        if(excess)MessageBoxW(spWindow,
-            L"Goofy could not keep every B sequence to three tracks. Check available A tracks, locks, selection and transitions.",
-            L"WaveCue - Goofy",MB_OK|MB_ICONINFORMATION);
-    }
 }
 void SpSort(bool selectionOnly){
     if(spSortJob || spRows.empty())return;
