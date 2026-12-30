@@ -4,6 +4,17 @@
 #include <iostream>
 using planner_levels::Reference;
 int main(){
+    std::vector<double> scores;
+    for(int i=0;i<100;++i)scores.push_back(i);
+    const Reference hundred(scores);
+    for(int i=0;i<100;++i)
+        assert(hundred.rate(i).level==(i<33?1:i<67?2:3));
+    // Tie two adjacent scores at each cutoff. Each pair stays together.
+    scores[33]=scores[32];
+    scores[67]=scores[66];
+    const Reference tied(scores);
+    assert(tied.rate(31).level==1 && tied.rate(32).level==2);
+    assert(tied.rate(66).level==2 && tied.rate(68).level==3);
     Reference ten({1,2,3,4,5,6,7,8,9,10});
     for(int i=1;i<=10;++i)assert(ten.rate(i).level==(i<=3?1:i<=7?2:3));
     assert(Reference({1,2,2,2,2,2,3}).rate(2).level==2);

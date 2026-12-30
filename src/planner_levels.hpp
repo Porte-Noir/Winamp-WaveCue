@@ -35,9 +35,10 @@ public:
         if(trimmed && s>ordinary.back())return {3,true};
         const auto r=std::equal_range(ordinary.begin(),ordinary.end(),s);
         const auto mid=(r.first-ordinary.begin())+(r.second-ordinary.begin());
-        // Midranks exactly on either boundary stay Medium.
-        const auto scaled=5*static_cast<std::size_t>(mid);
-        return {scaled<3*ordinary.size()?1:scaled>7*ordinary.size()?3:2,false};
+        // Relative 33/34/33. mid is twice the rank midpoint.
+        // Keep exact 33% and 67% boundaries in Medium, including tied scores.
+        const auto scaled=50*static_cast<std::size_t>(mid);
+        return {scaled<33*ordinary.size()?1:scaled>67*ordinary.size()?3:2,false};
     }
 };
 }
