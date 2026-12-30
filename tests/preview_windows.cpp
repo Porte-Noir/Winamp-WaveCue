@@ -85,7 +85,7 @@ int main(){
         const DWORD len=GetFullPathNameW(L"wc-id3-test.mp3",MAX_PATH,path,nullptr);
         VERIFY(len>0 && len<MAX_PATH);
         FILE* mp=nullptr;
-        VERIFY(!_wfopen_s(&mp,path,L"wb") && mp);
+        const auto writeStatus=_wfopen_s(&mp,path,L"wb");VERIFY(!writeStatus && mp);
         VERIFY(fwrite(tag,1,sizeof tag,mp)==sizeof tag);
         unsigned char silence[417]={0xff,0xfb,0x90,0};
         for(int i=0;i<80;++i)VERIFY(fwrite(silence,1,sizeof silence,mp)==sizeof silence);
@@ -122,7 +122,7 @@ int main(){
             }
             VERIFY(decoded);
         }
-        VERIFY(!_wfopen_s(&mp,path,L"rb") && mp);
+        const auto readStatus=_wfopen_s(&mp,path,L"rb");VERIFY(!readStatus && mp);
         unsigned char original[sizeof tag]{};
         VERIFY(fread(original,1,sizeof original,mp)==sizeof original);
         VERIFY(!memcmp(tag,original,sizeof tag));fclose(mp);DeleteFileW(path);
