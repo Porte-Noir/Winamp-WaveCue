@@ -119,6 +119,8 @@ struct SpBeamNode {
     int last=-1;
     int lastNumber=-1;
     int repeatCount=0, consecutiveB=0, bRuns=0, bEstimate=0, remainingB=0, remainingA=0;
+    int seen=0,seenB=0;
+    int64_t modeMix=0;
 };
 inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                                     const PlannerRow* before,
@@ -157,6 +159,7 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
             }
         }
     }
+    const int totalB=beam[0].remainingB,totalKnown=totalB+beam[0].remainingA;
     for(int depth=0;depth<n;++depth) {
         if(progress.cancel.load())return pool;
         std::vector<SpBeamNode> next;
@@ -215,6 +218,8 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                 if(goofy && number>0){
                     const auto key=SpKey(&pool[j]);
                     candidate.bRuns+=wavecue::planner::goofy_b_step(candidate.consecutiveB,key);
+                    candidate.modeMix+=wavecue::planner::goofy_mix_step(candidate.seen,candidate.seenB,
+                        totalKnown,totalB,key,candidate.consecutiveB);
                     if(key.mode==L'B')--candidate.remainingB;
                     else --candidate.remainingA;
                     // Lower bound on further overlong sequences, including the fixed exit.
@@ -271,6 +276,7 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
             if(a.red!=b.red) return a.red<b.red;
             if(a.harmonicYellow!=b.harmonicYellow) return a.harmonicYellow<b.harmonicYellow;
             if(a.energyError!=b.energyError) return a.energyError<b.energyError;
+            if(a.modeMix!=b.modeMix)return a.modeMix<b.modeMix;
             if(a.yellow!=b.yellow) return a.yellow<b.yellow;
             if(a.score!=b.score) return a.score<b.score;
             return a.orderScore<b.orderScore;

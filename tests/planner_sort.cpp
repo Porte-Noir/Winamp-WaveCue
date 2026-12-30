@@ -87,5 +87,25 @@ int main(){
     auto compact=SpCompactRows(after,std::vector<int>(11));
     assert(satisfied_break(compact,identity(compact.size()),2));
     assert(violations(after)==0);
+    // Mix proportionally to the available tracks: avoid front-loading
+    // either mode or repeatedly spending three B tracks then a single A.
+    for(int b:{12,24,36,40}){
+        std::vector<PlannerRow> pool;
+        constexpr int n=48;
+        for(int i=0;i<n;++i)pool.push_back(row((i*7)%12+1,i<b?L'B':L'A',i));
+        const auto mixedResult=sort_rows(pool);
+        const auto compact=SpCompactRows(mixedResult,std::vector<int>(n));
+        const auto score=score_order(compact,identity(n),{},true);
+        assert(score.red==0);
+        assert(score.bRuns==std::max(0,b-3*(n-b+1)));
+        int seen=0,run=0;
+        for(int i=0;i<n;++i){
+            const bool isB=SpKey(&mixedResult[i]).mode==L'B';
+            seen+=isB;run=isB?run+1:0;
+            assert(std::abs(seen*n-(i+1)*b)<=n);
+            if(b<=24)assert(run<=2);
+        }
+        assert(score_order(compact,identity(n),{},false).modeMix==0);
+    }
     std::cout<<"Planner sort, duplicate and Goofy checks passed\n";
 }

@@ -140,10 +140,11 @@ struct Score {
     int protectedBroken = 0, broken = 0, red = 0, goofyRuns = 0, yellow = 0;
     int64_t weight = 0;
     int harmonicYellow=0, energyError=0, jumps=0, bRuns=0;
+    int64_t modeMix=0;
 };
 inline bool operator<(const Score& a, const Score& b) {
-    return std::tie(a.protectedBroken,a.jumps,a.broken,a.bRuns,a.red,a.goofyRuns,a.harmonicYellow,a.energyError,a.yellow,a.weight) <
-           std::tie(b.protectedBroken,b.jumps,b.broken,b.bRuns,b.red,b.goofyRuns,b.harmonicYellow,b.energyError,b.yellow,b.weight);
+    return std::tie(a.protectedBroken,a.jumps,a.broken,a.bRuns,a.red,a.goofyRuns,a.harmonicYellow,a.energyError,a.modeMix,a.yellow,a.weight) <
+           std::tie(b.protectedBroken,b.jumps,b.broken,b.bRuns,b.red,b.goofyRuns,b.harmonicYellow,b.energyError,b.modeMix,b.yellow,b.weight);
 }
 
 inline std::vector<int> identity(size_t n) {
@@ -184,12 +185,32 @@ inline int goofy_b_step(int& consecutive, Key key) {
     if(key.mode!=L'B'){consecutive=0;return 0;}
     return ++consecutive>3?1:0;
 }
+// Prefer distributing the available major/minor modes across the set.
+// A one-song tolerance preserves natural groups and harmonic freedom.
+// Penalize a third B lightly when enough A tracks are available, without
+// forcing a fixed alternation or changing the hard three-B preference.
+inline int64_t goofy_mix_step(int& seen,int& seenB,int total,int totalB,Key key,int consecutiveB){
+    if(!known(key) || total<=0)return 0;
+    ++seen;if(key.mode==L'B')++seenB;
+    if(totalB<=0 || totalB>=total)return 0;
+    int64_t drift=int64_t(seenB)*total-int64_t(seen)*totalB;
+    if(drift<0)drift=-drift;
+    const int64_t excess=std::max<int64_t>(0,drift-total);
+    const int64_t spread=(8*excess+total-1)/total;
+    const int third=(key.mode==L'B' && consecutiveB==3 && 3LL*totalB<2LL*total)?2:0;
+    return spread+third;
+}
 // Score the complete active playlist, including both sides of locked rows.
 inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& order,
                          const std::vector<unsigned char>& protect,bool goofy,bool smooth=false) {
     Score result;
     int previousLevel=0;
     bool requested=false;
+    int total=0,totalB=0,seen=0,seenB=0;
+    if(goofy)for(const auto& row:songs){
+        if(row.type==2)break;
+        if(!row.type && known(row.key)){++total;totalB+=row.key.mode==L'B';}
+    }
     Key previous{}, localPrevious{};
     int previousBpm=-1, jump=0, repetitions=0, consecutiveB=0;
     for (size_t i=0;i<order.size();++i) {
@@ -210,7 +231,10 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
             continue;
         }
         if (known(row.key)) {
-            if(goofy)result.bRuns+=goofy_b_step(consecutiveB,row.key);
+            if(goofy){
+                result.bRuns+=goofy_b_step(consecutiveB,row.key);
+                result.modeMix+=goofy_mix_step(seen,seenB,total,totalB,row.key,consecutiveB);
+            }
             const int harmonic=harmonic_quality(previous,row.key,jump);
             if(harmonic==1)++result.harmonicYellow;
             const int quality=tempo_quality(harmonic,
