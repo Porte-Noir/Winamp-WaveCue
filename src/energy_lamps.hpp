@@ -3,10 +3,13 @@
 #include <optional>
 namespace wavecue::lamps {
 inline constexpr double HighLimit=11.070, FullLimit=11.750;
-inline bool candidate(double score){return score>=HighLimit && score<FullLimit;}
+inline constexpr double ChillLimit=9.727, ChillK1Min=9.400;
+inline bool chillCandidate(double score){return score>=ChillK1Min && score<ChillLimit;}
+inline bool highCandidate(double score){return score>=HighLimit && score<FullLimit;}
+inline bool candidate(double score){return chillCandidate(score) || highCandidate(score);}
 inline int level(std::optional<double> score,bool promoted=false){
     if(!score || !std::isfinite(*score))return 0;
-    if(*score<9.727)return 1;
+    if(*score<ChillLimit)return promoted && chillCandidate(*score)?2:1;
     if(*score<10.044)return 2;
     if(*score<HighLimit)return 3;
     if(*score<FullLimit && !promoted)return 4;

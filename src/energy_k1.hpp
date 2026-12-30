@@ -6,24 +6,26 @@
 #include <cmath>
 #include <vector>
 namespace wavecue::k1 {
-// Times are 5 ms ticks. All 23 gaps must match ONE tempo grid point.
+// Times are 5 ms ticks. All consecutive gaps must match ONE tempo grid point.
 // The floor in the tolerance comparison is intentional (integer ticks).
-struct Run {
+template<int MinTick,int MaxTick,int Gaps> struct TempoRun {
     int last=-1;
-    std::array<int,41> count{};
+    std::array<int,MaxTick-MinTick+1> count{};
     bool push(int tick) {
         const int gap=tick-last;
-        const bool valid=last>=0 && gap>=40 && gap<=80;
+        const bool valid=last>=0 && gap>=MinTick && gap<=MaxTick;
         last=tick;
         if(!valid){count.fill(0);return false;}
-        for(int t=40;t<=80;++t){
-            int& n=count[t-40];
+        for(int t=MinTick;t<=MaxTick;++t){
+            int& n=count[t-MinTick];
             n=std::abs(gap-t)<=std::max(3,t/25)?n+1:0;
-            if(n>=23)return true;
+            if(n>=Gaps)return true;
         }
         return false;
     }
 };
+using Run=TempoRun<40,80,23>;       // 24 impacts, 150-300/min
+using SlowRun=TempoRun<80,200,15>;  // 16 impacts, 60-150/min
 class Detector {
     struct Filter {
         double b0,b1,a1,a2,x=0,y=0;
@@ -69,14 +71,14 @@ public:
         try{db.push_back(float(10*std::log10(1e-12+std::max(0.,total)/240)));}
         catch(...){disabled=true;}
     }
-    bool qualifies() const noexcept {
+    template<class R=Run> bool qualifies() const noexcept {
         if(disabled || db.size()<600)return false;
         try{
             auto data=db;
             const auto p=(data.size()-1)*95/100;
             std::nth_element(data.begin(),data.begin()+p,data.end());
             const double ref=data[p],gate=std::max(-70.,ref-18);
-            Run run;
+            R run;
             int prev=-1;
             double strength=0;
             for(int i=12;i<int(db.size());++i){

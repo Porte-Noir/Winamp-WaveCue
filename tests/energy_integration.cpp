@@ -9,6 +9,20 @@ int main(){
         for(int i=0;i<23;i++)assert(!run.push(i*gap));
         assert(run.push(23*gap)==(gap>=40 && gap<=80));
     }
+    for(int gap:{79,80,100,200,201}){
+        wavecue::k1::SlowRun run;
+        for(int i=0;i<15;i++)assert(!run.push(i*gap));
+        assert(run.push(15*gap)==(gap>=80 && gap<=200));
+    }
+    for(int bpm:{60,90,120,160,200}){
+        wavecue::k1::Detector k;
+        for(int i=0;i<440000;i++){
+            const double t=(i%(1200000/bpm))/20000.;
+            const double sample=std::sin(452.39*t)*std::exp(-28*t);
+            k.add(sample,sample);
+        }
+        assert(k.qualifies<wavecue::k1::SlowRun>()==(bpm<=150));
+    }
     for(int bpm:{120,160,200,300}){
         wavecue::k1::Detector k;
         for(int i=0;i<240000;i++){

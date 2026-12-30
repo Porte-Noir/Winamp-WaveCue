@@ -68,7 +68,9 @@ public:
         if(stream)try{stream->feed(l,r);}catch(...){stream.reset();}
     }
     bool promote(std::optional<double> score) const noexcept {
-        return stream && score && lamps::candidate(*score) && stream->kicks.qualifies();
+        if(!stream || !score)return false;
+        if(lamps::chillCandidate(*score))return stream->kicks.qualifies<k1::SlowRun>();
+        return lamps::highCandidate(*score) && stream->kicks.qualifies();
     }
     std::optional<double> finish() noexcept {
         if(stream)try{return combine(stream->probe.result(),stream->fft);}catch(...){}

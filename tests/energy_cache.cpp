@@ -66,6 +66,21 @@ int main(){
         SaveEnergy(task,v,false);
         assert(ReadEnergy(task,score,&k,true) && score==v && !k);
     }
+    // Pre-Chill-K1 records: only the new eligible range needs a scan.
+    for(double v:{9.39999,9.400,9.527,9.72699,9.727,10.044}){
+        legacy=nullptr;
+        if(_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") || !legacy)return 5;
+        EnergyRecord old{stamp.size,stamp.modified,v,0x57450301u,1u};
+        fwrite(&old,sizeof old,1,legacy);
+        fclose(legacy);
+        const bool eligible=v>=9.400 && v<9.727;
+        assert(ReadEnergy(task,score,&k) && score==v && !k);
+        assert(ReadEnergy(task,score,&k,true)==!eligible && score==v);
+        SaveEnergy(task,v,eligible);
+        assert(ReadEnergy(task,score,&k,true) && score==v && k==eligible);
+        SaveEnergy(task,v,false);
+        assert(ReadEnergy(task,score,&k,true) && score==v && !k);
+    }
     fs::resize_file(temp/"cache.energy",4);assert(!ReadEnergy(task,score));
     fs::remove_all(temp);
 }
