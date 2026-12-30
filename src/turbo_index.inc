@@ -1,6 +1,6 @@
 // Dedicated metadata-only indexer. The regular waveform worker stays separate.
 // All audio math goes through ProcessAnalysisTask, exactly as Index Folder does.
-constexpr int TU_X2=6201,TU_X4=6202,TU_X8=6203,TU_START=6204;
+constexpr int TU_X2=6201,TU_X4=6202,TU_X8=6203,TU_START=6204,TU_LOG=6205;
 enum TurboPhase {TU_READY,TU_DISCOVER,TU_SCAN,TU_DONE,TU_CANCELLED,TU_FAILED};
 std::atomic<int> tuPhase{TU_READY},tuFailures{0};
 std::atomic<int> tuWorkers{2};
@@ -64,6 +64,26 @@ void TurboDescribe(int slot,const std::wstring& path,const wchar_t* operation){
     }
 }
 
+// Local, timestamped diagnostics outside the shareable analysis cache.
+std::mutex tuLogMutex;
+std::atomic<bool> tuLogError{false};
+std::wstring TurboLogPath(){return g_dataDir+L"\\Turbo-errors.txt";}
+bool TurboLogFailure(const Task& task,const std::wstring& reason) noexcept {
+    try {
+        std::lock_guard<std::mutex> guard(tuLogMutex);
+        SYSTEMTIME now{};GetLocalTime(&now);
+        wchar_t stamp[80]{};
+        swprintf_s(stamp,80,L"%04u-%02u-%02u %02u:%02u:%02u  x%d  ",
+            unsigned(now.wYear),unsigned(now.wMonth),unsigned(now.wDay),
+            unsigned(now.wHour),unsigned(now.wMinute),unsigned(now.wSecond),tuWorkers.load());
+        const auto line=std::wstring(stamp)+task.path+L"  |  "+reason+L"\n";
+        // CRT writes the Unicode BOM on first creation for Windows 7 Notepad.
+        FILE* file=nullptr;
+        if(_wfopen_s(&file,TurboLogPath().c_str(),L"a, ccs=UTF-8") || !file)return false;
+        const bool written=fputws(line.c_str(),file)>=0;
+        return fclose(file)==0 && written;
+    } catch(...) {return false;}
+}
 void TurboRun(std::vector<std::wstring> roots,int workers,uint64_t generation){
     SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
     bool failed=false;
@@ -96,6 +116,7 @@ void TurboRun(std::vector<std::wstring> roots,int workers,uint64_t generation){
                     const Task& task=pending[i];
                     if(!TaskCurrent(task))break;
                     bool success=false;
+                    std::wstring reason;
                     try {
                         TurboDescribe(slot,task.path,L"Checking cache");
                         int key=-2,bpm=-2;
@@ -104,15 +125,41 @@ void TurboRun(std::vector<std::wstring> roots,int workers,uint64_t generation){
                         // Another foreground analysis may have finished this title.
                         if(key==-2 || bpm==-2 ||
                             (task.doEnergy && g_energyEnabled.load() && !ReadEnergy(task,energy,nullptr,true)))
-                            ProcessAnalysisTask(task,mf,slot);
+                        {
+                            auto result=ProcessAnalysisTask(task,mf,slot);
+                            reason=std::move(result->error);
+                            if(reason.empty() && !result->wave)reason=L"No decoded audio";
+                        }
                         if(TaskCurrent(task)){
                             ReadTrackMetadata(task,key,bpm);
-                            success=key!=-2 && bpm!=-2 &&
-                                (!task.doEnergy || !g_energyEnabled.load() || ReadEnergy(task,energy,nullptr,true));
+                            const bool energyOK=!task.doEnergy || !g_energyEnabled.load() ||
+                                ReadEnergy(task,energy,nullptr,true);
+                            success=key!=-2 && bpm!=-2 && energyOK;
+                            if(!success && reason.empty()){
+                                FileStamp current{};
+                                if(!ReadFileStamp(task.path,current))reason=L"File inaccessible after analysis";
+                                else if(current.size!=task.stamp.size || current.modified!=task.stamp.modified)
+                                    reason=L"File changed during analysis";
+                                else {
+                                    reason=L"Cache verification failed. Missing or invalid:";
+                                    if(key==-2)reason+=L" Key";
+                                    if(bpm==-2)reason+=L" BPM";
+                                    if(!energyOK)reason+=L" Energy/K1";
+                                }
+                            }
                         }
                     } catch(...) {success=false;}
                     if(!TaskCurrent(task))break;
-                    if(!success)++tuFailures;
+                    if(!success){
+                        try{
+                            if(reason.empty()){
+                                std::lock_guard<std::mutex> guard(tuSlotsMutex);
+                                reason=L"Exception during "+tuSlots[slot].operation;
+                            }
+                            if(!TurboLogFailure(task,reason))tuLogError=true;
+                        }catch(...){tuLogError=true;}
+                        ++tuFailures;
+                    }
                     ++g_indexCompleted;++g_turboCompleted;
                 }
                 TurboDescribe(slot,L"",L"Idle");
@@ -157,7 +204,7 @@ void TurboStart(HWND hwnd){
     const auto roots=wlIndexFolders;
     const uint64_t generation=++g_indexGeneration;
     g_indexCompleted=0;g_indexTotal=0;g_turboCompleted=0;g_turboTotal=0;
-    tuFailures=0;tuWorkers=tuSpeed;tuStarted=0;
+    tuLogError=false;tuFailures=0;tuWorkers=tuSpeed;tuStarted=0;
     {std::lock_guard<std::mutex> lock(tuSlotsMutex);for(auto& slot:tuSlots)slot={};++tuSlotRevision;}
     g_turboStop=false;g_indexRunning=true;g_turboActive=true;tuPhase=TU_DISCOVER;
     try{tuCoordinator=std::thread(TurboRun,roots,tuSpeed,generation);}
@@ -224,7 +271,8 @@ void TurboPaint(HWND hwnd){
         const uint64_t eta=elapsed*static_cast<uint64_t>(std::max(0,total-done))/static_cast<uint64_t>(done)/1000;
         rate=L"Estimated remaining: "+std::to_wstring(eta/3600)+L"h "+std::to_wstring(eta%3600/60)+L"m";
     }
-    TurboText(dc,{14,99,506,119},rate,MUTED);
+    if(tuLogError.load())rate=L"Unable to write Turbo-errors.txt";
+    TurboText(dc,{14,99,506,119},rate,tuLogError.load()?RGB(255,222,75):MUTED);
     TurboText(dc,{14,130,70,150},L"Workers",LCD);
     TurboText(dc,{74,130,345,150},L"Track",LCD);
     TurboText(dc,{350,130,506,150},L"Operation",LCD);
@@ -261,11 +309,11 @@ LRESULT CALLBACK TurboChildProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,
 LRESULT CALLBACK TurboWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{
-        const wchar_t* labels[]={L"x2",L"x4",L"x8",L"Start"};
-        const int ids[]={TU_X2,TU_X4,TU_X8,TU_START};
-        for(int i=0;i<4;++i){
+        const wchar_t* labels[]={L"x2",L"x4",L"x8",L"Start",L"Error log"};
+        const int ids[]={TU_X2,TU_X4,TU_X8,TU_START,TU_LOG};
+        for(int i=0;i<5;++i){
             HWND child=CreateWindowExW(0,L"BUTTON",labels[i],WS_VISIBLE|WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
-                i==3?374:14+i*88,386,i==3?132:80,29,hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ids[i])),
+                i==3?374:i==4?278:14+i*88,386,i==3?132:i==4?88:80,29,hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ids[i])),
                 g_plugin.hDllInstance,nullptr);
             if(child){if(g_font)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(g_font),TRUE);
                 SetWindowSubclass(child,TurboChildProc,1,0);}
@@ -318,6 +366,14 @@ LRESULT CALLBACK TurboWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         if(HIWORD(wp)==BN_CLICKED){
             const int id=LOWORD(wp);
             if(id==TU_START){TurboStart(hwnd);return 0;}
+            if(id==TU_LOG){
+                const auto path=TurboLogPath();
+                if(GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES)
+                    MessageBoxW(hwnd,L"No Turbo errors logged yet.",L"WaveCue - Turbo",MB_OK|MB_ICONINFORMATION);
+                else if(reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+                    MessageBoxW(hwnd,path.c_str(),L"Could not open error log",MB_OK|MB_ICONWARNING);
+                return 0;
+            }
             if(!g_turboActive.load() && id>=TU_X2 && id<=TU_X8){
                 tuSpeed=id==TU_X2?2:id==TU_X4?4:8;
                 for(int button:{TU_X2,TU_X4,TU_X8})InvalidateRect(GetDlgItem(hwnd,button),nullptr,TRUE);
