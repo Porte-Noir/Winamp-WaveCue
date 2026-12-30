@@ -4,6 +4,9 @@
 #include <iostream>
 using planner_levels::Reference;
 int main(){
+    Reference ten({1,2,3,4,5,6,7,8,9,10});
+    for(int i=1;i<=10;++i)assert(ten.rate(i).level==(i<=3?1:i<=7?2:3));
+    assert(Reference({1,2,2,2,2,2,3}).rate(2).level==2);
     std::vector<double> calm{8.8,8.9,9.,9.1,9.2,9.3,9.4,9.5,9.6};
     Reference baseline(calm);
     for(int i=0;i<9;i++)assert(baseline.rate(calm[i]).level==1+i/3);

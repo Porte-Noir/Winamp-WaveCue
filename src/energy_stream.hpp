@@ -1,6 +1,8 @@
 #pragma once
 #include "hybrid.hpp"
 #include <memory>
+#include "energy_k1.hpp"
+#include "energy_lamps.hpp"
 
 namespace wavecue::v3 {
 // FIR bank with 128 fractional phases. One source pass, two analysis rates.
@@ -33,6 +35,7 @@ public:
     }
 };
 struct Stream {
+    k1::Detector kicks;
     Converter base,high;
     energy::Probe probe{22050,2};
     Spectrum fft;
@@ -44,6 +47,7 @@ struct Stream {
         pos=(pos+1)%32;
         base.feed(l+pos,r+pos,[&](double u,double v){probe.add(float(u),float(v));});
         high.feed(l+pos,r+pos,[&](double u,double v){
+            kicks.add(u,v);
             a[n]=u;b[n]=v;
             if(++n==1024){
                 fft.Frame(a,b,0);
@@ -62,6 +66,9 @@ public:
     }
     void add(double l,double r) noexcept {
         if(stream)try{stream->feed(l,r);}catch(...){stream.reset();}
+    }
+    bool promote(std::optional<double> score) const noexcept {
+        return stream && score && lamps::candidate(*score) && stream->kicks.qualifies();
     }
     std::optional<double> finish() noexcept {
         if(stream)try{return combine(stream->probe.result(),stream->fft);}catch(...){}

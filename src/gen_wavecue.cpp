@@ -146,6 +146,7 @@ HBRUSH g_lcdDotBrush = nullptr; // cached Winamp-style LCD background texture
 std::wstring g_dataDir;
 std::wstring g_cacheDir;
 std::wstring g_selectedPath;
+bool g_selectedK1=false,g_playingK1=false;
 std::optional<double> g_selectedEnergy,g_playingEnergy;
 int g_selectedMetaKey=-2,g_selectedMetaBpm=-2;
 int g_playingMetaKey=-2,g_playingMetaBpm=-2;
@@ -189,7 +190,7 @@ bool SelectedLoading() { return g_selectedLoad != wavecue::WaveQueue::None; }
 std::wstring g_status = L"Selectionnez un morceau dans la playlist de Winamp.";
 
 struct WaveData {
-    bool energyDone=false;
+    bool energyDone=false,k1=false;
     std::optional<double> energyScore;
     uint64_t duration_ms = 0;
     std::vector<uint16_t> peaks;
@@ -655,7 +656,8 @@ void WorkerMain() {
         // Missing BPM can be estimated from an existing cached RMS envelope.
         task.doEnergy=task.doEnergy && g_energyEnabled.load();
         std::optional<double> previousEnergy;
-        bool energyCached=ReadEnergy(task,previousEnergy);
+        bool previousK1=false;
+        bool energyCached=ReadEnergy(task,previousEnergy,&previousK1,task.doEnergy);
         if(energyCached)task.doEnergy=false;
         auto cachedWave = LoadCache(task);
         const uint64_t decodeStart = GetTickCount64();
@@ -692,9 +694,10 @@ void WorkerMain() {
             if(energyCached){
                 result->wave->energyDone=true;
                 result->wave->energyScore=previousEnergy;
+                result->wave->k1=previousK1;
             }
             if(task.doEnergy && result->wave->energyDone && TaskCurrent(task) && result->error.empty())
-                SaveEnergy(task,result->wave->energyScore);
+                SaveEnergy(task,result->wave->energyScore,result->wave->k1);
             result->wave->bpmDouble = ReadBpmChoice(task.path);
             if (TaskCurrent(task)) {
                 if(task.index) {
@@ -1439,7 +1442,7 @@ void ChangeSelected(int index, const std::wstring& path) {
             ApplyAnalysisChoices(cacheTask);
             ReadTrackMetadata(cacheTask,g_selectedMetaKey,g_selectedMetaBpm);
             g_wave = LoadCache(cacheTask);
-            if(!g_wave)ReadEnergy(cacheTask,g_selectedEnergy);
+            if(!g_wave)ReadEnergy(cacheTask,g_selectedEnergy,&g_selectedK1);
         }
         if (g_wave) {
             Task probe{};
@@ -1688,7 +1691,7 @@ void PollWinamp() {
                     Task cacheTask{playPath, stamp, g_playGeneration.load(), true};
                     ReadTrackMetadata(cacheTask,g_playingMetaKey,g_playingMetaBpm);
                     g_playingWave = LoadCache(cacheTask);
-                    if(!g_playingWave)ReadEnergy(cacheTask,g_playingEnergy);
+                    if(!g_playingWave)ReadEnergy(cacheTask,g_playingEnergy,&g_playingK1);
                 }
             }
         }
@@ -2289,13 +2292,13 @@ void DrawMetadataOnlyBadges(HDC dc) {
     }
 }
 // Small, recessed lenses. Rasterize once and blit from memory on repaint.
-void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score){
-    const int value=wavecue::lamps::level(score);
+void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score,bool promoted){
+    const int value=wavecue::lamps::level(score,promoted);
     constexpr int side=15;
     static const auto lenses=[](){
-        std::array<std::array<DWORD,225>,4> images{};
-        const int base[4][3]={{10,11,15},{0,64,255},{0,255,0},{254,1,241}};
-        for(int k=0;k<4;++k)for(int y=0;y<15;++y)for(int x=0;x<15;++x){
+        std::array<std::array<DWORD,225>,5> images{};
+        const int base[5][3]={{10,11,15},{0,64,255},{0,255,0},{254,1,241},{255,255,255}};
+        for(int k=0;k<5;++k)for(int y=0;y<15;++y)for(int x=0;x<15;++x){
             const double dx=x-7.,dy=y-7.,r=std::sqrt(dx*dx+dy*dy);
             const double highlight=std::exp(-((dx+1.6)*(dx+1.6)+(dy+2)*(dy+2))/3.);
             DWORD pixel=0;
@@ -2321,7 +2324,7 @@ void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score){
     for(int i=0;i<3;++i){
         int y=(plot.top+plot.bottom)/2+(1-i)*pitch-7;
         SetDIBitsToDevice(dc,plot.right+6,y,side,side,0,0,0,side,
-            lenses[value].data(),&info,DIB_RGB_COLORS);
+            lenses[wavecue::lamps::lens(value,i)].data(),&info,DIB_RGB_COLORS);
     }
 }
 
@@ -2507,7 +2510,7 @@ void Paint(HWND hwnd) {
     Text(dc, g_playingPath.empty() ? L"Aucune lecture" : FileLabel(g_playingPath),
          playingFile, LCD, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     DrawPlayingWave(dc);
-    DrawEnergyLamps(dc,g_playingPlot,g_playingWave?g_playingWave->energyScore:g_playingEnergy);
+    DrawEnergyLamps(dc,g_playingPlot,g_playingWave?g_playingWave->energyScore:g_playingEnergy,g_playingWave?g_playingWave->k1:g_playingK1);
     Line(dc, 22, 242, w - 22, 242, BORDER);
     RECT selectedLabel{22, 249, 174, 278};
     Text(dc, L"SELECTED TRACK", selectedLabel, SECTION_YELLOW, DT_SINGLELINE | DT_VCENTER);
@@ -2529,7 +2532,7 @@ void Paint(HWND hwnd) {
     }
     DrawDelaySlider(dc);
     DrawWave(dc);
-    DrawEnergyLamps(dc,g_plot,g_wave?g_wave->energyScore:g_selectedEnergy);
+    DrawEnergyLamps(dc,g_plot,g_wave?g_wave->energyScore:g_selectedEnergy,g_wave?g_wave->k1:g_selectedK1);
     const auto cursor=CurrentCursor();
     const bool showNav=g_wave && cursor.cue>=0;
     // Starting at NAV is not a seek. Keep this display fallback out of cue placement.
@@ -3218,7 +3221,7 @@ void WlIndexCollect(const std::wstring& folder,int depth,std::vector<Task>& pend
             ReadTrackMetadata(task,key,bpm);
             task.doEnergy=g_energyEnabled.load();
             std::optional<double> prior;
-            if(key!=-2 && bpm!=-2 && (!task.doEnergy || ReadEnergy(task,prior))) continue;
+            if(key!=-2 && bpm!=-2 && (!task.doEnergy || ReadEnergy(task,prior,nullptr,true))) continue;
             pending.push_back(std::move(task));
         }
     } while(pending.size()<10000 && FindNextFileW(h,&data));
@@ -3340,7 +3343,7 @@ void ShowPropertiesPage(int page) {
             L"Detects the key for harmonic mixing. Previously cached keys remain available.");
         option(234,ID_PREF_SHOW_BPM,g_showBpm,L"Analyze tempo (BPM)",
             L"Uses BTrack to estimate the tempo for Set Planner and Wave Catalogue.");
-        option(320,ID_PREF_ENERGY,g_energyEnabled.load(),L"Analyze energy (Low / Medium / High)",
+        option(320,ID_PREF_ENERGY,g_energyEnabled.load(),L"Analyze energy (Chill to Full-On)",
             L"Caches energy for Wave Catalogue. Set Planner ranks tracks relative to the current set.");
         RECT client{};
         GetClientRect(g_propertiesHwnd,&client);

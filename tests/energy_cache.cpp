@@ -1,3 +1,4 @@
+#include "../src/energy_lamps.hpp"
 #include <cstdio>
 #include <cmath>
 #include <cstdint>
@@ -38,6 +39,18 @@ int main(){
     assert(g_energyRevision==1);
     task.stamp=stamp;assert(!ReadEnergy(task,score));
     SaveEnergy(task,{});assert(ReadEnergy(task,score)&&!score);
+    bool k=false;
+    SaveEnergy(task,11.2,true);
+    assert(ReadEnergy(task,score,&k,true) && k && score==11.2);
+    SaveEnergy(task,11.2,false);
+    assert(ReadEnergy(task,score,&k,true) && !k && score==11.2);
+    FILE* legacy=nullptr;
+    if(_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") || !legacy)return 3;
+    EnergyRecord rec{stamp.size,stamp.modified,11.2,0x57450301,1};
+    fwrite(&rec,sizeof rec,1,legacy);
+    fclose(legacy);
+    assert(ReadEnergy(task,score,&k) && !k && score==11.2);
+    assert(!ReadEnergy(task,score,&k,true));
     fs::resize_file(temp/"cache.energy",4);assert(!ReadEnergy(task,score));
     fs::remove_all(temp);
 }

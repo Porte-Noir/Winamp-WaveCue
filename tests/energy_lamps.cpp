@@ -3,10 +3,11 @@
 #include <limits>
 int main(){
     using namespace wavecue::lamps;
-    assert(level({})==0);
-    assert(level(std::numeric_limits<double>::quiet_NaN())==0);
+    assert(level({})==0 && level(std::numeric_limits<double>::quiet_NaN())==0);
     assert(level(std::numeric_limits<double>::infinity())==0);
-    assert(level(0.)==1 && level(10.14469)==1);
-    assert(level(10.144690088308888)==2 && level(11.07464)==2);
-    assert(level(11.074640113862625)==3 && level(12.)==3);
+    assert(level(9.72699)==1 && level(9.727)==2 && level(10.04399)==2);
+    assert(level(10.044)==3 && level(11.06999,true)==3);
+    assert(level(11.070)==4 && level(11.49999)==4 && level(11.5)==5);
+    assert(level(11.070,true)==5 && !candidate(11.5));
+    assert(lens(1,0)==1 && lens(1,1)==0 && lens(5,1)==4);
 }

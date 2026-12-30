@@ -35,7 +35,10 @@ public:
         if(trimmed && s>ordinary.back())return {3,true};
         const auto r=std::equal_range(ordinary.begin(),ordinary.end(),s);
         const auto mid=(r.first-ordinary.begin())+(r.second-ordinary.begin());
-        return {1+int(3*mid/(2*ordinary.size())),false};
+        // Midranks exactly on either boundary stay Medium.
+        const auto scaled=5*static_cast<std::size_t>(mid);
+        return {scaled<3*ordinary.size()?1:scaled>7*ordinary.size()?3:2,false};
     }
 };
 }
+

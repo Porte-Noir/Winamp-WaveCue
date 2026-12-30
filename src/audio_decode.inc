@@ -85,7 +85,7 @@ std::shared_ptr<WaveData> DecodeFlac(const Task& task, std::wstring& error) {
     if (frameCount == 0 || (!task.index && wave->peaks.empty())) {
         error = L"FLAC sans echantillons audio."; return {};
     }
-    if(task.doEnergy){wave->energyScore=energy.finish();wave->energyDone=true;}
+    if(task.doEnergy){wave->energyScore=energy.finish();wave->k1=energy.promote(wave->energyScore);wave->energyDone=true;}
     FinishDecodedWave(*wave, task, rms, harmonicProbe.get(), frameCount, rate);
     return wave;
 }
@@ -155,7 +155,7 @@ std::shared_ptr<WaveData> DecodeOgg(const Task& task, std::wstring& error) {
     if (!frames || (!task.index && wave->peaks.empty())) {
         error = L"Aucun echantillon audio Vorbis exploitable."; return {};
     }
-    if(task.doEnergy){wave->energyScore=energy.finish();wave->energyDone=true;}
+    if(task.doEnergy){wave->energyScore=energy.finish();wave->k1=energy.promote(wave->energyScore);wave->energyDone=true;}
     FinishDecodedWave(*wave, task, rms, harmonicProbe.get(), frames, static_cast<uint32_t>(rate));
     return wave;
 }
@@ -341,7 +341,7 @@ std::shared_ptr<WaveData> DecodeAiff(const Task& task, std::wstring& error) {
     if (!frames || (!task.index && wave->peaks.empty())) {
         error = L"Lecture des echantillons AIFF impossible."; return {};
     }
-    if(task.doEnergy){wave->energyScore=energy.finish();wave->energyDone=true;}
+    if(task.doEnergy){wave->energyScore=energy.finish();wave->k1=energy.promote(wave->energyScore);wave->energyDone=true;}
     FinishDecodedWave(*wave, task, rms, harmonicProbe.get(), frames, rate);
     return wave;
 }
@@ -442,7 +442,7 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
         }
         if (!TaskCurrent(task)) wave.reset();
         if (wave && frameCount && (task.index || !wave->peaks.empty())) {
-            if(task.doEnergy){wave->energyScore=energy.finish();wave->energyDone=true;}
+            if(task.doEnergy){wave->energyScore=energy.finish();wave->k1=energy.promote(wave->energyScore);wave->energyDone=true;}
             FinishDecodedWave(*wave, task, rms, harmonicProbe.get(), frameCount, rate);
         }
         else if (wave) { error = L"Aucune donnee audio exploitable."; wave.reset(); }
@@ -452,4 +452,3 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
     if (reader) reader->Release();
     return wave;
 }
-

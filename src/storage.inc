@@ -225,7 +225,7 @@ std::shared_ptr<WaveData> LoadCache(const Task& task) {
     int metadataKey=-2,metadataBpm=-2;
     ReadTrackMetadata(task,metadataKey,metadataBpm);
     wave->bpm=metadataBpm;
-    wave->energyDone=ReadEnergy(task,wave->energyScore);
+    wave->energyDone=ReadEnergy(task,wave->energyScore,&wave->k1,task.doEnergy);
     wave->harmonicKey=metadataKey;
     wave->bpmDouble = ReadBpmChoice(task.path);
     wave->peaks.resize(hdr.peak_count);
@@ -263,4 +263,3 @@ void SaveCache(const Task& task, const WaveData& wave) {
         DeleteFileW(temp.c_str());
     else WriteTrackMetadata(task,wave.harmonicKey,wave.bpm);
 }
-

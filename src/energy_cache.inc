@@ -4,23 +4,31 @@ struct EnergyRecord {
     double score;
     uint32_t version,valid;
 };
-bool ReadEnergy(const Task& t,std::optional<double>& value) {
+bool ReadEnergy(const Task& t,std::optional<double>& value,bool* promoted=nullptr,bool needK1=false) {
+    if(promoted)*promoted=false;
     value.reset();
     FILE* f=nullptr;
     if(_wfopen_s(&f,(CachePath(t.path)+L".energy").c_str(),L"rb") || !f)return false;
     EnergyRecord rec{};
     bool ok=fread(&rec,sizeof rec,1,f)==1 && fgetc(f)==EOF;
     fclose(f);
-    if(!ok || rec.version!=0x57450301 || rec.valid>1 || rec.size!=t.stamp.size ||
+    // Old records remain readable. Only High needs an upgrade on analysis.
+    const bool legacy=rec.version==0x57450301;
+    if(!ok || (!legacy && rec.version!=0x57450401) ||
+       rec.valid>(legacy?1u:2u) || rec.size!=t.stamp.size ||
        rec.modified!=t.stamp.modified || !std::isfinite(rec.score))return false;
     if(rec.valid)value=rec.score;
+    if(needK1 && legacy && rec.valid && wavecue::lamps::candidate(rec.score))return false;
+    if(promoted)*promoted=rec.valid==2;
     return true;
 }
-void SaveEnergy(const Task& t,const std::optional<double>& value) {
+void SaveEnergy(const Task& t,const std::optional<double>& value,bool promoted=false) {
     FileStamp current{};
     if(!ReadFileStamp(t.path,current)||current.size!=t.stamp.size||
        current.modified!=t.stamp.modified)return;
-    EnergyRecord rec{current.size,current.modified,value.value_or(0.),0x57450301,value?1u:0u};
+    const bool tested=value && wavecue::lamps::candidate(*value);
+    EnergyRecord rec{current.size,current.modified,value.value_or(0.),
+                     tested?0x57450401u:0x57450301u,tested&&promoted?2u:value?1u:0u};
     auto dest=CachePath(t.path)+L".energy",tmp=dest+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
     FILE* f=nullptr;
     if(_wfopen_s(&f,tmp.c_str(),L"wb")||!f)return;

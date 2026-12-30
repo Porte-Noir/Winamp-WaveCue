@@ -4,6 +4,20 @@
 #include <iostream>
 using namespace wavecue::planner;
 int main(){
+    for(int gap:{39,40,75,80,81}){
+        wavecue::k1::Run run;
+        for(int i=0;i<23;i++)assert(!run.push(i*gap));
+        assert(run.push(23*gap)==(gap>=40 && gap<=80));
+    }
+    for(int bpm:{120,160,200,300}){
+        wavecue::k1::Detector k;
+        for(int i=0;i<240000;i++){
+            const double t=(i%(1200000/bpm))/20000.;
+            const double sample=std::sin(452.39*t)*std::exp(-28*t);
+            k.add(sample,-sample);
+        }
+        assert(k.qualifies()==(bpm>=150));
+    }
     std::vector<Song> s={{{1,L'A'},120,0,0,1,3},{{1,L'A'},120,0,0,2,0},{{1,L'A'},120,0,0,3,1}};
     auto protect=protected_breaks(s);
     auto run=[&](std::vector<unsigned char> slots){return refine_order(s,slots,protect,false,1000).order;};

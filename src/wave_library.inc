@@ -36,7 +36,7 @@ std::vector<std::wstring> wlCollapsed;
 std::wstring wlAppliedKey;
 int wlAppliedBpm=0,wlAppliedEnergy=0;
 uint64_t wlEnergyRevision=0;
-constexpr const wchar_t* wlLevels[]={L"Any",L"Low",L"Medium",L"High"};
+constexpr const wchar_t* wlLevels[]={L"Any",L"Chill",L"Low",L"Medium",L"High",L"Full-On"};
 bool wlSearchSubmitted=false;
 int wlSortColumn=0; // 0=folder/path, 1=Camelot, 2=BPM
 bool wlSortAscending=true;
@@ -122,8 +122,9 @@ bool WlCachedTrack(const std::wstring& path,LibraryTrack& out) {
     ReadTrackMetadata(task,key,bpm);
     // Only analyzed titles qualify, whether from the full waveform cache
     // or from lightweight Index Folder metadata.
-    ReadEnergy(task,out.rawEnergy);
-    out.energy=wavecue::lamps::level(out.rawEnergy);
+    bool promoted=false;
+    ReadEnergy(task,out.rawEnergy,&promoted);
+    out.energy=wavecue::lamps::level(out.rawEnergy,promoted);
     if(key==-2 && bpm==-2 && !out.energy) return false;
     out.path=path;
     const size_t slash=path.find_last_of(L"\\/");
@@ -638,7 +639,7 @@ void WlRefresh() {
     std::wstring key=WlTrim(keyText);
     std::transform(key.begin(),key.end(),key.begin(),towupper);
     const int chosen=wlEnergy?int(SendMessageW(wlEnergy,CB_GETCURSEL,0,0)):0;
-    wlAppliedEnergy=(chosen>=1 && chosen<=3)?chosen:0;
+    wlAppliedEnergy=(chosen>=1 && chosen<=5)?chosen:0;
     if(key.empty() && target==0 && !wlAppliedEnergy) {
         wlSearchSubmitted=false;
         wlAppliedKey.clear();
@@ -858,7 +859,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             262,46,60,21,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
         wlEnergy=CreateWindowExW(0,L"COMBOBOX",L"",
             WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,
-            324,42,108,150,hwnd,(HMENU)(INT_PTR)WL_ENERGY,g_plugin.hDllInstance,nullptr);
+            324,42,108,190,hwnd,(HMENU)(INT_PTR)WL_ENERGY,g_plugin.hDllInstance,nullptr);
         if(wlEnergy){
             if(g_font)SendMessageW(wlEnergy,WM_SETFONT,(WPARAM)g_font,TRUE);
             for(auto label:wlLevels)SendMessageW(wlEnergy,CB_ADDSTRING,0,(LPARAM)label);
