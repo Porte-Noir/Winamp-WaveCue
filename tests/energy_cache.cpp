@@ -81,6 +81,24 @@ int main(){
         SaveEnergy(task,v,false);
         assert(ReadEnergy(task,score,&k,true) && score==v && !k);
     }
+    // Reuse existing positives and all other bands, upgrading only
+    // already-tested negative Chill candidates.
+    for(double v:{9.39999,9.4,9.64132235,9.72699,9.727,10.044,11.070,11.74999,11.750}){
+        for(uint32_t valid:{1u,2u}){
+            legacy=nullptr;
+            if(_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") || !legacy)return 6;
+            EnergyRecord old{stamp.size,stamp.modified,v,0x57450401u,valid};
+            fwrite(&old,sizeof old,1,legacy);
+            fclose(legacy);
+            assert(ReadEnergy(task,score,&k) && score==v && k==(valid==2));
+            const bool needs=wavecue::lamps::chillCandidate(v) && valid==1;
+            assert(ReadEnergy(task,score,&k,true)==!needs && score==v);
+            SaveEnergy(task,v,true);
+            assert(ReadEnergy(task,score,&k,true) && score==v && k==wavecue::lamps::candidate(v));
+            SaveEnergy(task,v,false);
+            assert(ReadEnergy(task,score,&k,true) && score==v && !k);
+        }
+    }
     fs::resize_file(temp/"cache.energy",4);assert(!ReadEnergy(task,score));
     fs::remove_all(temp);
 }

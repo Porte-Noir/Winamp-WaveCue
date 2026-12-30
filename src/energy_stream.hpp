@@ -69,7 +69,7 @@ public:
     }
     bool promote(std::optional<double> score) const noexcept {
         if(!stream || !score)return false;
-        if(lamps::chillCandidate(*score))return stream->kicks.qualifies<k1::SlowRun>();
+        if(lamps::chillCandidate(*score))return stream->kicks.qualifiesChill();
         return lamps::highCandidate(*score) && stream->kicks.qualifies();
     }
     std::optional<double> finish() noexcept {

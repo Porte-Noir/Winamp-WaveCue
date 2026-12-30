@@ -14,6 +14,33 @@ int main(){
         for(int i=0;i<15;i++)assert(!run.push(i*gap));
         assert(run.push(15*gap)==(gap>=80 && gap<=200));
     }
+    // Exact boundaries of the second Chill-only route.
+    auto density=[](int duration,const std::vector<std::pair<int,int>>& windows,
+                    double rise=8.,double level=-8.){
+        wavecue::k1::SustainedImpacts check(duration);
+        for(auto w:windows)for(int j=0;j<w.second;++j)
+            if(check.push(w.first*2000+j*70,rise,level))return true;
+        return false;
+    };
+    assert(density(8000,{{0,18},{2,18}})); // half the complete windows
+    assert(!density(10000,{{0,18},{2,18}})); // fewer than half
+    assert(!density(8000,{{0,17},{2,18}})); // 17 is below the threshold
+    assert(!density(8000,{{0,18},{2,18}},7.99,-8.));
+    assert(!density(8000,{{0,18},{2,18}},8.,-8.01));
+    assert(!density(5999,{{2,18}})); // ignore partial final window
+    assert(!density(1999,{{0,18}})); // no complete window
+    // Dense, irregular kick sequence with no sustained slow tempo.
+    wavecue::k1::Detector irregular;
+    constexpr int gaps[]={7000,9800,8700,5900,10300,7500};
+    int hit=0,next=0;
+    for(int i=0;i<20000*40;++i){
+        if(i==next){hit=i;next+=gaps[(i==0?0:(i/100)%6)];}
+        const double t=(i-hit)/20000.;
+        const double sample=std::sin(452.39*t)*std::exp(-28*t);
+        irregular.add(sample,sample);
+    }
+    assert(!irregular.qualifies<wavecue::k1::SlowRun>());
+    assert(irregular.qualifiesChill());
     for(int bpm:{60,90,120,160,200}){
         wavecue::k1::Detector k;
         for(int i=0;i<440000;i++){
@@ -22,6 +49,7 @@ int main(){
             k.add(sample,sample);
         }
         assert(k.qualifies<wavecue::k1::SlowRun>()==(bpm<=150));
+        if(bpm<=150)assert(k.qualifiesChill());
     }
     for(int bpm:{120,160,200,300}){
         wavecue::k1::Detector k;

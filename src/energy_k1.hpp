@@ -26,6 +26,22 @@ template<int MinTick,int MaxTick,int Gaps> struct TempoRun {
 };
 using Run=TempoRun<40,80,23>;       // 24 impacts, 150-300/min
 using SlowRun=TempoRun<80,200,15>;  // 16 impacts, 60-150/min
+// A second Chill-only route for complex rhythms. Count accepted strong
+// low-band impacts in complete 10-second windows; the final partial
+// window is excluded, exactly as in the experimental scanner evaluation.
+struct SustainedImpacts {
+    const int completeWindows;
+    int currentWindow=-1,hits=0,activeWindows=0;
+    explicit SustainedImpacts(int ticks):completeWindows(ticks/2000){}
+    bool push(int tick,double rise,double relativeLevel) noexcept {
+        if(tick<0 || rise<8. || relativeLevel< -8.)return false;
+        const int window=tick/2000;
+        if(window>=completeWindows)return false;
+        if(window!=currentWindow){currentWindow=window;hits=0;}
+        if(++hits==18)++activeWindows;
+        return completeWindows>0 && 2*activeWindows>=completeWindows;
+    }
+};
 class Detector {
     struct Filter {
         double b0,b1,a1,a2,x=0,y=0;
@@ -71,7 +87,7 @@ public:
         try{db.push_back(float(10*std::log10(1e-12+std::max(0.,total)/240)));}
         catch(...){disabled=true;}
     }
-    template<class R=Run> bool qualifies() const noexcept {
+    template<class R=Run,bool Sustained=false> bool qualifies() const noexcept {
         if(disabled || db.size()<600)return false;
         try{
             auto data=db;
@@ -79,8 +95,16 @@ public:
             std::nth_element(data.begin(),data.begin()+p,data.end());
             const double ref=data[p],gate=std::max(-70.,ref-18);
             R run;
+            SustainedImpacts sustained{int(db.size())};
             int prev=-1;
-            double strength=0;
+            double strength=0,prevRise=0,prevLevel=0;
+            // Feed each accepted impact only when its peak is finalized.
+            // This matches the research scanner's 110 ms peak grouping.
+            const auto accept=[&]{
+                if(run.push(prev))return true;
+                if constexpr(Sustained)return sustained.push(prev,prevRise,prevLevel);
+                return false;
+            };
             for(int i=12;i<int(db.size());++i){
                 if(db[i]<gate)continue;
                 const double rise=db[i]-std::max(ref-36.,double(db[i-8]));
@@ -88,11 +112,13 @@ public:
                 const double weight=std::min(24.,rise)*std::pow(10.,std::min(3.,db[i]-ref)/20.);
                 if(prev>=0 && i-prev<22){
                     if(weight<=strength)continue;
-                }else if(prev>=0 && run.push(prev))return true;
+                }else if(prev>=0 && accept())return true;
                 prev=i;strength=weight;
+                if constexpr(Sustained){prevRise=rise;prevLevel=db[i]-ref;}
             }
-            return prev>=0 && run.push(prev);
+            return prev>=0 && accept();
         }catch(...){return false;}
     }
+    bool qualifiesChill() const noexcept {return qualifies<SlowRun,true>();}
 };
 }
