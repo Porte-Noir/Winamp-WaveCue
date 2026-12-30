@@ -326,21 +326,12 @@ bool SpReviewDuplicates(const std::vector<PlannerRow>& existing,std::vector<Plan
     const auto duplicates=wavecue::duplicates::mark(known,paths,less);
     const auto count=std::count(duplicates.begin(),duplicates.end(),1);
     if(!count)return true;
-    std::wstring message=std::to_wstring(count)+L" duplicate track name(s) detected.\n\n";
-    int shown=0;
-    for(size_t i=0;i<paths.size() && shown<5;++i)if(duplicates[i]){
-        message+=wavecue::duplicates::name(paths[i])+L"\n";++shown;
-    }
-    if(count>shown)message+=L"...\n";
-    message+=L"\nSkip duplicate copies in the import?\n"
-             L"Yes: skip duplicates. No: keep all. Cancel: abort import.\n"
-             L"No audio files will be deleted.";
     spDuplicateReview=true;
-    const int answer=MessageBoxW(spWindow,message.c_str(),L"WaveCue - Duplicate tracks",
-        MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON1);
+    const int answer=MessageBoxW(spWindow,L"Set Planner detected duplicate tracks. Do you want to keep them?",
+        L"WaveCue - Set Planner",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
     spDuplicateReview=false;
-    if(answer==IDCANCEL || !answer)return false;
-    if(answer==IDYES){
+    if(answer!=IDYES && answer!=IDNO)return false;
+    if(answer==IDNO){
         std::vector<PlannerRow> kept;kept.reserve(incoming.size()-count);
         for(size_t i=0;i<incoming.size();++i)if(!duplicates[i])kept.push_back(std::move(incoming[i]));
         incoming=std::move(kept);
