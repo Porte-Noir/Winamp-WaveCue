@@ -11,5 +11,10 @@ int main(){
     assert(level(11.50696014)==4 && level(11.50696014,true)==5);
     assert(candidate(11.5) && candidate(11.74999) && !candidate(11.75));
     assert(level(11.070,true)==5 && !candidate(11.75));
-    assert(lens(1,0)==1 && lens(1,1)==0 && lens(5,1)==4);
+    assert(lens(1,0)==1 && lens(1,1)==0 && lens(1,2)==1);
+    assert(lens(5,0)==3 && lens(5,1)==4 && lens(5,2)==3);
+    for(int i=0;i<3;++i){
+        assert(lens(0,i)==0);
+        assert(lens(2,i)==1 && lens(3,i)==2 && lens(4,i)==3);
+    }
 }

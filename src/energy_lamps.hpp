@@ -14,7 +14,7 @@ inline int level(std::optional<double> score,bool promoted=false){
 }
 // Bottom to top. Preserve RC3 Low, Medium and High. Spatial cues at extremes.
 inline int lens(int value,int i){
-    constexpr int colors[6][3]={{0,0,0},{1,0,0},{1,1,1},{2,2,2},{3,3,3},{3,4,3}};
+    constexpr int colors[6][3]={{0,0,0},{1,0,1},{1,1,1},{2,2,2},{3,3,3},{3,4,3}};
     return colors[value][i];
 }
 }
