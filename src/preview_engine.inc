@@ -69,7 +69,7 @@ struct Decoder {
         ComPtr<IMFMediaType> desired,actual;
         const DWORD stream=MF_SOURCE_READER_FIRST_AUDIO_STREAM;
         UINT32 bits=0;
-        if(FAILED(MFCreateSourceReaderFromURL(path.c_str(),nullptr,&reader)) ||
+        if(FAILED(wavecue::mp3::open(path,reader.ReleaseAndGetAddressOf())) ||
            FAILED(reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS,FALSE)) ||
            FAILED(reader->SetStreamSelection(stream,TRUE)) ||
            FAILED(MFCreateMediaType(&desired)) ||

@@ -44,6 +44,7 @@
 #include "early_diagnostics.hpp"
 #include "control_v1.hpp"
 #include "preview_audio.hpp"
+#include "mp3_reader.hpp"
 #include "core.hpp"
 #include "metadata_db.hpp"
 #include "energy_stream.hpp"

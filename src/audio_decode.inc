@@ -355,7 +355,7 @@ std::shared_ptr<WaveData> DecodeWithMF(const Task& task, std::wstring& error) {
     std::shared_ptr<WaveData> wave;
     HRESULT hr = S_OK;
     std::wstring stage = L"ouverture du fichier";
-    hr = MFCreateSourceReaderFromURL(task.path.c_str(), nullptr, &reader);
+    hr = wavecue::mp3::open(task.path, &reader);
     if (SUCCEEDED(hr)) { stage = L"creation du format"; hr = MFCreateMediaType(&desired); }
     if (SUCCEEDED(hr)) { stage = L"type audio"; hr = desired->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio); }
     if (SUCCEEDED(hr)) { stage = L"format PCM"; hr = desired->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM); }
