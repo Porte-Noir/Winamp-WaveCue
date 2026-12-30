@@ -26,6 +26,7 @@
 #include <cwctype>
 #include <shellapi.h>
 #include <memory>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -47,6 +48,8 @@
 #include "energy_stream.hpp"
 #include "energy_lamps.hpp"
 #include "planner_search.hpp"
+#include "planner_sort.hpp"
+#include "planner_duplicates.hpp"
 #include "live_plan.hpp"
 #include "harmonic_probe.hpp"
 #include "BTrack.h"

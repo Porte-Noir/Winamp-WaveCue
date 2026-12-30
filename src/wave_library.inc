@@ -687,7 +687,7 @@ void WlOpenFolder() {
     }
 }
 void WlAddToPlanner() {
-    if(!wlList) return;
+    if(!wlList || spDuplicateReview) return;
     // Ctrl/Shift selection is native. Walk it in display order, skipping folder headers.
     std::vector<int> selected;
     for(int row=ListView_GetNextItem(wlList,-1,LVNI_SELECTED);
@@ -697,23 +697,32 @@ void WlAddToPlanner() {
         if(index>=0 && index<(int)wlTracks.size()) selected.push_back(index);
     }
     if(selected.empty()) return;
+    if(spSortJob){
+        MessageBoxW(wlWindow,L"Wait for Set Planner sorting to finish before adding tracks.",
+            L"WaveCue - Set Planner",MB_OK|MB_ICONINFORMATION);
+        return;
+    }
+    // Snapshot the selected catalogue rows before opening the Planner or a
+    // modal import dialog: the catalogue can refresh its visible results.
+    std::vector<PlannerRow> incoming;
+    incoming.reserve(selected.size());
+    for(int index:selected){
+        const auto& found=wlTracks[index];
+        PlannerRow row;
+        row.path=found.path;row.title=found.name;row.key=found.key;
+        row.bpm=found.bpm;row.rawEnergy=found.rawEnergy;
+        incoming.push_back(std::move(row));
+    }
     ShowSetPlanner();
     if(!spWindow || !IsWindow(spWindow)) return;
+    if(!SpReviewDuplicates(spRows,incoming) || incoming.empty())return;
     SpSnapshot();
     int insert=(int)spRows.size();
     for(int i=0;i<(int)spRows.size();++i)
         if(spRows[i].type==2) {insert=i;break;}
-    // Make room once, before the reserve, and undo the whole batch together.
-    auto dest=spRows.insert(spRows.begin()+insert,selected.size(),PlannerRow{});
-    for(int index:selected) {
-        const auto& found=wlTracks[index];
-        dest->path=found.path;
-        dest->title=found.name;
-        dest->key=found.key;
-        dest->bpm=found.bpm;
-        dest->rawEnergy=found.rawEnergy;
-        ++dest;
-    }
+    // Insert the accepted tracks as one undoable transaction before reserve.
+    spRows.insert(spRows.begin()+insert,std::make_move_iterator(incoming.begin()),
+        std::make_move_iterator(incoming.end()));
     SpRender(insert,true);
 }
 // Window sizing stays on the UI thread. Moving the list and the loading

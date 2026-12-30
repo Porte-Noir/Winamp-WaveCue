@@ -7,15 +7,9 @@ constexpr int SP_IMPORT=3101, SP_SORT=3102, SP_SORT_SEL=3103, SP_UP=3104,
  SP_PLUS7=3109, SP_MINUS7=3110, SP_END=3111, SP_UNDO=3112,
  SP_FIND=3113, SP_EXPORT=3114, SP_GOOFY=3115, SP_SMOOTH=3116, SP_LIVE=3117;
 constexpr int SP_LIST=3190;
-struct PlannerRow {
-    int type=0; // 0 = song, 1 = transition, 2 = end of playlist
-    std::wstring title, path, key;
-    int bpm=-1, jump=0, originalIndex=-1;
-    bool locked=false;
-    std::optional<double> rawEnergy;
-    int level=0;
-    bool energyWarning=false;
-};
+using wavecue::sort::PlannerRow;
+using wavecue::sort::SpNumber;
+using wavecue::sort::SpKey;
 HWND spWindow=nullptr, spList=nullptr, spTrackNumber=nullptr;
 constexpr UINT_PTR SP_NUMBER_TIMER=3192;
 std::vector<PlannerRow> spRows, spUndo;
@@ -98,17 +92,6 @@ HFONT spBoldFont=nullptr;
 bool spRendering=false;
 int spDragFrom=-1;
 
-int SpNumber(const std::wstring& k) {
-    if(k.empty()) return -1;
-    wchar_t* end=nullptr;
-    const long n=wcstol(k.c_str(),&end,10);
-    return end!=k.c_str() && n>=1 && n<=12 ? (int)n : -1;
-}
-wavecue::planner::Key SpKey(const PlannerRow* row) {
-    return row && !row->key.empty()
-        ? wavecue::planner::Key{SpNumber(row->key),row->key.back()}
-        : wavecue::planner::Key{};
-}
 int SpSelectedFirst() {
     return spList ? ListView_GetNextItem(spList,-1,LVNI_SELECTED) : -1;
 }
@@ -328,6 +311,40 @@ void SpRender(int focus=-1,bool followMove=false) {
     spRendering=false;
     SpUpdateTrackNumber();
 }
+// Yes skips only later incoming copies. No keeps them all. Cancel aborts the
+// import. The first occurrence is preserved (including the Live anchor).
+bool spDuplicateReview=false;
+bool SpReviewDuplicates(const std::vector<PlannerRow>& existing,std::vector<PlannerRow>& incoming){
+    std::vector<std::wstring> known,paths;
+    for(const auto& row:existing)if(!row.type)known.push_back(row.path);
+    for(const auto& row:incoming)paths.push_back(row.type?L"":row.path);
+    const auto less=[](const std::wstring& a,const std::wstring& b){
+        return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_LESS_THAN;
+    };
+    const auto duplicates=wavecue::duplicates::mark(known,paths,less);
+    const auto count=std::count(duplicates.begin(),duplicates.end(),1);
+    if(!count)return true;
+    std::wstring message=std::to_wstring(count)+L" duplicate track name(s) detected.\n\n";
+    int shown=0;
+    for(size_t i=0;i<paths.size() && shown<5;++i)if(duplicates[i]){
+        message+=wavecue::duplicates::name(paths[i])+L"\n";++shown;
+    }
+    if(count>shown)message+=L"...\n";
+    message+=L"\nSkip duplicate copies in the import?\n"
+             L"Yes: skip duplicates. No: keep all. Cancel: abort import.\n"
+             L"No audio files will be deleted.";
+    spDuplicateReview=true;
+    const int answer=MessageBoxW(spWindow,message.c_str(),L"WaveCue - Duplicate tracks",
+        MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON1);
+    spDuplicateReview=false;
+    if(answer==IDCANCEL || !answer)return false;
+    if(answer==IDYES){
+        std::vector<PlannerRow> kept;kept.reserve(incoming.size()-count);
+        for(size_t i=0;i<incoming.size();++i)if(!duplicates[i])kept.push_back(std::move(incoming[i]));
+        incoming=std::move(kept);
+    }
+    return true;
+}
 bool SpImport(bool live) {
     if(!g_winamp || !IsWindow(g_winamp)) return false;
     auto snap=live?SpReadLiveSnapshot():liveplan::Snapshot{};
@@ -363,6 +380,7 @@ bool SpImport(bool live) {
         }
         imported.push_back(std::move(row));
     }
+    if(!SpReviewDuplicates({},imported))return false;
     if(live && !snap.same(SpReadLiveSnapshot()))
         return SpLiveMessage(L"Playback or playlist changed during import. Please refresh Live.");
     if(live || spLive){spHasUndo=false;spUndo.clear();spPriorTargets.clear();}
@@ -527,365 +545,137 @@ void SpInsert(int type,int jump=0) {
     spRows.insert(spRows.begin()+selected+1,std::move(row));
     SpRender(selected+1);
 }
-// Beam-search harmonic optimizer. This is entirely in-memory; it never
-// modifies Winamp's playlist or audio playback.
-// Intentionally biased automatic mixing cost; do not unify with SpHarmonicQuality.
-int SpTransitionCost(const PlannerRow* from,const PlannerRow& to) {
-    return wavecue::planner::transition_cost(SpKey(from),SpKey(&to));
-}
-int SpTempoCost(const PlannerRow* from,const PlannerRow& to,
-                const PlannerRow* harmonicFrom=nullptr) {
-    return wavecue::planner::tempo_cost(from?from->bpm:-1,to.bpm,
-        SpKey(harmonicFrom?harmonicFrom:from),SpKey(&to));
-}
-// Fixed boundaries are never crossed. Unanalysed tracks can be skipped
-// when determining the harmonic reference, as in SpQuality.
-const PlannerRow* SpNeighbourKey(int from,int step) {
-    for(int i=from;i>=0 && i<(int)spRows.size();i+=step) {
-        const auto& row=spRows[i];
-        if(row.type==2 || row.type==1) return nullptr;
-        if(row.type==0 && SpNumber(row.key)>0) return &row;
-    }
-    return nullptr;
-}
-const PlannerRow* SpNeighbourBpm(int from,int step) {
-    for(int i=from;i>=0 && i<(int)spRows.size();i+=step) {
-        const auto& row=spRows[i];
-        if(row.type==2 || row.type==1) return nullptr;
-        if(row.type==0 && row.bpm>0) return &row;
-    }
-    return nullptr;
-}
-// Explicit break markers are directives, not weights in the scoring model.
-// For the first analysed song following a marker, the Camelot number and
-// A/B letter must match exactly the last analysed song + the marked jump.
-struct SpBreakConstraint {
-    const PlannerRow* anchor=nullptr;
-    int jump=0;
+// Worker owns its input and output; all Winamp/UI operations stay here.
+struct SpSortJob {
+    std::vector<PlannerRow> original, result;
+    std::vector<int> targets;
+    std::vector<bool> selection;
+    bool selectionOnly=false,goofy=false,smooth=false,failed=false;
+    wavecue::sort::Progress progress;
+    std::atomic<bool> done{false};
+    std::thread worker;
 };
-SpBreakConstraint SpBreakBeforeRun(int firstSlot) {
-    int i=firstSlot-1;
-    while(i>=0 && spRows[i].type==0 && SpNumber(spRows[i].key)<0) --i;
-    if(i<0 || spRows[i].type!=1) return {};
-    const int shift=spRows[i].jump;
-    const PlannerRow* anchor=SpNeighbourKey(i-1,-1);
-    return {anchor,shift};
-}
-bool SpBreakMatches(const PlannerRow& before,const PlannerRow& next,int shift) {
-    return wavecue::planner::break_matches(SpKey(&before),SpKey(&next),shift);
-}
-// Goofy is a separate planning preference. It never changes the
-// harmonic-color evaluation, BPM matching, or manual break rules.
-int SpGoofyTransitionCost(int previous,int current,int repetitions) {
-    return wavecue::planner::goofy_cost(previous,current,repetitions);
-}
-int SpPriorRepeatCount(int firstSlot,int number) {
-    if(number<1) return 0;
-    int repeated=0;
-    for(int i=firstSlot-1;i>=0;--i) {
-        const auto& row=spRows[i];
-        if(row.type!=0) break;
-        const int k=SpNumber(row.key);
-        if(k<1) continue;
-        if(k!=number) break;
-        ++repeated;
+std::unique_ptr<SpSortJob> spSortJob;
+HWND spProgress=nullptr;
+constexpr UINT_PTR SP_SORT_TIMER=3193;
+constexpr int SP_PROGRESS=3194;
+void SpBusy(bool busy) {
+    for(int id:{SP_IMPORT,SP_SORT,SP_SORT_SEL,SP_UNDO,SP_GOOFY,SP_SMOOTH,SP_LIVE,
+                SP_EXPORT,SP_UP,SP_DOWN,SP_REMOVE,SP_PLUS2,SP_MINUS2,SP_PLUS7,SP_MINUS7,SP_END,SP_LIST})
+        EnableWindow(GetDlgItem(spWindow,id),!busy);
+    if(spProgress){
+        ShowWindow(spProgress,busy?SW_SHOW:SW_HIDE);
+        if(busy){SetWindowPos(spProgress,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+            InvalidateRect(spProgress,nullptr,FALSE);UpdateWindow(spProgress);}
     }
-    return repeated;
 }
-struct SpBeamNode {
-    std::vector<int> path;
-    std::vector<unsigned char> used;
-    int score=0;
-    int red=0, yellow=0, harmonicYellow=0, energyError=0;
-    int orderScore=0, jumps=0, lastLevel=0;
-    int last=-1;
-    int lastNumber=-1;
-    int repeatCount=0;
-};
-std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
-                                    const PlannerRow* before,
-                                    const PlannerRow* after,
-                                    const PlannerRow* beforeTempo,
-                                    SpBreakConstraint forced,
-                                    bool goofy,int initialRepetitions,const std::vector<int>& targets,int priorLevel,int nextLevel,int nextTarget) {
-    const int n=(int)pool.size();
-    if(n<=1) return pool;
-    const bool requested=std::any_of(targets.begin(),targets.end(),[](int t){return t!=0;});
-    // A hard break is enforced only if the selected run actually contains
-    // a matching key. If no such song exists, keep the segment as it was;
-    // the marker remains visibly unsatisfied rather than silently weakened.
-    bool hasMatch=false;
-    if(forced.anchor) {
-        for(const auto& song:pool)
-            if(SpBreakMatches(*forced.anchor,song,forced.jump)) {
-                hasMatch=true;break;
-            }
-        if(!hasMatch) return pool;
+void SpPaintProgress(const DRAWITEMSTRUCT& d){
+    HDC dc=d.hDC;
+    FillRect(dc,&d.rcItem,(HBRUSH)GetStockObject(BLACK_BRUSH));
+    if(!spSortJob)return;
+    const auto& p=spSortJob->progress;
+    const int percent=std::clamp(p.percent.load(),0,100);
+    const wchar_t* stages[]={L"Sorting tracks",L"Refining transitions",L"Checking alternative order"};
+    const int saved=SaveDC(dc);
+    if(!saved)return;
+    SetBkMode(dc,TRANSPARENT);
+    if(spBoldFont)SelectObject(dc,spBoldFont);
+    const LONG cx=(d.rcItem.left+d.rcItem.right)/2,cy=(d.rcItem.top+d.rcItem.bottom)/2;
+    RECT title{6,cy-37,2*cx-6,cy-10},subtitle{6,cy+10,2*cx-6,cy+35};
+    SetTextColor(dc,RGB(255,222,75));
+    DrawTextW(dc,p.cancel.load()?L"Cancelling...":stages[std::clamp(p.stage.load(),0,2)],-1,
+        &title,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
+    RECT meter{cx-154,cy-7,cx+154,cy+7};
+    DrawEdge(dc,&meter,EDGE_SUNKEN,BF_RECT);
+    for(int i=0;i<38;++i){
+        const LONG x=cx-151+i*8;
+        RECT segment{x,cy-4,x+6,cy+4};
+        RectFill(dc,segment,i<percent*38/100?RGB(0,235,0):RGB(0,50,0));
     }
-    constexpr size_t width=96;
-    std::vector<SpBeamNode> beam(1);
-    beam[0].used.assign(n,0);
-    beam[0].lastLevel=priorLevel;
-    if(before) beam[0].lastNumber=SpNumber(before->key);
-    if(goofy) beam[0].repeatCount=initialRepetitions;
-    for(int depth=0;depth<n;++depth) {
-        std::vector<SpBeamNode> next;
-        next.reserve(beam.size()*n);
-        for(const auto& node:beam) {
-            const PlannerRow* previous=node.last>=0?&pool[node.last]:before;
-            // Harmonic and tempo references can come from different tracks.
-            // A song with known key but no BPM must not hide the last
-            // measured tempo (e.g. 78 -> unknown -> 123).
-            const PlannerRow* tempoPrevious=beforeTempo;
-            for(int k=(int)node.path.size()-1;k>=0;--k) {
-                const PlannerRow& past=pool[node.path[k]];
-                if(past.bpm>0) {tempoPrevious=&past;break;}
-            }
-            bool hasKnown=false;
-            for(int j=0;j<n;++j)
-                if(!node.used[j] && SpNumber(pool[j].key)>0) {
-                    hasKnown=true;break;
-                }
-            for(int j=0;j<n;++j) {
-                if(node.used[j]) continue;
-                // Hard constraint on the FIRST analysed track after a marker.
-                // Silent tracks are transparent to harmonic comparisons.
-                if(forced.anchor && node.path.empty() && hasMatch &&
-                   !SpBreakMatches(*forced.anchor,pool[j],forced.jump))
-                    continue;
-                // A fourth matching Camelot number is forbidden whenever
-                // another analysed number remains in this movable section.
-                // A/B are treated as the same number for this rule.
-                if(goofy && !(forced.anchor && node.path.empty()) &&
-                   node.repeatCount>=3 &&
-                   SpNumber(pool[j].key)==node.lastNumber) {
-                    bool alternative=false;
-                    for(int t=0;t<n;++t)
-                        if(!node.used[t] && t!=j &&
-                           SpNumber(pool[t].key)>0 &&
-                           SpNumber(pool[t].key)!=node.lastNumber) {
-                            alternative=true;break;
-                        }
-                    if(alternative) continue;
-                }
-                // Keep unknown/silent songs at the end of the movable run.
-                if(hasKnown && SpNumber(pool[j].key)<0) continue;
-                SpBeamNode candidate=node;
-                candidate.used[j]=1;
-                if(spSmooth){
-                    candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,pool[j].level,targets[depth]);
-                    if(depth==n-1)candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,nextLevel,nextTarget);
-                }
-                candidate.energyError+=wavecue::planner::energy_error(pool[j].level,targets[depth]);
-                candidate.path.push_back(j);
-                candidate.last=j;
-                const int number=SpNumber(pool[j].key);
-                const int playful=goofy ? SpGoofyTransitionCost(node.lastNumber,number,node.repeatCount) : 0;
-                if(number>0) {
-                    candidate.repeatCount=(number==node.lastNumber)?node.repeatCount+1:1;
-                    candidate.lastNumber=number;
-                }
-                const int cost=SpTransitionCost(previous,pool[j])+
-                               SpTempoCost(tempoPrevious,pool[j],previous);
-                candidate.score+=cost+playful;
-                const int jump=forced.anchor && node.path.empty()?forced.jump:0;
-                const int harmonic=wavecue::planner::harmonic_quality(SpKey(previous),SpKey(&pool[j]),jump);
-                if(requested && harmonic==1)++candidate.harmonicYellow;
-                const int quality=wavecue::planner::tempo_quality(harmonic,
-                    jump?wavecue::planner::Key{}:SpKey(previous),
-                    tempoPrevious?tempoPrevious->bpm:-1,SpKey(&pool[j]),pool[j].bpm);
-                candidate.red+=quality==0;
-                candidate.yellow+=quality==1;
-                // Stable order for equally good sequences.
-                candidate.orderScore+=abs(j-depth);
-                // On the final track, evaluate the fixed exit track as well.
-                if(depth==n-1 && after) {
-                    // Ignore silent/unanalysed trailers for the endpoint,
-                    // just as the Planner's transition indicators do.
-                    const PlannerRow* exitFrom=nullptr;
-                    for(int k=(int)candidate.path.size()-1;k>=0;--k) {
-                        const PlannerRow& tail=pool[candidate.path[k]];
-                        if(SpNumber(tail.key)>0) {exitFrom=&tail;break;}
-                    }
-                    if(exitFrom) {
-                        const int harmonic=wavecue::planner::harmonic_quality(SpKey(exitFrom),SpKey(after));
-                        if(requested && harmonic==1)++candidate.harmonicYellow;
-                        const int quality=wavecue::planner::tempo_quality(harmonic,
-                            SpKey(exitFrom),exitFrom->bpm,SpKey(after),after->bpm);
-                        candidate.red+=quality==0;
-                        candidate.yellow+=quality==1;
-                        candidate.score+=SpTransitionCost(exitFrom,*after)*2+
-                                         SpTempoCost(exitFrom,*after);
-                    }
-                }
-                next.push_back(std::move(candidate));
-            }
-        }
-        // Prefer visible transition quality, then the musical cost and original position.
-        std::stable_sort(next.begin(),next.end(),[](const SpBeamNode& a,
-                                                     const SpBeamNode& b) {
-            if(a.jumps!=b.jumps)return a.jumps<b.jumps;
-            if(a.red!=b.red) return a.red<b.red;
-            if(a.harmonicYellow!=b.harmonicYellow) return a.harmonicYellow<b.harmonicYellow;
-            if(a.energyError!=b.energyError) return a.energyError<b.energyError;
-            if(a.yellow!=b.yellow) return a.yellow<b.yellow;
-            if(a.score!=b.score) return a.score<b.score;
-            return a.orderScore<b.orderScore;
-        });
-        if(next.size()>width) next.resize(width);
-        beam=std::move(next);
-        if(beam.empty()) return pool;
-    }
-    std::vector<PlannerRow> result;
-    result.reserve(n);
-    for(int id:beam.front().path) result.push_back(pool[id]);
-    return result;
+    if(g_font)SelectObject(dc,g_font);
+    SetTextColor(dc,RGB(0,235,0));
+    auto detail=std::to_wstring(percent)+L"%   -   Esc to cancel";
+    DrawTextW(dc,detail.c_str(),-1,&subtitle,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
+    RestoreDC(dc,saved);
 }
-std::vector<wavecue::planner::Song> SpCompactRows(const std::vector<PlannerRow>& rows) {
-    std::vector<wavecue::planner::Song> compact;compact.reserve(rows.size());
-    size_t slot=0;
-    for(const auto& row:rows){
-        int target=row.type?0:spTargets.at(slot++);
-        compact.push_back({SpKey(&row),row.bpm,row.type,row.jump,row.level,target});
-    }
-    return compact;
+void SpStopSort(){
+    if(!spSortJob)return;
+    spSortJob->progress.cancel=true;
+    if(spSortJob->worker.joinable())spSortJob->worker.join();
+    spSortJob.reset();
 }
-void SpRefineAcrossLocks(const std::vector<PlannerRow>& original,const std::vector<bool>& selection) {
-    if(original.size()!=spRows.size()) return;
-    const auto before=SpCompactRows(original), seed=SpCompactRows(spRows);
-    const auto protectedBreaks=wavecue::planner::protected_breaks(before);
-    std::vector<unsigned char> movable(spRows.size(),0);
-    for(size_t i=0;i<original.size() && original[i].type!=2;++i)
-        movable[i]=original[i].type==0 && !original[i].locked && selection[i];
-    const size_t budget=std::min<size_t>(16000,std::max<size_t>(100,3000000/std::max<size_t>(1,original.size())));
-    auto fromBeam=wavecue::planner::refine_order(seed,movable,protectedBreaks,spGoofy,budget,spSmooth);
-    auto fromOriginal=wavecue::planner::refine_order(before,movable,protectedBreaks,spGoofy,budget,spSmooth);
-    const bool useOriginal=fromOriginal.score<fromBeam.score;
-    const auto& source=useOriginal?original:spRows;
-    const auto& order=useOriginal?fromOriginal.order:fromBeam.order;
-    std::vector<PlannerRow> result;result.reserve(source.size());
-    for(int i:order) result.push_back(source[i]);
-    spRows=std::move(result);
-}
-void SpSort(bool selectionOnly) {
-    if(spRows.empty()) return;
-    std::vector<bool> selection(spRows.size(),!selectionOnly);
-    if(selectionOnly) {
-        std::fill(selection.begin(),selection.end(),false);
-        for(int i=-1;(i=ListView_GetNextItem(spList,i,LVNI_SELECTED))!=-1;)
-            if(i<(int)selection.size()) selection[i]=true;
+void SpFinishSort(){
+    if(!spSortJob || !spSortJob->done.load())return;
+    KillTimer(spWindow,SP_SORT_TIMER);
+    auto job=std::move(spSortJob);
+    if(job->worker.joinable())job->worker.join();
+    SpBusy(false);
+    if(job->progress.cancel.load())return;
+    if(job->failed || job->result.empty()){
+        MessageBoxW(spWindow,L"Sorting could not finish. The original order was kept.",L"WaveCue",MB_OK|MB_ICONWARNING);
+        return;
     }
-    SpLevels();
+    // Keep the existing undo transaction and validate Smooth on the UI thread.
     const bool hadUndo=spHasUndo;
     auto oldUndo=std::move(spUndo);
     auto oldTargets=std::move(spPriorTargets);
     SpSnapshot();
-    const auto positions=SpCompactRows(spRows);
-    // Seed the search with the existing local beam pass. Fixed positions
-    // remain intact; later refinement may exchange songs across locks.
-    int start=0;
-    while(start<(int)spRows.size()) {
-        if(spRows[start].type==2) break; // reserve is not sorted
-        if(spRows[start].type==1) {
-            ++start;continue;
-        }
-        if(spRows[start].locked) {
-            ++start;continue;
-        }
-        int finish=start;
-        while(finish<(int)spRows.size() && spRows[finish].type==0 &&
-              !spRows[finish].locked) ++finish;
-        std::vector<int> slots;
-        for(int i=start;i<finish;++i) if(selection[i]) {
-            slots.push_back(i);
-        }
-        // Each contiguous selection is optimized separately. Unselected
-        // tracks within the same unlocked section stay fixed and become
-        // possible entry/exit anchors for adjacent selected runs.
-        int cursor=0;
-        while(cursor<(int)slots.size()) {
-            int last=cursor+1;
-            while(last<(int)slots.size() && slots[last]==slots[last-1]+1)
-                ++last;
-            const int firstSlot=slots[cursor], lastSlot=slots[last-1];
-            std::vector<PlannerRow> run;
-            run.reserve(last-cursor);
-            for(int j=cursor;j<last;++j) run.push_back(spRows[slots[j]]);
-            const PlannerRow* before=SpNeighbourKey(firstSlot-1,-1);
-            // Exit is optional. An immediately following unknown/silent
-            // track or the end of the playlist is NOT a target to chase.
-            // Unlike the entry lookup, do not skip over unknown tracks to
-            // impose a distant harmonic endpoint.
-            const PlannerRow* after=nullptr;
-            if(lastSlot+1<(int)spRows.size()) {
-                const PlannerRow& next=spRows[lastSlot+1];
-                if(next.type==0 && SpNumber(next.key)>0)
-                    after=&next;
-            }
-            const PlannerRow* beforeTempo=SpNeighbourBpm(firstSlot-1,-1);
-            const SpBreakConstraint forced=SpBreakBeforeRun(firstSlot);
-            // The marker's predecessor is the real harmonic starting point,
-            // even though the marker separates the two sorted sections.
-            if(forced.anchor) before=forced.anchor;
-            const int repetitions=spGoofy && before ? SpPriorRepeatCount(firstSlot,SpNumber(before->key)) : 0;
-            std::vector<int> targets;
-            for(int j=cursor;j<last;++j) targets.push_back(positions[slots[j]].target);
-            auto nearby=[&](int i,int step,bool target=false){
-                if(spSmooth)for(;i>=0 && i<int(spRows.size());i+=step){
-                    if(spRows[i].type==2)break;
-                    if(!spRows[i].type && spRows[i].level)return target?positions[i].target:spRows[i].level;
-                }
-                return 0;
-            };
-            const auto optimized=SpBeamOrder(run,before,after,beforeTempo,forced,spGoofy,repetitions,targets,
-                nearby(firstSlot-1,-1),nearby(lastSlot+1,1),nearby(lastSlot+1,1,true));
-            for(int j=cursor;j<last;++j)
-                spRows[slots[j]]=optimized[j-cursor];
-            cursor=last;
-        }
-        start=finish;
-    }
-    SpRefineAcrossLocks(spUndo,selection);
-    if(!selectionOnly) {
-        // When the final active section has no fixed anchors after it,
-        // unscanned tracks at its tail become the reserve. This cannot shift
-        // any locked row or manually positioned transition.
-        int end=(int)spRows.size();
-        for(int i=0;i<(int)spRows.size();++i)
-            if(spRows[i].type==2) {end=i;break;}
-        int fixed=-1;
-        for(int i=0;i<end;++i)
-            if(spRows[i].type!=0 || spRows[i].locked) fixed=i;
-        int firstUnknown=end;
-        while(firstUnknown>fixed+1 && firstUnknown>0 &&
-              spRows[firstUnknown-1].type==0 &&
-              SpNumber(spRows[firstUnknown-1].key)<0 &&
-              !spRows[firstUnknown-1].locked)
-            --firstUnknown;
-        if(firstUnknown<end) {
-            if(end==(int)spRows.size()) {
-                PlannerRow divider;divider.type=2;
-                spRows.insert(spRows.begin()+firstUnknown,divider);
-            } else if(!spRows[end].locked) {
-                // Move an existing unlocked divider upward, preserving all
-                // song order within both the reserve and active section.
-                PlannerRow divider=std::move(spRows[end]);
-                spRows.erase(spRows.begin()+end);
-                spRows.insert(spRows.begin()+firstUnknown,std::move(divider));
-            }
-        }
-    }
+    spRows=std::move(job->result);
     if(spSmooth){
         SpLevels();
         if(!SpSmoothCheck(spWindow,false)){
-            spRows=std::move(spUndo);
-            spUndo=std::move(oldUndo);
-            spPriorTargets=std::move(oldTargets);
-            spHasUndo=hadUndo;
+            spRows=std::move(spUndo);spUndo=std::move(oldUndo);
+            spPriorTargets=std::move(oldTargets);spHasUndo=hadUndo;
             return;
         }
     }
     SpRender();
+    if(job->goofy){
+        int consecutive=0,excess=0;
+        for(const auto& row:spRows){
+            if(row.type==2)break;
+            if(!row.type)excess+=wavecue::planner::goofy_b_step(consecutive,SpKey(&row));
+        }
+        if(excess)MessageBoxW(spWindow,
+            L"Goofy could not keep every B sequence to three tracks. Check available A tracks, locks, selection and transitions.",
+            L"WaveCue - Goofy",MB_OK|MB_ICONINFORMATION);
+    }
+}
+void SpSort(bool selectionOnly){
+    if(spSortJob || spRows.empty())return;
+    SpLevels();
+    auto job=std::make_unique<SpSortJob>();
+    job->original=spRows;job->targets=spTargets;
+    job->selection.assign(spRows.size(),!selectionOnly);
+    if(selectionOnly){
+        for(int i=-1;(i=ListView_GetNextItem(spList,i,LVNI_SELECTED))!=-1;)
+            if(i<(int)job->selection.size())job->selection[i]=true;
+    }
+    bool movable=false;
+    for(size_t i=0;i<spRows.size() && spRows[i].type!=2;++i)
+        if(!spRows[i].type && !spRows[i].locked && job->selection[i]){movable=true;break;}
+    if(!movable)return;
+    job->selectionOnly=selectionOnly;job->goofy=spGoofy;job->smooth=spSmooth;
+    spDragFrom=-1;if(GetCapture()==spWindow)ReleaseCapture();
+    spSortJob=std::move(job);
+    SpBusy(true);
+    SetFocus(spWindow);
+    if(!SetTimer(spWindow,SP_SORT_TIMER,80,nullptr)){
+        SpStopSort();SpBusy(false);return;
+    }
+    try{
+        auto* work=spSortJob.get();
+        work->worker=std::thread([work]{
+            SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+            try{work->result=wavecue::sort::Compute(work->original,work->targets,work->selection,
+                work->selectionOnly,work->goofy,work->smooth,work->progress);}
+            catch(...){work->failed=true;}
+            work->done=true;
+        });
+    }catch(...){
+        KillTimer(spWindow,SP_SORT_TIMER);SpStopSort();SpBusy(false);
+        MessageBoxW(spWindow,L"Unable to start sorting.",L"WaveCue",MB_OK|MB_ICONWARNING);
+    }
 }
 
 LRESULT CALLBACK SpListKeyboard(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
@@ -1077,6 +867,8 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         spList=CreateWindowExW(WS_EX_CLIENTEDGE,L"SysListView32",L"",
             WS_CHILD|WS_VISIBLE|WS_TABSTOP|LVS_REPORT|LVS_SHOWSELALWAYS,
             12,48,920,485,hwnd,(HMENU)(INT_PTR)SP_LIST,g_plugin.hDllInstance,nullptr);
+        spProgress=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_OWNERDRAW,
+            12,48,920,485,hwnd,(HMENU)(INT_PTR)SP_PROGRESS,g_plugin.hDllInstance,nullptr);
         ListView_SetExtendedListViewStyle(spList,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
         ListView_SetBkColor(spList,RGB(0,0,0));
         ListView_SetTextBkColor(spList,RGB(0,0,0));
@@ -1154,7 +946,17 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         return 0;
     }
+    case WM_DRAWITEM:
+        if(wp==SP_PROGRESS){SpPaintProgress(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE;}
+        break;
     case WM_TIMER:
+        if(wp==SP_SORT_TIMER){
+            if(spSortJob){
+                if(spSortJob->done.load())SpFinishSort();
+                else if(spProgress)InvalidateRect(spProgress,nullptr,FALSE);
+            }
+            return 0;
+        }
         if(wp==SP_NUMBER_TIMER) {
             // Invalidate even if playback later returns to the same path/row.
             // A stale Live plan must be explicitly refreshed.
@@ -1168,6 +970,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         break;
     case WM_COMMAND:
+        if(spSortJob || spDuplicateReview)return 0;
         switch(LOWORD(wp)) {
         case SP_IMPORT: SpImport(spLive);break;
         case SP_LIVE:{
@@ -1192,6 +995,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         case SP_UNDO:if(spHasUndo){spRows=spUndo;spTargets=spPriorTargets;spHasUndo=false;SpRender();}break;
         } return 0;
     case WM_LBUTTONUP: {
+        if(spSortJob)return 0;
         if(spDragFrom>=0) {
             POINT pt{};GetCursorPos(&pt);ScreenToClient(spList,&pt);
             LVHITTESTINFO hit{};hit.pt=pt;
@@ -1207,6 +1011,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_NOTIFY: {
         auto* hdr=reinterpret_cast<NMHDR*>(lp);
         if(hdr && hdr->hwndFrom==spList) {
+            if(spSortJob)return 0;
             if(!spRendering && (hdr->code==LVN_ITEMCHANGED || hdr->code==NM_CLICK)) {
                 SpUpdateTrackNumber();
             }
@@ -1266,13 +1071,18 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         break;
     }
     case WM_KEYDOWN:
+        if(spSortJob){
+            if(wp==VK_ESCAPE)spSortJob->progress.cancel=true;
+            return 0;
+        }
         if((GetKeyState(VK_CONTROL)&0x8000) && (wp=='A')) {
             for(int i=0;i<(int)spRows.size();++i)
                 ListView_SetItemState(spList,i,LVIS_SELECTED,LVIS_SELECTED);
             return 0;
         } break;
-    case WM_CLOSE:spDragFrom=-1; if(GetCapture()==hwnd)ReleaseCapture();ShowWindow(hwnd,SW_HIDE);return 0;
+    case WM_CLOSE:if(spSortJob)spSortJob->progress.cancel=true;spDragFrom=-1; if(GetCapture()==hwnd)ReleaseCapture();ShowWindow(hwnd,SW_HIDE);return 0;
     case WM_DESTROY:
+        KillTimer(hwnd,SP_SORT_TIMER);SpStopSort();spProgress=nullptr;
         KillTimer(hwnd,SP_NUMBER_TIMER);
         // Detach the owned font before destroying it.
         if(spList && IsWindow(spList) && spBoldFont)

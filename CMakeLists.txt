@@ -78,7 +78,7 @@ else()
 endif()
 add_test(NAME wavecue_planner_levels COMMAND wavecue_planner_levels_tests)
 
-foreach(check IN ITEMS energy_cache energy_integration energy_lamps smooth)
+foreach(check IN ITEMS energy_cache energy_integration energy_lamps smooth planner_sort)
   add_executable(wavecue_${check}_tests tests/${check}.cpp)
   target_compile_features(wavecue_${check}_tests PRIVATE cxx_std_17)
   if(MSVC)

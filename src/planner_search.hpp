@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <functional>
 #include <cstdint>
 #include <cstddef>
 #include <initializer_list>
@@ -138,11 +139,11 @@ inline int smooth_step(int& previous,int level,int target) {
 struct Score {
     int protectedBroken = 0, broken = 0, red = 0, goofyRuns = 0, yellow = 0;
     int64_t weight = 0;
-    int harmonicYellow=0, energyError=0, jumps=0;
+    int harmonicYellow=0, energyError=0, jumps=0, bRuns=0;
 };
 inline bool operator<(const Score& a, const Score& b) {
-    return std::tie(a.protectedBroken,a.jumps,a.broken,a.red,a.goofyRuns,a.harmonicYellow,a.energyError,a.yellow,a.weight) <
-           std::tie(b.protectedBroken,b.jumps,b.broken,b.red,b.goofyRuns,b.harmonicYellow,b.energyError,b.yellow,b.weight);
+    return std::tie(a.protectedBroken,a.jumps,a.broken,a.bRuns,a.red,a.goofyRuns,a.harmonicYellow,a.energyError,a.yellow,a.weight) <
+           std::tie(b.protectedBroken,b.jumps,b.broken,b.bRuns,b.red,b.goofyRuns,b.harmonicYellow,b.energyError,b.yellow,b.weight);
 }
 
 inline std::vector<int> identity(size_t n) {
@@ -177,6 +178,12 @@ inline std::vector<unsigned char> protected_breaks(const std::vector<Song>& song
     return protect;
 }
 
+// Unknown keys and transition markers do not interrupt a known B sequence.
+inline int goofy_b_step(int& consecutive, Key key) {
+    if(!known(key))return 0;
+    if(key.mode!=L'B'){consecutive=0;return 0;}
+    return ++consecutive>3?1:0;
+}
 // Score the complete active playlist, including both sides of locked rows.
 inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& order,
                          const std::vector<unsigned char>& protect,bool goofy,bool smooth=false) {
@@ -184,7 +191,7 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
     int previousLevel=0;
     bool requested=false;
     Key previous{}, localPrevious{};
-    int previousBpm=-1, jump=0, repetitions=0;
+    int previousBpm=-1, jump=0, repetitions=0, consecutiveB=0;
     for (size_t i=0;i<order.size();++i) {
         const auto& row=songs[order[i]];
         if(smooth && !row.type)result.jumps+=smooth_step(previousLevel,row.level,songs[i].target);
@@ -203,6 +210,7 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
             continue;
         }
         if (known(row.key)) {
+            if(goofy)result.bRuns+=goofy_b_step(consecutiveB,row.key);
             const int harmonic=harmonic_quality(previous,row.key,jump);
             if(harmonic==1)++result.harmonicYellow;
             const int quality=tempo_quality(harmonic,
@@ -259,7 +267,10 @@ struct RefinedOrder {
 inline RefinedOrder refine_order(const std::vector<Song>& songs,
                                  const std::vector<unsigned char>& movable,
                                  const std::vector<unsigned char>& protect,
-                                 bool goofy, size_t budget,bool smooth=false) {
+                                 bool goofy, size_t budget,bool smooth=false,
+                                 const std::function<bool(size_t,size_t)>& progress={}) {
+    const size_t initialBudget=budget;
+    if(progress && !progress(0,initialBudget))budget=0;
     auto order=identity(songs.size());
     Score current=score_order(songs,order,protect,goofy,smooth);
     const auto slots=movable_slots(songs,movable);
@@ -282,6 +293,10 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
         const auto evaluate=[&] {
             if (!budget) return;
             --budget;
+            if(progress && ((initialBudget-budget)%64==0 || !budget) &&
+               !progress(initialBudget-budget,initialBudget)){
+                budget=0;return;
+            }
             const auto score=score_order(songs,candidate,protect,goofy,smooth);
             if (score<bestScore) { bestScore=score; best=candidate; }
         };
@@ -289,7 +304,7 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
         // Testing only one at a time would temporarily break the marker,
         // preventing the optimizer from finding another valid pair.
         // Reserve a bounded share of the work for coordinated exchanges.
-        if (!breaks.empty() && (current.jumps>0 || current.red>0 || current.broken>0 || current.yellow>0)) {
+        if (!breaks.empty() && (current.jumps>0 || current.red>0 || current.broken>0 || current.bRuns>0 || current.yellow>0)) {
             std::vector<int> buckets[24];
             for (int slot:slots) {
                 const int bucket=key_bucket(songs[order[slot]].key);
@@ -326,7 +341,7 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
             }
         }
         // Multi-slot relocation: only movable positions participate.
-        if ((bestScore.jumps>0 || bestScore.red>0 || bestScore.broken>0) && budget) {
+        if ((bestScore.jumps>0 || bestScore.red>0 || bestScore.broken>0 || bestScore.bRuns>0) && budget) {
             for (size_t i=0;i<slots.size() && budget;++i) {
                 candidate=order;
                 for (size_t j=i+1;j<slots.size() && budget;++j) {
@@ -342,7 +357,7 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
             candidate=order;
         }
         // If trapped at a red/break local minimum, try three-way cycles.
-        if (!(bestScore<current) && (current.jumps>0 || current.red>0 || current.broken>0) && budget) {
+        if (!(bestScore<current) && (current.jumps>0 || current.red>0 || current.broken>0 || current.bRuns>0) && budget) {
             for (size_t i=0;i<slots.size() && budget;++i) {
                 for (size_t j=i+1;j<slots.size() && budget;++j) {
                     for (size_t k=j+1;k<slots.size() && budget;++k) {
@@ -364,3 +379,4 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
 }
 
 } // namespace wavecue::planner
+
