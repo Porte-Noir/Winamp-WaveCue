@@ -1,5 +1,6 @@
 #pragma once
 #include "planner_search.hpp"
+#include "energy_lamps.hpp"
 #include <atomic>
 #include <cmath>
 #include <cwchar>
@@ -15,6 +16,18 @@ struct PlannerRow {
     std::optional<double> rawEnergy;
     int level=0;
     bool energyWarning=false;
+    unsigned char promotion=0;
+    // Always blend from the cached raw score, including after Undo and re-sort.
+    std::optional<double> plannerEnergy() const {
+        if(!rawEnergy || !promotion)return rawEnergy;
+        const double raw=*rawEnergy;
+        double threshold;
+        if(promotion==lamps::DirectHigh && raw<lamps::HighLimit)threshold=lamps::HighLimit;
+        else if(promotion==1 && lamps::chillCandidate(raw))threshold=lamps::ChillLimit;
+        else if(promotion==1 && lamps::highCandidate(raw))threshold=lamps::FullLimit;
+        else return rawEnergy;
+        return raw+0.90*(threshold-raw);
+    }
 };
 // Only this progress state crosses from worker to UI; the playlist is a snapshot.
 struct Progress {

@@ -32,6 +32,23 @@ std::vector<PlannerRow> sort_rows(const std::vector<PlannerRow>& r,bool goofy=tr
     return result;
 }
 int main(){
+    PlannerRow track;
+    assert(!track.plannerEnergy());
+    auto blend=[&](double raw,unsigned char promotion,double expected){
+        track.rawEnergy=raw;track.promotion=promotion;
+        const auto first=track.plannerEnergy();
+        assert(first && std::abs(*first-expected)<1e-10);
+        assert(track.rawEnergy==raw && track.plannerEnergy()==first);
+    };
+    blend(9.5,1,9.7043);
+    blend(9.712,2,10.9342);
+    blend(10.9,2,11.053);
+    blend(11.2,1,11.695);
+    blend(9.5,0,9.5);
+    blend(10.5,1,10.5);
+    blend(11.75,1,11.75);
+    blend(11.07,2,11.07);
+
     const auto less=[](const std::wstring& a,const std::wstring& b){
         return std::lexicographical_compare(a.begin(),a.end(),b.begin(),b.end(),[](wchar_t x,wchar_t y){
             return std::towlower(x)<std::towlower(y);

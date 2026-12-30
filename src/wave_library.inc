@@ -15,6 +15,7 @@ struct LibraryTrack {
     int bpm=-1;
     std::optional<double> rawEnergy;
     int energy=0;
+    unsigned char promotion=0;
 };
 HWND wlWindow=nullptr, wlList=nullptr, wlPath=nullptr, wlKey=nullptr, wlBpm=nullptr,
      wlEnergy=nullptr,wlInfo=nullptr;
@@ -122,9 +123,8 @@ bool WlCachedTrack(const std::wstring& path,LibraryTrack& out) {
     ReadTrackMetadata(task,key,bpm);
     // Only analyzed titles qualify, whether from the full waveform cache
     // or from lightweight Index Folder metadata.
-    unsigned char promoted=0;
-    ReadEnergy(task,out.rawEnergy,&promoted);
-    out.energy=wavecue::lamps::level(out.rawEnergy,promoted);
+    ReadEnergy(task,out.rawEnergy,&out.promotion);
+    out.energy=wavecue::lamps::level(out.rawEnergy,out.promotion);
     if(key==-2 && bpm==-2 && !out.energy) return false;
     out.path=path;
     const size_t slash=path.find_last_of(L"\\/");
@@ -710,7 +710,7 @@ void WlAddToPlanner() {
         const auto& found=wlTracks[index];
         PlannerRow row;
         row.path=found.path;row.title=found.name;row.key=found.key;
-        row.bpm=found.bpm;row.rawEnergy=found.rawEnergy;
+        row.bpm=found.bpm;row.rawEnergy=found.rawEnergy;row.promotion=found.promotion;
         incoming.push_back(std::move(row));
     }
     ShowSetPlanner();

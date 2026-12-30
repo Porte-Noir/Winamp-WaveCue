@@ -22,15 +22,17 @@ void SpLevels(){
         if(row.type==2)active=false;
         if(row.type)continue;
         ++count;row.level=0;row.energyWarning=false;
-        if(active && row.rawEnergy)known.push_back(*row.rawEnergy);
+        if(active)if(auto score=row.plannerEnergy())known.push_back(*score);
     }
     spTargets.resize(count,0);
     if(known.empty())return;
     const planner_levels::Reference reference(known);
     for(auto& row:spRows){
         if(row.type==2)break;
-        if(row.type || !row.rawEnergy)continue;
-        const auto rating=reference.rate(*row.rawEnergy);
+        if(row.type)continue;
+        const auto score=row.plannerEnergy();
+        if(!score)continue;
+        const auto rating=reference.rate(*score);
         row.level=rating.level;
         row.energyWarning=rating.warning;
     }
@@ -368,7 +370,7 @@ bool SpImport(bool live) {
         FileStamp stamp{};
         if(!row.path.empty() && ReadFileStamp(row.path,stamp)) {
             Task task{row.path,stamp};
-            ReadEnergy(task,row.rawEnergy);
+            ReadEnergy(task,row.rawEnergy,&row.promotion);
             int key=-2,bpm=-2;
             ReadTrackMetadata(task,key,bpm);
             if(key>=0) row.key=harmonic::Camelot(key);
