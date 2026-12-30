@@ -6,18 +6,62 @@ std::atomic<int> tuPhase{TU_READY},tuFailures{0};
 std::atomic<int> tuWorkers{2};
 std::atomic<uint64_t> tuStarted{0};
 std::mutex tuSlotsMutex;
+std::atomic<unsigned> tuSlotRevision{0};
 struct TurboSlot {std::wstring name,operation;};
 TurboSlot tuSlots[8];
 std::thread tuCoordinator;
 int tuSpeed=2,tuCpu=-1;
 uint64_t tuLastIdle=0,tuLastTotal=0;
 constexpr UINT_PTR TU_TIMER=1;
+// One reusable back buffer for the small status window. Never erase the
+// visible surface before drawing a new frame.
+HDC tuBackDc=nullptr;
+HBITMAP tuBackBitmap=nullptr;
+HGDIOBJ tuBackOriginal=nullptr;
+int tuBackWidth=0,tuBackHeight=0;
+int tuLastPhase=-1,tuLastDone=-1,tuLastPaintTotal=-1,tuLastFailures=-1;
+int tuLastIndexDone=-1,tuLastIndexTotal=-1;
+bool tuLastBusy=false,tuLastStopping=false,tuLastIndexRunning=false;
+unsigned tuLastSlotRevision=~0u;
+uint64_t tuLastSecond=0;
+
+void TurboReleaseBuffer(){
+    if(tuBackDc && tuBackOriginal)SelectObject(tuBackDc,tuBackOriginal);
+    if(tuBackBitmap)DeleteObject(tuBackBitmap);
+    if(tuBackDc)DeleteDC(tuBackDc);
+    tuBackDc=nullptr;tuBackBitmap=nullptr;tuBackOriginal=nullptr;
+    tuBackWidth=tuBackHeight=0;
+}
+bool TurboEnsureBuffer(HDC screen,int width,int height){
+    if(tuBackDc && width==tuBackWidth && height==tuBackHeight)return true;
+    TurboReleaseBuffer();
+    if(width<=0 || height<=0)return false;
+    tuBackDc=CreateCompatibleDC(screen);
+    if(!tuBackDc)return false;
+    tuBackBitmap=CreateCompatibleBitmap(screen,width,height);
+    if(!tuBackBitmap){TurboReleaseBuffer();return false;}
+    HGDIOBJ previous=SelectObject(tuBackDc,tuBackBitmap);
+    if(!previous || previous==HGDI_ERROR){TurboReleaseBuffer();return false;}
+    tuBackOriginal=previous;
+    tuBackWidth=width;tuBackHeight=height;
+    return true;
+}
+void TurboInvalidate(HWND hwnd,int top,int bottom){
+    RECT r{};GetClientRect(hwnd,&r);r.top=top;r.bottom=std::min<LONG>(r.bottom,bottom);
+    if(r.bottom>r.top)InvalidateRect(hwnd,&r,FALSE);
+}
+void TurboEnable(HWND child,bool enable){
+    if(child && (IsWindowEnabled(child)!=FALSE)!=enable)EnableWindow(child,enable);
+}
 
 void TurboDescribe(int slot,const std::wstring& path,const wchar_t* operation){
     if(slot<0 || slot>=8)return;
     std::lock_guard<std::mutex> lock(tuSlotsMutex);
     const auto slash=path.find_last_of(L"\\/");
-    tuSlots[slot]={slash==std::wstring::npos?path:path.substr(slash+1),operation};
+    TurboSlot next{slash==std::wstring::npos?path:path.substr(slash+1),operation};
+    if(tuSlots[slot].name!=next.name || tuSlots[slot].operation!=next.operation){
+        tuSlots[slot]=std::move(next);++tuSlotRevision;
+    }
 }
 
 void TurboRun(std::vector<std::wstring> roots,int workers,uint64_t generation){
@@ -114,7 +158,7 @@ void TurboStart(HWND hwnd){
     const uint64_t generation=++g_indexGeneration;
     g_indexCompleted=0;g_indexTotal=0;g_turboCompleted=0;g_turboTotal=0;
     tuFailures=0;tuWorkers=tuSpeed;tuStarted=0;
-    {std::lock_guard<std::mutex> lock(tuSlotsMutex);for(auto& slot:tuSlots)slot={};}
+    {std::lock_guard<std::mutex> lock(tuSlotsMutex);for(auto& slot:tuSlots)slot={};++tuSlotRevision;}
     g_turboStop=false;g_indexRunning=true;g_turboActive=true;tuPhase=TU_DISCOVER;
     try{tuCoordinator=std::thread(TurboRun,roots,tuSpeed,generation);}
     catch(...){tuPhase=TU_FAILED;g_turboActive=false;g_indexRunning=false;}
@@ -151,7 +195,11 @@ void TurboMeter(HDC dc,RECT r,int percent,bool moving=false){
     }
 }
 void TurboPaint(HWND hwnd){
-    PAINTSTRUCT ps{};HDC dc=BeginPaint(hwnd,&ps);RECT client{};GetClientRect(hwnd,&client);
+    PAINTSTRUCT ps{};HDC screen=BeginPaint(hwnd,&ps);RECT client{};GetClientRect(hwnd,&client);
+    const bool buffered=TurboEnsureBuffer(screen,client.right,client.bottom);
+    HDC dc=buffered?tuBackDc:screen;
+    const int saved=SaveDC(dc);
+    if(buffered && saved)IntersectClipRect(dc,ps.rcPaint.left,ps.rcPaint.top,ps.rcPaint.right,ps.rcPaint.bottom);
     RectFill(dc,client,PANEL);
     SetBkMode(dc,TRANSPARENT);
     if(g_font)SelectObject(dc,g_font);
@@ -193,6 +241,11 @@ void TurboPaint(HWND hwnd){
     }
     TurboText(dc,{14,335,506,355},L"Turbo may slow playback and other programs.",RGB(255,222,75));
     TurboText(dc,{14,356,506,376},L"Esc: stop scanning. Speed depends on CPU and disk.",MUTED);
+    if(saved)RestoreDC(dc,saved);
+    if(buffered){
+        const RECT& r=ps.rcPaint;
+        BitBlt(screen,r.left,r.top,r.right-r.left,r.bottom-r.top,dc,r.left,r.top,SRCCOPY);
+    }
     EndPaint(hwnd,&ps);
 }
 
@@ -220,16 +273,35 @@ LRESULT CALLBACK TurboWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         SetTimer(hwnd,TU_TIMER,250,nullptr);return 0;
     }
     case WM_TIMER:{
+        if(wp!=TU_TIMER)break;
+        const int previousCpu=tuCpu;
         TurboReadCpu();
-        const bool busy=g_turboActive.load();
-        for(int id:{TU_X2,TU_X4,TU_X8})EnableWindow(GetDlgItem(hwnd,id),!busy);
+        if(tuCpu!=previousCpu)TurboInvalidate(hwnd,8,53);
+        const int phase=tuPhase.load(),done=g_turboCompleted.load(),total=g_turboTotal.load(),failures=tuFailures.load();
+        const bool busy=g_turboActive.load(),stopping=g_turboStop.load();
+        const uint64_t second=GetTickCount64()/1000;
+        if(phase!=tuLastPhase || done!=tuLastDone || total!=tuLastPaintTotal || failures!=tuLastFailures ||
+           busy!=tuLastBusy || stopping!=tuLastStopping || phase==TU_DISCOVER ||
+           (phase==TU_SCAN && second!=tuLastSecond))
+            TurboInvalidate(hwnd,55,122);
+        const unsigned slots=tuSlotRevision.load();
+        if(slots!=tuLastSlotRevision || busy!=tuLastBusy)
+            TurboInvalidate(hwnd,126,332);
+        tuLastPhase=phase;tuLastDone=done;tuLastPaintTotal=total;tuLastFailures=failures;
+        tuLastBusy=busy;tuLastStopping=stopping;tuLastSlotRevision=slots;tuLastSecond=second;
+        for(int id:{TU_X2,TU_X4,TU_X8})TurboEnable(GetDlgItem(hwnd,id),!busy);
         HWND start=GetDlgItem(hwnd,TU_START);
         const wchar_t* label=busy?L"Stop":L"Start";
         wchar_t old[16]{};GetWindowTextW(start,old,16);
         if(wcscmp(old,label)!=0)SetWindowTextW(start,label);
-        EnableWindow(start,!busy || !g_turboStop.load());
-        WlIndexStatus();
-        InvalidateRect(hwnd,nullptr,FALSE);return 0;
+        TurboEnable(start,!busy || !stopping);
+        const int indexDone=g_indexCompleted.load(),indexTotal=g_indexTotal.load();
+        const bool indexRunning=g_indexRunning.load();
+        if(indexDone!=tuLastIndexDone || indexTotal!=tuLastIndexTotal || indexRunning!=tuLastIndexRunning){
+            WlIndexStatus();
+            tuLastIndexDone=indexDone;tuLastIndexTotal=indexTotal;tuLastIndexRunning=indexRunning;
+        }
+        return 0;
     }
     case WM_DRAWITEM:{
         auto* d=reinterpret_cast<DRAWITEMSTRUCT*>(lp);
@@ -249,7 +321,7 @@ LRESULT CALLBACK TurboWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             if(!g_turboActive.load() && id>=TU_X2 && id<=TU_X8){
                 tuSpeed=id==TU_X2?2:id==TU_X4?4:8;
                 for(int button:{TU_X2,TU_X4,TU_X8})InvalidateRect(GetDlgItem(hwnd,button),nullptr,TRUE);
-                InvalidateRect(hwnd,nullptr,FALSE);return 0;
+                TurboInvalidate(hwnd,126,332);return 0;
             }
         }
         break;
@@ -261,7 +333,7 @@ LRESULT CALLBACK TurboWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_CLOSE:
         if(g_turboActive.load()){TurboCancel();return 0;}
         DestroyWindow(hwnd);return 0;
-    case WM_DESTROY:KillTimer(hwnd,TU_TIMER);tuWindow=nullptr;return 0;
+    case WM_DESTROY:KillTimer(hwnd,TU_TIMER);TurboReleaseBuffer();tuWindow=nullptr;return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
@@ -274,6 +346,8 @@ void TurboOpen(){
     const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
     AdjustWindowRect(&bounds,style,FALSE);
     tuCpu=-1;tuLastIdle=tuLastTotal=0;
+    tuLastPhase=tuLastDone=tuLastPaintTotal=tuLastFailures=-1;
+    tuLastIndexDone=tuLastIndexTotal=-1;tuLastSlotRevision=~0u;
     tuWindow=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"WaveCue - Turbo Index",style,
         CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,
         g_hwnd,nullptr,g_plugin.hDllInstance,nullptr);
