@@ -107,5 +107,38 @@ int main(){
         }
         assert(score_order(compact,identity(n),{},false).modeMix==0);
     }
+    // Tempo preference must outrank the softer A/B distribution.
+    // Large displayed jumps remain expensive even on +7 and half-time
+    // transitions; explicit break markers still bypass the preference.
+    const std::vector<Song> tempoExample={{{1,L'A'},83},{{8,L'A'},152},{{8,L'B'},132}};
+    auto tempoScore=score_order(tempoExample,identity(3),{},true);
+    assert(tempoScore.tempoJumps==1 && tempoScore.tempoExcess==49);
+    assert(score_order(tempoExample,identity(3),{},false).tempoJumps==0);
+    auto explicitJump=tempoExample;
+    Song jumpRow;jumpRow.type=1;jumpRow.jump=7;
+    explicitJump.insert(explicitJump.begin()+1,jumpRow);
+    assert(score_order(explicitJump,identity(4),protected_breaks(explicitJump),true).tempoJumps==0);
+    Score mixedBetter,tempoBetter;
+    mixedBetter.tempoJumps=1;mixedBetter.tempoExcess=49;
+    tempoBetter.modeMix=10000;
+    assert(tempoBetter<mixedBetter);
+    assert(SpSmoothFuture(1,0,0,1,0)==1);
+    assert(SpSmoothFuture(1,1,1,1,1)==1);
+    assert(SpSmoothFuture(1,1,2,1,1)==0);
+    assert(SpSmoothFuture(2,1,0,1,0)==1);
+    // Two distant BPM pools with differing A/B proportions. Only one
+    // major tempo change is necessary; alternating pools to balance the
+    // global A/B ratio would create avoidable tempo jumps.
+    std::vector<PlannerRow> tempoPool;
+    for(int i=0;i<48;++i){
+        bool high=i>=24;
+        auto r=row(i%3+1,(high ? i%4!=0 : i%4==0)?L'B':L'A',i);
+        r.bpm=high?150:85;
+        tempoPool.push_back(r);
+    }
+    const auto orderedTempo=sort_rows(tempoPool);
+    const auto orderedCompact=SpCompactRows(orderedTempo,std::vector<int>(48));
+    const auto orderedScore=score_order(orderedCompact,identity(48),{},true);
+    assert(orderedScore.tempoJumps==1 && orderedScore.bRuns==0 && orderedScore.red==0);
     std::cout<<"Planner sort, duplicate and Goofy checks passed\n";
 }

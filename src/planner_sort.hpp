@@ -110,6 +110,22 @@ inline int SpAdjacentBCount(const std::vector<PlannerRow>& rows,int index,int st
     }
     return count;
 }
+// Lower bound on future opposite-energy transitions for a run without
+// explicit energy targets. Reserve enough Medium tracks for the remaining
+// Low/High groups and the fixed exit instead of spending every bridge early.
+inline int SpSmoothFuture(int previous,int low,int medium,int high,int next){
+    auto switches=[&](int first,int second){
+        int last=previous==1||previous==3?previous:0,n=0;
+        for(int level:{first,second}){
+            if((level==1 && !low)||(level==3 && !high))continue;
+            if(last && last!=level)++n;
+            last=level;
+        }
+        if((next==1||next==3) && last && last!=next)++n;
+        return n;
+    };
+    return std::max(0,std::min(switches(1,3),switches(3,1))-medium);
+}
 struct SpBeamNode {
     std::vector<int> path;
     std::vector<unsigned char> used;
@@ -121,6 +137,9 @@ struct SpBeamNode {
     int repeatCount=0, consecutiveB=0, bRuns=0, bEstimate=0, remainingB=0, remainingA=0;
     int seen=0,seenB=0;
     int64_t modeMix=0;
+    int tempoJumps=0,tempoExcess=0;
+    int smoothEstimate=0;
+    int remainingLevel[4]{};
 };
 inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                                     const PlannerRow* before,
@@ -132,6 +151,7 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
     const int n=(int)pool.size();
     if(n<=1){progress.advance(n);return pool;}
     const bool requested=std::any_of(targets.begin(),targets.end(),[](int t){return t!=0;});
+    const bool anticipateSmooth=goofy && spSmooth && !requested && !nextTarget;
     // A hard break is enforced only if the selected run actually contains
     // a matching key. If no such song exists, keep the segment as it was;
     // the marker remains visibly unsatisfied rather than silently weakened.
@@ -147,6 +167,8 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
     std::vector<SpBeamNode> beam(1);
     beam[0].used.assign(n,0);
     beam[0].lastLevel=priorLevel;
+    if(anticipateSmooth)for(const auto& row:pool)if(row.level>=1 && row.level<=3)
+        ++beam[0].remainingLevel[row.level];
     if(before) beam[0].lastNumber=SpNumber(before->key);
     if(goofy){
         beam[0].repeatCount=initialRepetitions;
@@ -209,6 +231,13 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                 if(spSmooth){
                     candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,pool[j].level,targets[depth]);
                     if(depth==n-1)candidate.jumps+=wavecue::planner::smooth_step(candidate.lastLevel,nextLevel,nextTarget);
+                    candidate.smoothEstimate=candidate.jumps;
+                    if(anticipateSmooth){
+                        const int level=pool[j].level;
+                        if(level>=1 && level<=3)--candidate.remainingLevel[level];
+                        if(depth!=n-1)candidate.smoothEstimate+=SpSmoothFuture(candidate.lastLevel,
+                            candidate.remainingLevel[1],candidate.remainingLevel[2],candidate.remainingLevel[3],nextLevel);
+                    }
                 }
                 candidate.energyError+=wavecue::planner::energy_error(pool[j].level,targets[depth]);
                 candidate.path.push_back(j);
@@ -243,10 +272,19 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                     tempoPrevious?tempoPrevious->bpm:-1,SpKey(&pool[j]),pool[j].bpm);
                 candidate.red+=quality==0;
                 candidate.yellow+=quality==1;
+                if(goofy)wavecue::planner::goofy_tempo_step(tempoPrevious?tempoPrevious->bpm:-1,
+                    pool[j].bpm,candidate.tempoJumps,candidate.tempoExcess);
                 // Stable order for equally good sequences.
                 candidate.orderScore+=abs(j-depth);
                 // On the final track, evaluate the fixed exit track as well.
                 if(depth==n-1 && after) {
+                    if(goofy){
+                        // The last known tempo can belong to a different
+                        // track than the last known harmonic key.
+                        const int lastBpm=pool[j].bpm>0?pool[j].bpm:(tempoPrevious?tempoPrevious->bpm:-1);
+                        wavecue::planner::goofy_tempo_step(lastBpm,after->bpm,
+                            candidate.tempoJumps,candidate.tempoExcess);
+                    }
                     // Ignore silent/unanalysed trailers for the endpoint,
                     // just as the Planner's transition indicators do.
                     const PlannerRow* exitFrom=nullptr;
@@ -271,11 +309,14 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
         // Prefer visible transition quality, then the musical cost and original position.
         std::stable_sort(next.begin(),next.end(),[](const SpBeamNode& a,
                                                      const SpBeamNode& b) {
+            if(a.smoothEstimate!=b.smoothEstimate)return a.smoothEstimate<b.smoothEstimate;
             if(a.jumps!=b.jumps)return a.jumps<b.jumps;
             if(a.bEstimate!=b.bEstimate)return a.bEstimate<b.bEstimate;
             if(a.red!=b.red) return a.red<b.red;
             if(a.harmonicYellow!=b.harmonicYellow) return a.harmonicYellow<b.harmonicYellow;
             if(a.energyError!=b.energyError) return a.energyError<b.energyError;
+            if(a.tempoJumps!=b.tempoJumps)return a.tempoJumps<b.tempoJumps;
+            if(a.tempoExcess!=b.tempoExcess)return a.tempoExcess<b.tempoExcess;
             if(a.modeMix!=b.modeMix)return a.modeMix<b.modeMix;
             if(a.yellow!=b.yellow) return a.yellow<b.yellow;
             if(a.score!=b.score) return a.score<b.score;
@@ -373,7 +414,8 @@ inline void SpRepairB(std::vector<PlannerRow>& rows,const std::vector<int>& targ
             int cost=(smooth && songs[a].level!=songs[z].level?10000:0)
                 +20*std::min(abs(songs[a].key.number-songs[z].key.number),
                              12-abs(songs[a].key.number-songs[z].key.number))
-                +std::min(100,tempo_gap(songs[a].bpm,songs[z].bpm));
+                +std::min(100,direct_tempo_gap(songs[a].bpm,songs[z].bpm))
+                +(direct_tempo_gap(songs[a].bpm,songs[z].bpm)>20?3000:0);
             if(cost<bestCost){bestCost=cost;best=j;}
         }
         std::swap(candidate[a],candidate[toB[best]]);

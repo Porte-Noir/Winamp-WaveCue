@@ -102,6 +102,18 @@ inline int tempo_cost(int a, int b, Key keyFrom, Key keyTo) {
     return 13+std::min(160,(gap-20)*4);
 }
 
+// Goofy should avoid abrupt changes in the BPM actually displayed and
+// chosen by the DJ. This is a soft planning preference, separate from
+// harmonic colors, half/double-time compatibility and explicit breaks.
+inline int direct_tempo_gap(int a,int b){
+    if(a<=0 || b<=0)return 0;
+    return a>b?a-b:b-a;
+}
+inline void goofy_tempo_step(int a,int b,int& jumps,int& excess){
+    const int gap=direct_tempo_gap(a,b);
+    if(gap>20){++jumps;excess+=gap-20;}
+}
+
 inline int goofy_cost(int previous,int current,int repetitions) {
     if (previous < 1 || current < 1) return 0;
     if (previous == current) {
@@ -141,10 +153,11 @@ struct Score {
     int64_t weight = 0;
     int harmonicYellow=0, energyError=0, jumps=0, bRuns=0;
     int64_t modeMix=0;
+    int tempoJumps=0,tempoExcess=0;
 };
 inline bool operator<(const Score& a, const Score& b) {
-    return std::tie(a.protectedBroken,a.jumps,a.broken,a.bRuns,a.red,a.goofyRuns,a.harmonicYellow,a.energyError,a.modeMix,a.yellow,a.weight) <
-           std::tie(b.protectedBroken,b.jumps,b.broken,b.bRuns,b.red,b.goofyRuns,b.harmonicYellow,b.energyError,b.modeMix,b.yellow,b.weight);
+    return std::tie(a.protectedBroken,a.jumps,a.broken,a.bRuns,a.red,a.goofyRuns,a.harmonicYellow,a.energyError,a.tempoJumps,a.tempoExcess,a.modeMix,a.yellow,a.weight) <
+           std::tie(b.protectedBroken,b.jumps,b.broken,b.bRuns,b.red,b.goofyRuns,b.harmonicYellow,b.energyError,b.tempoJumps,b.tempoExcess,b.modeMix,b.yellow,b.weight);
 }
 
 inline std::vector<int> identity(size_t n) {
@@ -230,6 +243,7 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
             jump=row.jump; localPrevious={}; previousBpm=-1; repetitions=0;
             continue;
         }
+        if(goofy)goofy_tempo_step(previousBpm,row.bpm,result.tempoJumps,result.tempoExcess);
         if (known(row.key)) {
             if(goofy){
                 result.bRuns+=goofy_b_step(consecutiveB,row.key);
@@ -356,16 +370,45 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
                 if (!pairBudget || !budget) break;
             }
         }
-        // Try exchanges across all fixed positions, including break markers.
-        for (size_t i=0;i<slots.size() && budget;++i) {
-            for (size_t j=i+1;j<slots.size() && budget;++j) {
-                std::swap(candidate[slots[i]],candidate[slots[j]]);
+        // Try exchanges across all fixed positions. When the budget is
+        // limited, repair overlong B runs, then visit endpoints of abrupt
+        // BPM changes even if they occur near the end of a large set.
+        auto swapSlots=slots;
+        if(goofy && (current.bRuns || current.tempoJumps)){
+            std::vector<int> severity(order.size(),0);
+            int previous=-1;
+            std::vector<int> bSequence;
+            for(size_t i=0;i<order.size();++i){
+                const auto& row=songs[order[i]];
+                if(row.type==2)break;
+                if(row.type==1){previous=-1;continue;}
+                if(current.bRuns && known(row.key)){
+                    if(row.key.mode==L'B'){
+                        bSequence.push_back(int(i));
+                        if(bSequence.size()>3)for(int at:bSequence)severity[at]=10000+int(bSequence.size());
+                    }else bSequence.clear();
+                }
+                if(row.bpm<=0)continue;
+                if(previous>=0){
+                    const int gap=direct_tempo_gap(songs[order[previous]].bpm,row.bpm);
+                    if(gap>20){
+                        severity[previous]=std::max(severity[previous],gap);
+                        severity[i]=std::max(severity[i],gap);
+                    }
+                }
+                previous=int(i);
+            }
+            std::stable_sort(swapSlots.begin(),swapSlots.end(),[&](int a,int b){return severity[a]>severity[b];});
+        }
+        for (size_t i=0;i<swapSlots.size() && budget;++i) {
+            for (size_t j=i+1;j<swapSlots.size() && budget;++j) {
+                std::swap(candidate[swapSlots[i]],candidate[swapSlots[j]]);
                 evaluate();
-                std::swap(candidate[slots[i]],candidate[slots[j]]);
+                std::swap(candidate[swapSlots[i]],candidate[swapSlots[j]]);
             }
         }
         // Multi-slot relocation: only movable positions participate.
-        if ((bestScore.jumps>0 || bestScore.red>0 || bestScore.broken>0 || bestScore.bRuns>0) && budget) {
+        if ((bestScore.jumps>0 || bestScore.red>0 || bestScore.broken>0 || bestScore.bRuns>0 || bestScore.tempoJumps>0) && budget) {
             for (size_t i=0;i<slots.size() && budget;++i) {
                 candidate=order;
                 for (size_t j=i+1;j<slots.size() && budget;++j) {
@@ -381,7 +424,7 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
             candidate=order;
         }
         // If trapped at a red/break local minimum, try three-way cycles.
-        if (!(bestScore<current) && (current.jumps>0 || current.red>0 || current.broken>0 || current.bRuns>0) && budget) {
+        if (!(bestScore<current) && (current.jumps>0 || current.red>0 || current.broken>0 || current.bRuns>0 || current.tempoJumps>0) && budget) {
             for (size_t i=0;i<slots.size() && budget;++i) {
                 for (size_t j=i+1;j<slots.size() && budget;++j) {
                     for (size_t k=j+1;k<slots.size() && budget;++k) {
