@@ -152,12 +152,14 @@ inline double score(const Input& input){
     return sum;
 }
 // Raw ordinal score, no clipping. Use percentile ranks over the active playlist.
-inline std::optional<double> combine(const energy::Result& basic, Spectrum& spec){
+inline std::optional<double> combine(const energy::Result& basic, Spectrum& spec, Input* measured=nullptr){
     if(!basic.valid)return std::nullopt;
     auto v=spec.Finish();if(!v)return std::nullopt;
     Input input{};
     std::copy(basic.features.begin(),basic.features.end(),input.begin());
     for(int j=0;j<10;j++)input[j+5]=(*v)[j+(j>=6)];
+    if(measured)*measured=input;
     return score(input);
 }
 }
+

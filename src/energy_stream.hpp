@@ -59,6 +59,7 @@ struct Stream {
 };
 class Analysis {
     std::unique_ptr<Stream> stream;
+    Input measured{};
 public:
     Analysis(bool enabled,unsigned rate) noexcept {
         if(enabled && rate>=8000 && rate<=192000)
@@ -67,13 +68,15 @@ public:
     void add(double l,double r) noexcept {
         if(stream)try{stream->feed(l,r);}catch(...){stream.reset();}
     }
-    bool promote(std::optional<double> score) const noexcept {
+    unsigned char promote(std::optional<double> score) const noexcept {
         if(!stream || !score)return false;
+        if(*score<lamps::HighLimit && k1::highProfile(measured[2],measured[9]) &&
+           stream->kicks.qualifiesHigh())return lamps::DirectHigh;
         if(lamps::chillCandidate(*score))return stream->kicks.qualifiesChill();
         return lamps::highCandidate(*score) && stream->kicks.qualifies();
     }
     std::optional<double> finish() noexcept {
-        if(stream)try{return combine(stream->probe.result(),stream->fft);}catch(...){}
+        if(stream)try{return combine(stream->probe.result(),stream->fft,&measured);}catch(...){}
         return {};
     }
 };

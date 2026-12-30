@@ -149,7 +149,7 @@ HBRUSH g_lcdDotBrush = nullptr; // cached Winamp-style LCD background texture
 std::wstring g_dataDir;
 std::wstring g_cacheDir;
 std::wstring g_selectedPath;
-bool g_selectedK1=false,g_playingK1=false;
+unsigned char g_selectedK1=0,g_playingK1=0;
 std::optional<double> g_selectedEnergy,g_playingEnergy;
 int g_selectedMetaKey=-2,g_selectedMetaBpm=-2;
 int g_playingMetaKey=-2,g_playingMetaBpm=-2;
@@ -193,7 +193,8 @@ bool SelectedLoading() { return g_selectedLoad != wavecue::WaveQueue::None; }
 std::wstring g_status = L"Selectionnez un morceau dans la playlist de Winamp.";
 
 struct WaveData {
-    bool energyDone=false,k1=false;
+    bool energyDone=false;
+    unsigned char k1=0;
     std::optional<double> energyScore;
     uint64_t duration_ms = 0;
     std::vector<uint16_t> peaks;
@@ -659,7 +660,7 @@ void WorkerMain() {
         // Missing BPM can be estimated from an existing cached RMS envelope.
         task.doEnergy=task.doEnergy && g_energyEnabled.load();
         std::optional<double> previousEnergy;
-        bool previousK1=false;
+        unsigned char previousK1=0;
         bool energyCached=ReadEnergy(task,previousEnergy,&previousK1,task.doEnergy);
         if(energyCached)task.doEnergy=false;
         auto cachedWave = LoadCache(task);
@@ -2295,7 +2296,7 @@ void DrawMetadataOnlyBadges(HDC dc) {
     }
 }
 // Small, recessed lenses. Rasterize once and blit from memory on repaint.
-void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score,bool promoted){
+void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score,unsigned char promoted){
     const int value=wavecue::lamps::level(score,promoted);
     constexpr int side=15;
     static const auto lenses=[](){

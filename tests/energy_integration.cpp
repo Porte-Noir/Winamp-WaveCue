@@ -4,6 +4,23 @@
 #include <iostream>
 using namespace wavecue::planner;
 int main(){
+    using wavecue::k1::highProfile;
+    assert(highProfile(.4,4.) && !highProfile(.3999,4.) && !highProfile(.4,4.001));
+    for(int strong:{2,3}){
+        wavecue::k1::HighImpacts h;
+        for(int i=0;i<20;i++){
+            h.add(i*65,i<strong?24.:23.99);
+            if(i<14)assert(!h.qualifies());
+            if(i==14)assert(h.qualifies()==(strong==3));
+        }
+        assert(h.qualifies()==(strong==3));
+    }
+    wavecue::k1::HighImpacts sparse;
+    for(int i=0;i<40;i++)sparse.add(i*110,30.);
+    assert(!sparse.qualifies());
+    assert(wavecue::lamps::level(9.712,wavecue::lamps::DirectHigh)==4);
+    assert(wavecue::lamps::level(10.903,wavecue::lamps::DirectHigh)==4);
+
     for(int gap:{39,40,75,80,81}){
         wavecue::k1::Run run;
         for(int i=0;i<23;i++)assert(!run.push(i*gap));

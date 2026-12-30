@@ -39,7 +39,7 @@ int main(){
     assert(g_energyRevision==1);
     task.stamp=stamp;assert(!ReadEnergy(task,score));
     SaveEnergy(task,{});assert(ReadEnergy(task,score)&&!score);
-    bool k=false;
+    unsigned char k=0;
     SaveEnergy(task,11.2,true);
     assert(ReadEnergy(task,score,&k,true) && k && score==11.2);
     SaveEnergy(task,11.2,false);
@@ -75,14 +75,13 @@ int main(){
         fclose(legacy);
         const bool eligible=v>=9.400 && v<9.727;
         assert(ReadEnergy(task,score,&k) && score==v && !k);
-        assert(ReadEnergy(task,score,&k,true)==!eligible && score==v);
+        assert(ReadEnergy(task,score,&k,true)==(v>=11.070) && score==v);
         SaveEnergy(task,v,eligible);
         assert(ReadEnergy(task,score,&k,true) && score==v && k==eligible);
         SaveEnergy(task,v,false);
         assert(ReadEnergy(task,score,&k,true) && score==v && !k);
     }
-    // Reuse existing positives and all other bands, upgrading only
-    // already-tested negative Chill candidates.
+    // Older K1 records below High require new descriptors on indexing.
     for(double v:{9.39999,9.4,9.64132235,9.72699,9.727,10.044,11.070,11.74999,11.750}){
         for(uint32_t valid:{1u,2u}){
             legacy=nullptr;
@@ -91,13 +90,27 @@ int main(){
             fwrite(&old,sizeof old,1,legacy);
             fclose(legacy);
             assert(ReadEnergy(task,score,&k) && score==v && k==(valid==2));
-            const bool needs=wavecue::lamps::chillCandidate(v) && valid==1;
+            const bool needs=v<11.070;
             assert(ReadEnergy(task,score,&k,true)==!needs && score==v);
             SaveEnergy(task,v,true);
             assert(ReadEnergy(task,score,&k,true) && score==v && k==wavecue::lamps::candidate(v));
             SaveEnergy(task,v,false);
             assert(ReadEnergy(task,score,&k,true) && score==v && !k);
         }
+    }
+    for(double v:{8.5,9.712,9.9,10.903,11.06999}){
+        for(unsigned version:{0x57450301u,0x57450401u,0x57450402u}){
+            if(_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") || !legacy)return 7;
+            EnergyRecord old{stamp.size,stamp.modified,v,version,1u};
+            fwrite(&old,sizeof old,1,legacy);fclose(legacy);
+            assert(ReadEnergy(task,score,&k) && score==v && !k);
+            assert(!ReadEnergy(task,score,&k,true));
+        }
+        SaveEnergy(task,v,wavecue::lamps::DirectHigh);
+        assert(ReadEnergy(task,score,&k,true) && score==v && k==wavecue::lamps::DirectHigh);
+        assert(wavecue::lamps::level(score,k)==4);
+        SaveEnergy(task,v);
+        assert(ReadEnergy(task,score,&k,true) && score==v && !k);
     }
     fs::resize_file(temp/"cache.energy",4);assert(!ReadEnergy(task,score));
     fs::remove_all(temp);

@@ -42,6 +42,22 @@ struct SustainedImpacts {
         return completeWindows>0 && 2*activeWindows>=completeWindows;
     }
 };
+// Experimental direct High route. Count finalized onsets in one pass.
+// The floor-indexed 90th percentile reaches 24 dB iff the number of
+// weaker hits does not exceed floor(0.9*(N-1)).
+struct HighImpacts {
+    TempoRun<40,80,14> run;
+    int hits=0,weaker=0;
+    bool series=false;
+    void add(int tick,double rise){
+        ++hits;weaker+=rise<24.;
+        if(!series)series=run.push(tick);
+    }
+    bool qualifies() const {return series && weaker<=9*(hits-1)/10;}
+};
+inline bool highProfile(double bass,double transients){
+    return bass>=.40 && transients<=4.;
+}
 class Detector {
     struct Filter {
         double b0,b1,a1,a2,x=0,y=0;
@@ -87,7 +103,7 @@ public:
         try{db.push_back(float(10*std::log10(1e-12+std::max(0.,total)/240)));}
         catch(...){disabled=true;}
     }
-    template<class R=Run,bool Sustained=false> bool qualifies() const noexcept {
+    template<class R=Run,bool Sustained=false,bool Direct=false> bool qualifies() const noexcept {
         if(disabled || db.size()<600)return false;
         try{
             auto data=db;
@@ -95,12 +111,14 @@ public:
             std::nth_element(data.begin(),data.begin()+p,data.end());
             const double ref=data[p],gate=std::max(-70.,ref-18);
             R run;
+            HighImpacts direct;
             SustainedImpacts sustained{int(db.size())};
             int prev=-1;
             double strength=0,prevRise=0,prevLevel=0;
             // Feed each accepted impact only when its peak is finalized.
             // This matches the research scanner's 110 ms peak grouping.
             const auto accept=[&]{
+                if constexpr(Direct){direct.add(prev,prevRise);return false;}
                 if(run.push(prev))return true;
                 if constexpr(Sustained)return sustained.push(prev,prevRise,prevLevel);
                 return false;
@@ -114,11 +132,14 @@ public:
                     if(weight<=strength)continue;
                 }else if(prev>=0 && accept())return true;
                 prev=i;strength=weight;
-                if constexpr(Sustained){prevRise=rise;prevLevel=db[i]-ref;}
+                if constexpr(Sustained || Direct){prevRise=rise;prevLevel=db[i]-ref;}
             }
-            return prev>=0 && accept();
+            if(prev>=0 && accept())return true;
+            if constexpr(Direct)return direct.qualifies();
+            return false;
         }catch(...){return false;}
     }
+    bool qualifiesHigh() const noexcept {return qualifies<Run,false,true>();}
     bool qualifiesChill() const noexcept {return qualifies<SlowRun,true>();}
 };
 }

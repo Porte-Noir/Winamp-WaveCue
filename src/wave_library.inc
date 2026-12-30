@@ -122,7 +122,7 @@ bool WlCachedTrack(const std::wstring& path,LibraryTrack& out) {
     ReadTrackMetadata(task,key,bpm);
     // Only analyzed titles qualify, whether from the full waveform cache
     // or from lightweight Index Folder metadata.
-    bool promoted=false;
+    unsigned char promoted=0;
     ReadEnergy(task,out.rawEnergy,&promoted);
     out.energy=wavecue::lamps::level(out.rawEnergy,promoted);
     if(key==-2 && bpm==-2 && !out.energy) return false;
