@@ -273,6 +273,7 @@ constexpr COLORREF ACCENT = RGB(111, 199, 186);
 constexpr COLORREF CUE = RGB(220, 182, 103);
 constexpr COLORREF START = RGB(127, 220, 105);
 constexpr COLORREF END = RGB(234, 112, 126);
+constexpr COLORREF ENERGY_LOW_BLUE = RGB(0, 64, 255); // Low lamp and locked planner rows
 
 RECT g_plot = {34, 130, 1040, 435};
 enum Mode { ModeNone, ModeSeek, ModeStart, ModeEnd, ModeDelete, ModeSwitch, ModePreview, ModeLoopIn, ModeLoopOut };
@@ -2352,7 +2353,9 @@ void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score,unsigne
     constexpr int side=15;
     static const auto lenses=[](){
         std::array<std::array<DWORD,225>,5> images{};
-        const int base[5][3]={{10,11,15},{0,64,255},{0,255,0},{254,1,241},{255,255,255}};
+        const int base[5][3]={{10,11,15},
+            {GetRValue(ENERGY_LOW_BLUE),GetGValue(ENERGY_LOW_BLUE),GetBValue(ENERGY_LOW_BLUE)},
+            {0,255,0},{254,1,241},{255,255,255}};
         for(int k=0;k<5;++k)for(int y=0;y<15;++y)for(int x=0;x<15;++x){
             const double dx=x-7.,dy=y-7.,r=std::sqrt(dx*dx+dy*dy);
             const double highlight=std::exp(-((dx+1.6)*(dx+1.6)+(dy+2)*(dy+2))/3.);

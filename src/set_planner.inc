@@ -259,7 +259,7 @@ void SpRender(int focus=-1,bool followMove=false) {
         ListView_SetItemText(spList,i,3,const_cast<wchar_t*>(row.key.c_str()));
         const bool inReserve=SpInReserve(i);
         const int quality=row.type==0 && !inReserve?SpQuality(i):-1;
-        const COLORREF rowColor=SpLiveAnchor(i)?RGB(110,230,210):row.locked?RGB(0,0,255):
+        const COLORREF rowColor=SpLiveAnchor(i)?RGB(110,230,210):row.locked?ENERGY_LOW_BLUE:
             quality==2?RGB(0,219,0):quality==1?RGB(255,255,0):
             quality==0?RGB(218,2,2):RGB(199,213,200);
         spCellColors.push_back({rowColor,row.type?0:row.level,row.energyWarning});
@@ -825,13 +825,15 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         ListView_SetTextColor(spList,RGB(199,213,200));
         SetWindowSubclass(spList,SpListKeyboard,1,0);
         const wchar_t* labels[]={L"Track",L"#",L"BPM",L"Camelot",L"Transition",L"Lock",L"Target",L"Energy"};
-        const int widths[]={345,43,65,83,120,90,75,75};
+        const int widths[]={345,43,65,83,120,90,79,71};
         for(int j=0;j<8;++j) {
             LVCOLUMNW c{}; c.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             c.pszText=const_cast<wchar_t*>(labels[j]);c.cx=widths[j];c.iSubItem=j;
             ListView_InsertColumn(spList,j,&c);
         }
-        int order[]={6,0,1,7,2,3,4,5};
+        // Visual order only: preserve the logical subitem IDs for Target,
+        // Lock, energy warnings and row editing.
+        int order[]={1,0,6,7,2,3,4,5};
         ListView_SetColumnOrderArray(spList,8,order);
         // Match WaveCue's existing UI typeface and size, changing weight only.
         HFONT baseFont=g_font?g_font:(HFONT)GetStockObject(DEFAULT_GUI_FONT);
