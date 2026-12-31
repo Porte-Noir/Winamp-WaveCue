@@ -1,0 +1,31 @@
+name: Build Chrono 371 Win32
+on:
+  push:
+    branches: ['benchmark/chrono-371']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chrono:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile original WaveCue energy engine
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars32.bat" || exit /b 1
+          mkdir package
+          cl /nologo /O2 /MT /std:c++17 /EHsc /D_WIN32_WINNT=0x0601 /I src tools\chrono371.cpp /Fe:package\Chrono371.exe /link /SUBSYSTEM:CONSOLE,6.01
+      - name: Verify native analysis on a diagnostic test tone
+        shell: pwsh
+        run: |
+          python -c "import wave,math,struct; w=wave.open('probe.wav','wb');w.setparams((2,2,44100,0,'NONE','not compressed'));w.writeframes(b''.join(struct.pack('<hh',int(16000*math.sin(2*math.pi*223*i/44100)),int(16000*math.sin(2*math.pi*223*i/44100))) for i in range(441000)));w.close()"
+          $line = & .\package\Chrono371.exe probe.wav
+          if ($LASTEXITCODE -ne 0 -or ($line -split ',').Count -ne 17) { throw "Chrono validation failed" }
+          $line | Write-Host
+          Get-FileHash .\package\Chrono371.exe -Algorithm SHA256 | Out-File package\SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chrono371-Win32
+          path: package/
+          if-no-files-found: error
