@@ -505,6 +505,8 @@ constexpr int wheelLast=int(sizeof(wheelSteps)/sizeof(wheelSteps[0]))-1;
 int wheelIndex=4, wheelRemainder=0;
 int64_t wheelTarget=-1;
 bool previewFromNav=false;
+// Session anchor survives wheel seeks and waveform clicks.
+int64_t previewOriginMs=-1;
 DWORD lastWheelTick=0, pendingSeekDelay=0;
 constexpr UINT_PTR wheelTimer=13, previewDisplayTimer=15;
 bool previewDisplayActive=false;
@@ -526,13 +528,18 @@ std::wstring previewEndpoint;
 std::vector<audition::Endpoint> previewDevices;
 void ShowPropertiesWindow();
 void ShowPropertiesPage(int page);
-void StopPreview() {
+int64_t PlotDuration();
+void StopPreview(bool restoreOrigin=false) {
+    const auto origin=previewOriginMs;
+    previewOriginMs=-1;
     previewEdit=ModeNone;
     ResetWheel();
     if(previewDisplayActive && g_hwnd) KillTimer(g_hwnd,previewDisplayTimer);
     previewDisplayActive=false;
     previewPlayer.stop();
     if(g_mode==ModePreview) g_mode=ModeNone;
+    if(restoreOrigin && origin>=0 && g_wave)
+        navigation=wavecue::previewStoppedCursor({origin,-1},PlotDuration(),GetTickCount());
 }
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
@@ -602,7 +609,7 @@ void PollPreview(HWND hwnd) {
         InvalidateRect(hwnd,&band,FALSE);
         return;
     }
-    StopPreview();
+    StopPreview(true);
     g_status=state==audition::Result::Finished?L"PREVIEW : fin du titre.":
         state==audition::Result::OutputError?L"PREVIEW : sortie indisponible. Verifiez Audio Preview.":
         L"PREVIEW : lecture impossible. Verifiez le fichier ou le format.";
@@ -2772,7 +2779,7 @@ void ActivateButton(int id, bool shifted=false) {
     switch (id) {
     case BUTTON_PREVIEW:
         if(g_mode==ModePreview) {
-            StopPreview();g_status=L"PREVIEW : arrete.";
+            StopPreview(true);g_status=L"PREVIEW : arrete.";
         } else if(previewEndpoint.empty()) {
             g_status=L"PREVIEW : choisissez une sortie casque dans Audio Preview.";
             g_propertiesPage=5;
@@ -2783,6 +2790,7 @@ void ActivateButton(int id, bool shifted=false) {
             g_mode=ModePreview;
             if(CursorVisible()) {
                 previewFromNav=true;
+                previewOriginMs=navigation.position;
                 previewPlayer.start(g_selectedPath,previewEndpoint,navigation.position);
                 g_status=L"PREVIEW";
             } else g_status=L"PREVIEW : cliquez dans la waveform du titre selectionne.";
@@ -3996,9 +4004,10 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         const auto action=MiddlePreviewAction();
         if(action==wavecue::PreviewToggleAction::Ignore) return 0;
         if(action==wavecue::PreviewToggleAction::Stop) {
-            const auto stopped=wavecue::previewStoppedCursor(CurrentCursor(),PlotDuration(),GetTickCount());
+            const auto cursor=CurrentCursor();
+            const auto origin=previewOriginMs;
             StopPreview(); // cancels pending seeks and only the headphone stream
-            navigation=stopped;
+            navigation=wavecue::previewStoppedCursor(cursor,PlotDuration(),GetTickCount(),origin);
             g_status=L"PREVIEW : arrete.";
         } else {
             if(!wavecue::preview::can_open(g_selectedPath,previewEndpoint)) {
@@ -4011,6 +4020,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             ClearMarker();
             g_mode=ModePreview;
             previewFromNav=true;
+            previewOriginMs=target;
             previewPlayer.start(g_selectedPath,previewEndpoint,target);
             g_status=L"PREVIEW";
         }
@@ -4188,7 +4198,7 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             holds.leave(g_playingPath);
             loopRun.hold=false;
             ResetWheel();
-            if(g_mode==ModePreview) {StopPreview();g_status=L"PREVIEW : arrete.";}
+            if(g_mode==ModePreview) {StopPreview(true);g_status=L"PREVIEW : arrete.";}
             g_mode = ModeNone;
             ClearMarker();
             InvalidateRect(hwnd, nullptr, FALSE);

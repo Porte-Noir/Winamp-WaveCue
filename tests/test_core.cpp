@@ -87,6 +87,12 @@ int main() {
     CHECK(previewToggleAction(true,false,true,true,false)==Toggle::Stop);
     CHECK(previewToggleAction(true,false,false,false,false)==Toggle::Stop);
     CHECK(previewToggleAction(true,false,true,true,true)==Toggle::Ignore);
+    auto returned=previewStoppedCursor({65432,78000},120000,14002,12345);
+    CHECK(returned.position==12345 && returned.active(19001,5000));
+    CHECK(!returned.active(19002,5000) && returned.direction==0);
+    CHECK(previewStoppedCursor({-1,78000},120000,14002,0).position==0);
+    CHECK(previewStoppedCursor({-1,-1},120000,14002,12345).position==12345);
+    CHECK(previewStoppedCursor({100,200},500,14002,800).position==499);
     auto point=previewStoppedCursor({65432,78000},120000,14002);
     CHECK(point.position==65432 && point.direction==0 && point.active(19001,5000));
     CHECK(!point.active(19002,5000));

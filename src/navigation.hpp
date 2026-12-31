@@ -112,11 +112,12 @@ inline PreviewToggleAction previewToggleAction(bool preview,bool neutral,
         ? PreviewToggleAction::Start : PreviewToggleAction::Ignore;
 }
 
-// Preserve the audible cursor, not an unplayed pending jump. During startup,
-// fall back to the requested destination. Start a fresh silent cursor timeout.
-inline Navigation previewStoppedCursor(CursorState cursor,int64_t duration,uint32_t now) {
+// A green start anchor wins over both playback and a queued seek.
+// Sessions without an anchor keep the audible position or startup target.
+inline Navigation previewStoppedCursor(CursorState cursor,int64_t duration,uint32_t now,
+                                       int64_t origin=-1) {
     Navigation nav;
-    const auto position=cursor.cue>=0?cursor.cue:cursor.pending;
+    const auto position=origin>=0?origin:(cursor.cue>=0?cursor.cue:cursor.pending);
     if(position>=0 && duration>0) {
         nav.position=std::min(position,duration-1);
         nav.last=now;

@@ -94,7 +94,7 @@ LRESULT ControlRequest(WPARAM op, LPARAM value) {
     if(op>=api::Previous && op<=api::Next)
         return PostMessageW(g_winamp,WM_COMMAND,40044+(op-api::Previous),0)!=FALSE;
     if(op==api::PreviewStop || op==api::CancelCursor) {
-        if(op==api::PreviewStop) StopPreview(); else ResetWheel();
+        if(op==api::PreviewStop) StopPreview(true); else ResetWheel();
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return 1;
     }
@@ -119,6 +119,7 @@ LRESULT ControlRequest(WPARAM op, LPARAM value) {
            (g_mode!=ModeNone && g_mode!=ModePreview)) return 0;
         const auto cursor=CurrentCursor();
         const auto target=cursor.pending>=0?cursor.pending:(cursor.cue>=0?cursor.cue:0);
+        previewOriginMs=-1; // Explicit API start takes over the session.
         ResetWheel();
         ClearMarker();
         g_mode=ModePreview;

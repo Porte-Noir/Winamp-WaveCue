@@ -39,7 +39,7 @@ to place the cue without seeking or cancelling a queued jump. Click the same
 button again to cancel. An invalid placement leaves the button armed.
 Shift-click any of these buttons to use orange immediately, as do API commands 11/12 and 30/31.
 These cursor actions require an audible position. Silent NAV still uses green.
-Esc or a selection change clears navigation and preview. After the silent
+Esc stops preview and restores a saved green start if present. A selection change clears both. After the silent
 cursor expires, click-to-place is available again.
 Editing cues updates normal Auto IN/OUT rules, including for the live file.
 
@@ -50,9 +50,9 @@ headphones or changes a queued jump. Esc still stops preview.
 
 With the green cursor visible, click the middle mouse button within the
 active navigation scope to start continuous headphone preview from that
-position. A second click stops it and leaves the green cursor at the last
-audible position (or the requested position during startup), with a fresh
-cursor timeout. An unplayed queued jump is cancelled. Releasing the button
+position. A second click returns green to that exact starting position
+and restarts its timeout, even after wheel or waveform seeks. Without a
+green start, middle-click stop keeps the last audible or opening position. An unplayed queued jump is cancelled. Releasing the button
 has no effect, and no Shift modifier or mouse capture is needed. While
 preview is active the wheel navigates as usual. The same toggle stops a
 preview started with PREVIEW or Shift + wheel. Esc, selection changes and
@@ -220,7 +220,7 @@ gaps or overshoot. Allow room before EOF and test off air.
   front in turn, over the title, toolbar and desktop. Verify both routing modes.
   Middle-click twice, including quick clicks and during a queued preview seek:
   each press toggles once, no release stops playback, and the second press
-  cancels the pending jump and restores the last heard cursor. Test focus changes,
+  cancels the pending jump and restores the original green cursor. Test focus changes,
   track changes, Esc, the Preview button and ordinary scrolling in Explorer.
   Verify ordinary scrolling in Preferences and the catalogue.
   Restart and verify the saved scope; with a clean preview.ini, verify all
