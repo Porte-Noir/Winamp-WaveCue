@@ -242,6 +242,14 @@ std::atomic<int> g_indexCompleted{0}, g_indexTotal{0};
 std::atomic<bool> g_indexRunning{false};
 std::atomic<bool> g_turboActive{false};
 std::atomic<bool> g_turboStop{false};
+// UI thread only. Never interrupt playback or show a modal dialog on Play.
+bool g_turboStoppedForPlayback=false;
+void RequestTurboStop(bool forPlayback=false) {
+    if(!g_turboStop.exchange(true)) {
+        g_turboStoppedForPlayback=forPlayback;
+        ++g_indexGeneration;
+    }
+}
 std::atomic<int> g_turboTotal{0},g_turboCompleted{0};
 void TurboDescribe(int slot,const std::wstring& path,const wchar_t* operation);
 HWND g_indexProgressLabel=nullptr;
@@ -1688,6 +1696,7 @@ void PollWinamp() {
     const int playing = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_GETLISTPOS));
     const std::wstring playPath = playing >= 0 ? PlaylistPath(playing) : L"";
     const int state = static_cast<int>(SendMessageW(g_winamp, WM_WA_IPC, 0, IPC_ISPLAYING));
+    if(state==1 && g_turboActive.load()) RequestTurboStop(true);
     const bool active = state == 1 || state == 3;
     // The playlist position can change when items are reordered while the SAME
     // audio file continues playing. A new index is not a new playback event.
@@ -3238,7 +3247,7 @@ void WlIndexStatus() {
 }
 void WlIndexCancel() {
     if(g_turboActive.load()){
-        if(!g_turboStop.exchange(true))++g_indexGeneration;
+        RequestTurboStop();
         WlIndexStatus();return;
     }
     {

@@ -187,6 +187,13 @@ void TurboCancel(){
 }
 void TurboStart(HWND hwnd){
     if(g_turboActive.load()){TurboCancel();return;}
+    if(SendMessageW(g_winamp,WM_WA_IPC,0,IPC_ISPLAYING)==1){
+        MessageBoxW(hwnd,
+            L"Turbo is unavailable while Winamp is playing. Running several scans at once can cause audio dropouts.\n\n"
+            L"Pause or stop playback to start Turbo, or use Index Folder while listening.",
+            L"WaveCue - Turbo Index",MB_OK|MB_ICONINFORMATION);
+        return;
+    }
     if(g_indexRunning.load()){
         MessageBoxW(hwnd,L"Cancel or finish the current folder index first.",L"WaveCue - Turbo",MB_OK|MB_ICONINFORMATION);
         return;
@@ -206,6 +213,7 @@ void TurboStart(HWND hwnd){
     g_indexCompleted=0;g_indexTotal=0;g_turboCompleted=0;g_turboTotal=0;
     tuLogError=false;tuFailures=0;tuWorkers=tuSpeed;tuStarted=0;
     {std::lock_guard<std::mutex> lock(tuSlotsMutex);for(auto& slot:tuSlots)slot={};++tuSlotRevision;}
+    g_turboStoppedForPlayback=false;
     g_turboStop=false;g_indexRunning=true;g_turboActive=true;tuPhase=TU_DISCOVER;
     try{tuCoordinator=std::thread(TurboRun,roots,tuSpeed,generation);}
     catch(...){tuPhase=TU_FAILED;g_turboActive=false;g_indexRunning=false;}
@@ -271,6 +279,8 @@ void TurboPaint(HWND hwnd){
         const uint64_t eta=elapsed*static_cast<uint64_t>(std::max(0,total-done))/static_cast<uint64_t>(done)/1000;
         rate=L"Estimated remaining: "+std::to_wstring(eta/3600)+L"h "+std::to_wstring(eta%3600/60)+L"m";
     }
+    if(g_turboStoppedForPlayback && phase==TU_CANCELLED)
+        rate=L"Playback started. Completed scans saved. Restart Turbo when ready.";
     if(tuLogError.load())rate=L"Unable to write Turbo-errors.txt";
     TurboText(dc,{14,99,506,119},rate,tuLogError.load()?RGB(255,222,75):MUTED);
     TurboText(dc,{14,130,70,150},L"Workers",LCD);
@@ -287,7 +297,7 @@ void TurboPaint(HWND hwnd){
         TurboText(dc,{74,y,345,y+22},enabled?local[i].name:L"",TEXT);
         TurboText(dc,{350,y,505,y+22},enabled?(local[i].operation.empty()?L"Idle":local[i].operation):L"",local[i].name.empty()?MUTED:LCD);
     }
-    TurboText(dc,{14,335,506,355},L"Turbo may slow playback and other programs.",RGB(255,222,75));
+    TurboText(dc,{14,335,506,355},L"Turbo stops when Winamp plays. It may slow other programs.",RGB(255,222,75));
     TurboText(dc,{14,356,506,376},L"Esc: stop scanning. Speed depends on CPU and disk.",MUTED);
     if(saved)RestoreDC(dc,saved);
     if(buffered){
