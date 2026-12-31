@@ -24,6 +24,24 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or ($line -split ',').Count -ne 17) { throw "Chrono validation failed" }
           $line | Write-Host
           Get-FileHash .\package\Chrono371.exe -Algorithm SHA256 | Out-File package\SHA256.txt
+      - name: Validate .NET driver and optional full scanner test
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+          & $csc /nologo /target:library /optimize+ /out:package\ChronoLab.dll tools\ChronoLab.cs
+          if ($LASTEXITCODE -ne 0) { throw 'C# driver compilation failed' }
+          if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
+            Copy-Item probe.wav package\probe.wav
+            $text = "energy3" + [char]9 + "probe.wav" + [char]9 + "10" + (([string][char]9 + "0") * 12)
+            [IO.File]::WriteAllLines("$PWD\package\test.tsv", [string[]](@($text) * 12))
+            Add-Type -Path "$PWD\package\ChronoLab.dll"
+            $ff = (Get-Command ffmpeg).Source
+            $count = [ChronoLab]::Run("$PWD\package\test.tsv", "$PWD\package", "$PWD\package", $ff, "$PWD\package\test.csv")
+            if ($count -ne 12) { throw "End-to-end scanner expected 12 successful rows, got $count" }
+            if ((Import-Csv package\test.csv).Count -ne 12) { throw "CSV row count failed" }
+            Remove-Item package\test.tsv,package\test.csv,package\probe.wav
+          } else { Write-Host 'FFmpeg absent; driver compilation verified, decode integration not run.' }
+          Remove-Item package\ChronoLab.dll
       - uses: actions/upload-artifact@v4
         with:
           name: Chrono371-Win32
