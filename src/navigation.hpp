@@ -101,22 +101,26 @@ struct Navigation {
     }
 };
 
-struct MomentaryPreview {
-    int64_t anchor=-1;
-    bool active() const { return anchor>=0; }
-    bool begin(const Navigation& nav, uint32_t now, uint32_t timeout) {
-        if(active() || !nav.active(now,timeout)) return false;
-        anchor=nav.position;
-        return true;
+enum class PreviewToggleAction { Ignore, Start, Stop };
+// One press toggles continuous preview. Even before the waveform is ready,
+// an active preview can be stopped. Other editing modes keep their input.
+inline PreviewToggleAction previewToggleAction(bool preview,bool neutral,
+    bool waveformReady,bool cursorActive,bool blocked) {
+    if(blocked) return PreviewToggleAction::Ignore;
+    if(preview) return PreviewToggleAction::Stop;
+    return neutral && waveformReady && cursorActive
+        ? PreviewToggleAction::Start : PreviewToggleAction::Ignore;
+}
+
+// Preserve the audible cursor, not an unplayed pending jump. During startup,
+// fall back to the requested destination. Start a fresh silent cursor timeout.
+inline Navigation previewStoppedCursor(CursorState cursor,int64_t duration,uint32_t now) {
+    Navigation nav;
+    const auto position=cursor.cue>=0?cursor.cue:cursor.pending;
+    if(position>=0 && duration>0) {
+        nav.position=std::min(position,duration-1);
+        nav.last=now;
     }
-    void finish(Navigation& nav, uint32_t now, bool restore) {
-        if(!active()) return;
-        nav={};
-        if(restore) {
-            nav.position=anchor;
-            nav.last=now;
-        }
-        anchor=-1;
-    }
-};
+    return nav;
+}
 }

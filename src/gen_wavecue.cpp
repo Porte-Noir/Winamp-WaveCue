@@ -489,16 +489,15 @@ bool InPlaylist(HWND h) {
 }
 bool protectWheelVolume=false;
 HHOOK wheelHook=nullptr, foregroundMouseHook=nullptr;
-bool routedMiddleDown=false;
-constexpr UINT WM_WAVE_INPUT_UPDATE=WM_APP+87, WM_WAVE_PROBE_END=WM_APP+88;
+bool routedMiddleDown=false,threadMiddleDown=false; // paired releases only
+constexpr UINT WM_WAVE_INPUT_UPDATE=WM_APP+87;
 constexpr UINT WM_WAVE_HOVER_WHEEL=WM_APP+85;
 int mouseRapidStep=5950, mouseRampMs=220;
 bool accelerateWheel=true, controlEnabled=false, lastJog=false;
 int minStep=250, maxStep=15000, rampMs=400;
 DWORD cursorTimeout=5000;
 wavecue::Navigation navigation;
-wavecue::MomentaryPreview probePreview;
-constexpr UINT WM_WAVE_PROBE=WM_APP+86;
+constexpr UINT WM_WAVE_TOGGLE_PREVIEW=WM_APP+86;
 bool invertPreviewWheel=false;
 constexpr int legacyWheelSteps[]={250,500,1000,2000,5000,10000,15000,30000};
 constexpr int wheelSteps[]={250,500,1000,1500,2000,2500,3000,3500,4000,4500,5000,10000,15000,30000};
@@ -527,31 +526,13 @@ std::wstring previewEndpoint;
 std::vector<audition::Endpoint> previewDevices;
 void ShowPropertiesWindow();
 void ShowPropertiesPage(int page);
-void StopPreview(bool restoreProbe=false) {
-    const bool captured=probePreview.active() && g_hwnd && GetCapture()==g_hwnd;
+void StopPreview() {
     previewEdit=ModeNone;
     ResetWheel();
     if(previewDisplayActive && g_hwnd) KillTimer(g_hwnd,previewDisplayTimer);
     previewDisplayActive=false;
     previewPlayer.stop();
     if(g_mode==ModePreview) g_mode=ModeNone;
-    probePreview.finish(navigation,GetTickCount(),restoreProbe);
-    if(captured) ReleaseCapture();
-}
-// Detach the return point without stopping or seeking the headphone stream.
-void KeepProbePlaying() {
-    if(!probePreview.active()) return;
-    probePreview.finish(navigation,GetTickCount(),false);
-    previewFromNav=true;
-    if(GetCapture()==g_hwnd) ReleaseCapture();
-    InvalidateRect(g_hwnd,nullptr,FALSE);
-}
-
-void EndProbe() {
-    if(!probePreview.active()) return;
-    StopPreview(true);
-    g_status=L"";
-    InvalidateRect(g_hwnd,nullptr,FALSE);
 }
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
@@ -609,10 +590,6 @@ void LoadPreview() {
 }
 void PollPreview(HWND hwnd) {
     if(g_mode!=ModePreview) return;
-    if(probePreview.active() && !routedMiddleDown && !(GetAsyncKeyState(VK_MBUTTON)&0x8000)) {
-        EndProbe();
-        return;
-    }
     const auto state=previewPlayer.status.load();
     if(state==audition::Result::Idle || (state==audition::Result::Finished && wheelTarget>=0)) return;
     if(state==audition::Result::Playing) {
@@ -625,7 +602,7 @@ void PollPreview(HWND hwnd) {
         InvalidateRect(hwnd,&band,FALSE);
         return;
     }
-    StopPreview(true);
+    StopPreview();
     g_status=state==audition::Result::Finished?L"PREVIEW : fin du titre.":
         state==audition::Result::OutputError?L"PREVIEW : sortie indisponible. Verifiez Audio Preview.":
         L"PREVIEW : lecture impossible. Verifiez le fichier ou le format.";
@@ -1881,9 +1858,13 @@ bool NavigationMouseAt(POINT screen) {
         GetForegroundWindow()==g_hwnd,target && (target==g_hwnd || IsChild(g_hwnd,target)));
 }
 
-bool CanProbe() {
-    return g_mode==ModeNone && g_wave && !g_dragging && !g_delayDragging &&
-           navigation.active(GetTickCount(),cursorTimeout) && !GetCapture();
+wavecue::PreviewToggleAction MiddlePreviewAction() {
+    return wavecue::previewToggleAction(g_mode==ModePreview,g_mode==ModeNone,
+        bool(g_wave),navigation.active(GetTickCount(),cursorTimeout),
+        g_dragging || g_delayDragging || GetCapture()!=nullptr);
+}
+bool CanTogglePreview() {
+    return MiddlePreviewAction()!=wavecue::PreviewToggleAction::Ignore;
 }
 
 // Windows can deliver wheel and middle clicks to the window under the pointer,
@@ -1892,9 +1873,7 @@ LRESULT CALLBACK ForegroundMouseProc(int code, WPARAM event, LPARAM data) {
     if(code==HC_ACTION && data && g_hwnd) {
         if(event==WM_MBUTTONUP && routedMiddleDown) {
             routedMiddleDown=false;
-            const bool keep=(GetAsyncKeyState(VK_SHIFT)&0x8000) && NavigationForeground();
-            PostMessageW(g_hwnd,WM_WAVE_PROBE_END,keep?MK_SHIFT:0,0);
-            return 1;
+            return 1; // no action on release
         }
         if(event==WM_MOUSEWHEEL || event==WM_MBUTTONDOWN) {
             const auto& mouse=*reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
@@ -1903,7 +1882,7 @@ LRESULT CALLBACK ForegroundMouseProc(int code, WPARAM event, LPARAM data) {
             if(event==WM_MOUSEWHEEL) {
                 if(PostMessageW(g_hwnd,WM_WAVE_HOVER_WHEEL,
                                 MAKEWPARAM(keys,HIWORD(mouse.mouseData)),mouse.time)) return 1;
-            } else if(CanProbe() && PostMessageW(g_hwnd,WM_WAVE_PROBE,keys,1)) {
+            } else if(CanTogglePreview() && PostMessageW(g_hwnd,WM_WAVE_TOGGLE_PREVIEW,0,0)) {
                 routedMiddleDown=true;
                 return 1;
             }
@@ -1920,7 +1899,7 @@ void UpdateMouseRouting(bool enabled) {
         if(foregroundMouseHook) UnhookWindowsHookEx(foregroundMouseHook);
         foregroundMouseHook=nullptr;
         routedMiddleDown=false;
-        if(probePreview.active()) EndProbe();
+        threadMiddleDown=false;
     }
 }
 
@@ -1953,15 +1932,19 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
         msg.message=WM_LBUTTONDOWN;
         return result;
     }
-    if(msg.message==WM_KEYDOWN && msg.wParam==VK_SHIFT && probePreview.active() &&
-       NavigationForeground()) KeepProbePlaying();
     if(msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE && g_mode==ModePreview &&
        NavigationForeground()) msg.hwnd=g_hwnd;
+    if(msg.message==WM_MBUTTONUP && threadMiddleDown) {
+        threadMiddleDown=false;
+        msg.message=WM_NULL;
+        return result;
+    }
     if((msg.message==WM_MBUTTONDOWN || msg.message==WM_MBUTTONDBLCLK) &&
-       NavigationMouseAt(msg.pt) && CanProbe()) {
+        NavigationMouseAt(msg.pt) && CanTogglePreview()) {
+        threadMiddleDown=true;
         msg.hwnd=g_hwnd;
-        msg.message=WM_WAVE_PROBE;
-        msg.wParam&=MK_SHIFT;
+        msg.message=WM_WAVE_TOGGLE_PREVIEW;
+        msg.wParam=0;
         msg.lParam=0;
     }
     if(msg.message==WM_MOUSEWHEEL && msg.hwnd) {
@@ -2599,7 +2582,7 @@ void Paint(HWND hwnd) {
     const bool showNav=g_wave && cursor.cue>=0;
     // Starting at NAV is not a seek. Keep this display fallback out of cue placement.
     const bool openingNav=previewFromNav && wheelTarget<0 && cursor.cue<0 && cursor.pending>=0;
-    const auto anchorMs=openingNav ? cursor.pending : probePreview.anchor;
+    const auto anchorMs=openingNav ? cursor.pending : -1;
     const bool showJump=g_wave && cursor.pending>=0 && anchorMs<0;
     if(g_wave && anchorMs>=0) {
         const int x=XAt(anchorMs);
@@ -2631,7 +2614,7 @@ void Paint(HWND hwnd) {
     }
     RECT status{30,h-44,footerStatusRight,h-6};
     std::wstring hint = DeletingMarker() ? L"DELETE : cliquez sur un repere. Cliquez de nouveau sur DELETE pour annuler."
-        : g_mode == ModePreview ? L"PREVIEW : clic pour ecouter, roulette pour naviguer, Echap pour arreter."
+        : g_mode == ModePreview ? L"PREVIEW : roulette pour naviguer, clic central ou Echap pour arreter."
         : g_mode == ModeSeek ? L"SEEK : cliquez sur ACTUALLY PLAYING pour deplacer la lecture."
         : g_mode == ModeSwitch ? L"SWITCH : cliquez sur SELECTED TRACK pour lancer ce morceau a cet instant."
         : g_mode == ModeStart ? L"Cliquez sur la waveform pour placer IN."
@@ -3531,7 +3514,7 @@ void ShowPropertiesPage(int page) {
         AddPrefControl(BS_OWNERDRAW|WS_TABSTOP,L"BUTTON",L"Reset timing",437,347,198,28,ID_TIMING_RESET);
         AddPrefControl(SS_LEFT,L"STATIC",!selected && !previewEndpoint.empty()?
             L"Saved output disconnected or unavailable.":
-            L"Shift + wheel or Shift + middle click: preview. Esc: stop.",219,384,430,24);
+            L"Middle click: toggle preview. Shift + wheel: preview.",219,384,430,24);
     } else if(page==6) {
         AddPrefControl(SS_LEFT,L"STATIC",L"Technical Preferences",218,20,420,24);
         HWND apiBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
@@ -3998,60 +3981,47 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_WAVE_INPUT_UPDATE:
         UpdateMouseRouting(NavigationForeground());
         return 0;
-    case WM_WAVE_PROBE_END:
-        if((wparam & MK_SHIFT) && NavigationForeground()) KeepProbePlaying();
-        else EndProbe();
-        return 0;
     case WM_MBUTTONDOWN:
     case WM_MBUTTONDBLCLK:
-    case WM_WAVE_PROBE: {
+    case WM_WAVE_TOGGLE_PREVIEW: {
         if(!NavigationForeground()) return 0;
-        if(message!=WM_WAVE_PROBE) {
+        if(message!=WM_WAVE_TOGGLE_PREVIEW) {
             POINT screen{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
             ClientToScreen(hwnd,&screen);
             if(!NavigationMouseAt(screen)) return 0;
+        } else if(!navigateOutsideWaveCue && GetForegroundWindow()!=g_hwnd) {
+            return 0;
         }
-        const bool keep=(wparam & MK_SHIFT)!=0;
-        // A short Shift-click can be fully released before this message runs.
-        if(message==WM_WAVE_PROBE && lparam && !routedMiddleDown && !keep) return 0;
-        if(g_mode!=ModeNone || g_dragging || g_delayDragging || GetCapture()) return 0;
         SelectPlaylistItem();
-        if(!g_wave || !CursorVisible()) return 0;
-        if(!wavecue::preview::can_open(g_selectedPath,previewEndpoint)) {
-            g_status=L"PREVIEW : choisissez un titre local et une sortie casque.";
-            InvalidateRect(hwnd,nullptr,FALSE);
-            return 0;
+        const auto action=MiddlePreviewAction();
+        if(action==wavecue::PreviewToggleAction::Ignore) return 0;
+        if(action==wavecue::PreviewToggleAction::Stop) {
+            const auto stopped=wavecue::previewStoppedCursor(CurrentCursor(),PlotDuration(),GetTickCount());
+            StopPreview(); // cancels pending seeks and only the headphone stream
+            navigation=stopped;
+            g_status=L"PREVIEW : arrete.";
+        } else {
+            if(!wavecue::preview::can_open(g_selectedPath,previewEndpoint)) {
+                g_status=L"PREVIEW : choisissez un titre local et une sortie casque.";
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
+            const auto target=navigation.position;
+            ResetWheel();
+            ClearMarker();
+            g_mode=ModePreview;
+            previewFromNav=true;
+            previewPlayer.start(g_selectedPath,previewEndpoint,target);
+            g_status=L"PREVIEW";
         }
-        SetCapture(hwnd);
-        if(GetCapture()!=hwnd) return 0;
-        if(!probePreview.begin(navigation,GetTickCount(),cursorTimeout)) {
-            ReleaseCapture();
-            return 0;
-        }
-        ClearMarker();
-        g_mode=ModePreview;
-        previewPlayer.start(g_selectedPath,previewEndpoint,probePreview.anchor);
-        if(keep) KeepProbePlaying();
-        g_status=L"PREVIEW";
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     }
     case WM_MBUTTONUP:
-        if(probePreview.active() && (wparam & MK_SHIFT) && NavigationForeground()) {
-            KeepProbePlaying();
-            return 0;
-        }
-        [[fallthrough]];
-    case WM_CAPTURECHANGED:
-    case WM_CANCELMODE:
-        if(probePreview.active()) {
-            EndProbe();
-            return 0;
-        }
-        break;
+        return 0; // press only; no capture or modifier state
     case WM_WAVE_HOVER_WHEEL:
     case WM_MOUSEWHEEL: {
-        if(!NavigationForeground() || g_dragging || g_delayDragging || probePreview.active()) return 0;
+        if(!NavigationForeground() || g_dragging || g_delayDragging) return 0;
         if(message==WM_MOUSEWHEEL &&
            !NavigationMouseAt(POINT{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)})) return 0;
         const DWORD wheelTime=message==WM_WAVE_HOVER_WHEEL?
@@ -4141,7 +4111,6 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         WlIndexStatus();
         return 0;
     case WM_LBUTTONDOWN: {
-        if(probePreview.active()) return 0;
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         if (pt.x >= 22 && pt.x < 142 && pt.y >= 5 && pt.y < 39) {
             if(IsWindow(g_propertiesHwnd)) SendMessageW(g_propertiesHwnd,WM_CLOSE,0,0);
@@ -4224,7 +4193,6 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
             ClearMarker();
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (wparam == VK_DELETE) {
-            if(probePreview.active()) return 0;
             if(g_mode==ModePreview) {
                 if(!(lparam & (1L<<30))) ActivateButton(BUTTON_DELETE);
                 return 0;

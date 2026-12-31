@@ -23,8 +23,9 @@ Enable the option to restore foreground-wide navigation: when Winamp
 (including its skin windows) or WaveCue is in front and WaveCue is visible,
 the wheel navigates Selected Track regardless of pointer location.
 Preferences, Set Planner, Wave Catalogue, their popups, standard dialogs
-and menus keep their own scrolling when active. Switching applications ends
-a middle-button audition. Continuous preview still uses its usual stop controls.
+and menus keep their own scrolling when active. Continuous preview can
+keep playing when focus changes; use its usual stop controls or return to
+the navigation scope and middle-click again.
 
 A temporary WH_MOUSE_LL hook routes wheel and middle-button input while
 a navigation window is active. It posts commands with the original wheel timestamps.
@@ -47,13 +48,15 @@ one marker deletion. Click IN, OUT or a cue to remove it. A miss keeps
 deletion armed. Press DELETE again to cancel. Neither action interrupts
 headphones or changes a queued jump. Esc still stops preview.
 
-With the green cursor visible, hold the middle mouse button within the active navigation scope to listen from green. Orange advances while green
-stays fixed. Release anywhere to stop and restart the green cursor timeout.
-To keep listening, tap Shift while holding the middle button, or hold Shift before
-middle-clicking. Release both in either order. The same headphone stream continues
-without a seek or restart. Esc or PREVIEW stops it. Wheel motion is ignored during
-a momentary hold and resumes once continuous preview takes over. Esc or changing tracks cancels the
-probe and clears the cursor. This gesture leaves continuous preview alone.
+With the green cursor visible, click the middle mouse button within the
+active navigation scope to start continuous headphone preview from that
+position. A second click stops it and leaves the green cursor at the last
+audible position (or the requested position during startup), with a fresh
+cursor timeout. An unplayed queued jump is cancelled. Releasing the button
+has no effect, and no Shift modifier or mouse capture is needed. While
+preview is active the wheel navigates as usual. The same toggle stops a
+preview started with PREVIEW or Shift + wheel. Esc, selection changes and
+closing WaveCue retain their usual stop behavior.
 
 Selecting a track is silent.
 Choose a separate headphone output in Audio Preview. Shift + wheel starts headphone preview at
@@ -211,11 +214,14 @@ gaps or overshoot. Allow room before EOF and test off air.
 
 - With Navigate waveform outside WaveCue off, scroll a long Playlist Editor
   list while it is focused; confirm the waveform cursor and playback stay put.
-  Focus WaveCue explicitly and test wheel, Shift + wheel and middle hold over
+  Focus WaveCue explicitly and test wheel, Shift + wheel and middle-click over
   WaveCue, then hover another window; verify no tracker movement there.
   Enable the option and repeat with Winamp, Playlist Editor and WaveCue in
-  front in turn, over the title, toolbar and desktop. Confirm the older routing.
-  Switch to Explorer during a hold. Verify headphones stop and Explorer scrolls.
+  front in turn, over the title, toolbar and desktop. Verify both routing modes.
+  Middle-click twice, including quick clicks and during a queued preview seek:
+  each press toggles once, no release stops playback, and the second press
+  cancels the pending jump and restores the last heard cursor. Test focus changes,
+  track changes, Esc, the Preview button and ordinary scrolling in Explorer.
   Verify ordinary scrolling in Preferences and the catalogue.
   Restart and verify the saved scope; with a clean preview.ini, verify all
   three playback protection checkboxes and external navigation start unchecked.

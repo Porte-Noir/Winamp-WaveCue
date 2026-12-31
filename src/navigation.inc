@@ -94,7 +94,7 @@ LRESULT ControlRequest(WPARAM op, LPARAM value) {
     if(op>=api::Previous && op<=api::Next)
         return PostMessageW(g_winamp,WM_COMMAND,40044+(op-api::Previous),0)!=FALSE;
     if(op==api::PreviewStop || op==api::CancelCursor) {
-        if(op==api::PreviewStop || probePreview.active()) StopPreview(); else ResetWheel();
+        if(op==api::PreviewStop) StopPreview(); else ResetWheel();
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return 1;
     }
@@ -108,7 +108,6 @@ LRESULT ControlRequest(WPARAM op, LPARAM value) {
     if(op==api::SelectedRow) return g_selectedIndex+1;
     if(op==api::ToggleLoopHold) return ToggleLoopHold();
     if(g_selectedIndex<0 || !g_wave || g_selectedPath.empty()) return 0;
-    if(probePreview.active() && (op==api::Navigate || op==api::PreviewStart)) return 0;
     switch(op) {
     case api::LoopIn: case api::LoopOut: return PlaceLoop(op==api::LoopIn,CurrentCursor().cue);
     case api::ToggleAutoLoop: return ToggleAutoLoop();
