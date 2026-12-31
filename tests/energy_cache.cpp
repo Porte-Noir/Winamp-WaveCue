@@ -73,7 +73,7 @@ int main(){
         EnergyRecord old{stamp.size,stamp.modified,v,0x57450301u,1u};
         fwrite(&old,sizeof old,1,legacy);
         fclose(legacy);
-        const bool eligible=v>=9.400 && v<9.727;
+        const bool eligible=wavecue::lamps::chillCandidate(v);
         assert(ReadEnergy(task,score,&k) && score==v && !k);
         assert(ReadEnergy(task,score,&k,true)==(v>=11.070) && score==v);
         SaveEnergy(task,v,eligible);
@@ -112,6 +112,40 @@ int main(){
         SaveEnergy(task,v);
         assert(ReadEnergy(task,score,&k,true) && score==v && !k);
     }
+    // The old direct-High version tested the former Chill floor only.
+    for(double v:{9.24999,9.25,9.28786,9.39999,9.4,9.8,11.069}){
+        assert(!_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") && legacy);
+        EnergyRecord old{stamp.size,stamp.modified,v,EnergyDirectVersion,1u};
+        fwrite(&old,sizeof old,1,legacy);fclose(legacy);
+        assert(ReadEnergy(task,score,&k) && score==v && k==0);
+        const bool stale=wavecue::lamps::newChillBand(v);
+        assert(ReadEnergy(task,score,&k,true)==!stale);
+        g_energyMode=EnergyMode::V3;
+        assert(ReadEnergy(task,score,&k,true) && score==v && k==0);
+        g_energyMode=EnergyMode::K1;
+        SaveEnergy(task,v,0);
+        assert(ReadEnergy(task,score,&k,true) && score==v && k==0);
+    }
+    // A cached V4 score in the extended band can require a scan even
+    // if the original score is outside it. A positive K1 flag, however,
+    // allows preservation without rescanning.
+    auto oldV4=[&](double raw,unsigned char promotion,double variant){
+        assert(!_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") && legacy);
+        EnergyRecord base{stamp.size,stamp.modified,raw,EnergyDirectVersion,uint32_t(promotion+1)};
+        fwrite(&base,sizeof base,1,legacy);fclose(legacy);
+        assert(!_wfopen_s(&legacy,(task.path+L".energy4").c_str(),L"wb") && legacy);
+        EnergyRecord extra{stamp.size,stamp.modified,variant,EnergyV4OldVersion,0u};
+        fwrite(&extra,sizeof extra,1,legacy);fclose(legacy);
+    };
+    oldV4(9.5,0,9.30);
+    g_energyMode=EnergyMode::V4;
+    assert(!ReadEnergy(task,score,&k,true) && score==9.30);
+    SaveEnergy(task,9.5,0,{9.30,0});
+    assert(ReadEnergy(task,score,&k,true) && score==9.30 && !k);
+    oldV4(9.5,1,9.10);
+    assert(ReadEnergy(task,score,&k,true) && score==9.25 && k==1);
+    g_energyMode=EnergyMode::K1;
+    fs::remove(fs::path(task.path+L".energy4"));
     SaveEnergy(task,9.5,1);
     g_energyMode=EnergyMode::V4;
     assert(!ReadEnergy(task,score,&k,true)); // Only V4 needs a backfill.

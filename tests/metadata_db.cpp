@@ -112,6 +112,37 @@ int main(){
     assert(ReadEnergy(task,score,&k,true) && score==9.5 && k==0);
     g_energyMode=EnergyMode::K1;
     assert(ReadEnergy(task,score,&k,true) && score==9.5 && k==1);
+    const auto id=wavecue::path_hash(task.path);
+    // A previously indexed track in the widened band needs only energy
+    // analysis; key, BPM and the user's alternate-tempo choice stay intact.
+    assert(g_metadataDb.writeMeta(id,{stamp.size,stamp.modified},7,116));
+    assert(g_metadataDb.writeTempo(id,true));
+    assert(g_metadataDb.writeEnergy(id,{stamp.size,stamp.modified},9.28786,EnergyDirectVersion,1));
+    assert(g_metadataDb.writeV4(id,{stamp.size,stamp.modified},9.28786,1,9.16843,0));
+    assert(ReadEnergy(task,score,&k) && score==9.28786 && k==0);
+    assert(!ReadEnergy(task,score,&k,true));
+    SaveEnergy(task,9.28786,1,{9.25,1});
+    assert(ReadEnergy(task,score,&k,true) && score==9.28786 && k==1);
+    auto updated=g_metadataDb.read(id);
+    assert(updated.version==EnergyChill250Version && updated.v4Promo==EnergyV4PolicyBit+1);
+    assert(updated.key==7 && updated.bpm==116 && updated.alternate);
+    g_energyMode=EnergyMode::V4;
+    assert(ReadEnergy(task,score,&k,true) && score==9.25 && k==1);
+    // No kick match: a completed negative check must not be requeued.
+    SaveEnergy(task,9.28786,0,{9.27,0});
+    assert(ReadEnergy(task,score,&k,true) && score==9.27 && k==0);
+    // Existing V4 results in the new band need a new negative or positive
+    // decision even when the V3 score does not lie in that band.
+    assert(g_metadataDb.writeEnergy(id,{stamp.size,stamp.modified},9.5,EnergyDirectVersion,1));
+    assert(g_metadataDb.writeV4(id,{stamp.size,stamp.modified},9.5,1,9.3,0));
+    assert(!ReadEnergy(task,score,&k,true) && score==9.3);
+    SaveEnergy(task,9.5,0,{9.3,0});
+    assert(ReadEnergy(task,score,&k,true) && score==9.3 && k==0);
+    // Old positive K1 results suffice to correct the old V4 display.
+    assert(g_metadataDb.writeEnergy(id,{stamp.size,stamp.modified},9.5,EnergyDirectVersion,2));
+    assert(g_metadataDb.writeV4(id,{stamp.size,stamp.modified},9.5,2,9.10,0));
+    assert(ReadEnergy(task,score,&k,true) && score==9.25 && k==1);
+    g_energyMode=EnergyMode::K1;
     assert(std::filesystem::exists(std::filesystem::path(old)));
     // Legacy source is untouched, even when new analysis supersedes it.
     assert(!_wfopen_s(&f,old.c_str(),L"rb")&&f);

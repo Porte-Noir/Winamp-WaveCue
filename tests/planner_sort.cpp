@@ -40,6 +40,8 @@ int main(){
         assert(first && std::abs(*first-expected)<1e-10);
         assert(track.rawEnergy==raw && track.plannerEnergy()==first);
     };
+    blend(9.25,1,9.6793);
+    blend(9.24999,1,9.24999);
     blend(9.5,1,9.7043);
     blend(9.712,2,10.9342);
     blend(10.9,2,11.053);

@@ -62,3 +62,11 @@ One pass removes flagged values from the reference distribution before
 computing the usual tie-aware thirds. Flagged tracks retain the corresponding
 outer tier for sorting and Smooth. Unmeasured tracks and reserve entries stay
 outside the calculation. The stored scores and waveform lights are unchanged.
+
+### Chill promotion calibration (follow-up)
+
+The K1 minimum eligible V3 score is 9.250 (previously 9.400); the Chill/Low boundary remains 9.727. Existing slow-run and sustained-impact requirements still apply. V4 keeps the 75% density/impact correction and its one-tier bound, but a proven K1 Chill-to-Low promotion survives a V4 correction that would otherwise return the track to Chill. In this case the adjusted score is floored at the minimum eligibility score if necessary and the ordinary promotion is retained. V3 mode keeps its original unpromoted score.
+
+Replay of 989 filename/duration-deduplicated experimental scan entries: K1 adds 20 Chill-to-Low promotions, including two tracks from the 55-track Chill sample. With preservation, V4 adds 28 compared with the prior V4. No previously available decisive pairwise comparison changes correctness. These are simulations from exported measurements and not independently labeled results for all 989 entries. The two newly provided recordings, The Umlauts — Another Fact and Daft Punk — Get Lucky, were also verified with the actual analysis code and a 16-bit PCM FFmpeg decode: both now reach Low in K1 and V4, with their original V3 scores preserved.
+
+Cache compatibility: old negative K1 results in [9.250, 9.400) and existing unpromoted V4 results in that band are selectively queued for analysis when needed. Positive cached K1 promotions can protect existing V4 records immediately. The SQLite V4 promotion integer uses bit 2 for the updated decision policy; the file-cache V4 version is 0x57450476. Only raw scores in the newly eligible band need the new direct-K1 record version (0x57450404). Other cached analyses, metadata, tempo choices and cues remain valid. With Analyze energy enabled, run Index Folder or Turbo to backfill pending records.
