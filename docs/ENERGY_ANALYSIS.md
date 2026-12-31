@@ -11,7 +11,7 @@ Energy is a subjective DJ preparation aid. WaveCue calculates a continuous ordin
 - `src/energy_stream.hpp`: streaming resampling and accumulation, using the decoded audio path.
 - `src/energy_cache.inc`: separate .wfc.energy record with file size, modification stamp, model version, validity and raw score. Atomic replacement; stale, corrupt or non-finite records are rejected. Update the model/cache version if score semantics change.
 - `src/energy_lamps.hpp`: fixed thresholds 10.144690088308888 and 11.074640113862625 (tertiles of the 200-track calibration pool); unavailable = 0, Low = 1, Medium = 2, High = 3. RC3 uses blue (#0040FF), green (#00FF00) and magenta (#FE01F1) respectively for Low, Medium and High. Unavailable scores retain the unlit lens.
-- `src/set_planner.inc`, `src/planner_search.hpp`: relative tiers and position targets; protected transitions, locks and harmonic constraints remain part of the objective. Smooth requires a measured Medium between opposite extremes unless the arrival matches an explicit target. Unknowns cannot hide a jump.
+- `src/set_planner.inc`, `src/planner_search.hpp`: relative tiers and position targets; protected transitions, locks and harmonic constraints remain part of the objective. Smooth minimizes direct jumps between opposite energy extremes, using a measured Medium as a bridge whenever possible. A matched explicit target authorizes the arrival, and unknowns cannot hide a jump. If constraints or the available tracks make a jump unavoidable, the best complete order is kept and may be exported normally.
 - `src/wave_library.inc`: fixed-tier catalogue filter and revision-aware refresh.
 
 ## Calibration and limits

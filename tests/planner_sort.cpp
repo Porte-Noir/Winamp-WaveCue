@@ -157,5 +157,54 @@ int main(){
     const auto orderedCompact=SpCompactRows(orderedTempo,std::vector<int>(48));
     const auto orderedScore=score_order(orderedCompact,identity(48),{},true);
     assert(orderedScore.tempoJumps==1 && orderedScore.bRuns==0 && orderedScore.red==0);
+    // Smooth is best effort. Missing Medium tracks must not prevent a
+    // complete result, even with fixed anchors or a restricted selection.
+    auto smoothSort=[](const std::vector<PlannerRow>& pool, bool goofy,
+                       bool selected, const std::vector<bool>& mask, int expectedJumps){
+        const size_t n=std::count_if(pool.begin(),pool.end(),[](const auto& r){return !r.type;});
+        const std::vector<int> targets(n,0);
+        Progress progress;
+        auto result=Compute(pool,targets,mask,selected,goofy,true,progress);
+        assert(!result.empty() && result.size()==pool.size());
+        assert(progress.percent.load()==100);
+        same_tracks(pool,result);
+        bool reserve=false;
+        for(size_t i=0;i<pool.size();++i){
+            reserve=reserve || pool[i].type==2;
+            if(reserve || pool[i].type || pool[i].locked || !mask[i])
+                assert(result[i].type==pool[i].type && result[i].originalIndex==pool[i].originalIndex);
+        }
+        const auto compact=SpCompactRows(result,targets);
+        assert(score_order(compact,identity(compact.size()),{},goofy,true).jumps==expectedJumps);
+        return result;
+    };
+    for(bool goofy:{false,true}){
+        std::vector<PlannerRow> extremes;
+        for(int i=0;i<8;++i){
+            auto r=row(i%4+1,L'A',i);
+            r.level=i%2?3:1;
+            extremes.push_back(r);
+        }
+        auto result=smoothSort(extremes,goofy,false,std::vector<bool>(8,true),1);
+        assert(!std::equal(extremes.begin(),extremes.end(),result.begin(),
+            [](const auto& a,const auto& b){return a.originalIndex==b.originalIndex;}));
+        // A measured Medium should still prevent the jump when available.
+        auto bridge=row(2,L'A',8);bridge.level=2;
+        extremes.push_back(bridge);
+        smoothSort(extremes,goofy,false,std::vector<bool>(9,true),0);
+        // Locked opposing anchors require three jumps.
+        extremes.resize(6);
+        extremes[0].locked=extremes[1].locked=extremes[4].locked=true;
+        extremes[5].locked=true;
+        // Low / High / [movable] / [movable] / Low / High.
+        smoothSort(extremes,goofy,false,std::vector<bool>(6,true),3);
+        // Selection leaves the same fixed anchors. A reserve Medium is
+        // not available to repair the active set.
+        for(auto& r:extremes)r.locked=false;
+        PlannerRow divider;divider.type=2;
+        extremes.push_back(divider);
+        extremes.push_back(bridge);
+        smoothSort(extremes,goofy,true,{false,false,true,true,false,false,true,true},3);
+    }
     std::cout<<"Planner sort, duplicate and Goofy checks passed\n";
 }

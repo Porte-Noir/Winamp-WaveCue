@@ -68,7 +68,7 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 - Color-coded transitions, BPM and Camelot key display
 - Track locks, harmonic breaks, manual ordering, undo
 - Per-position Default / Low / Medium / High energy targets with set-relative ranking
-- Optional Smooth energy transitions with explicit target exceptions
+- Optional best-effort Smooth energy transitions with explicit target exceptions
 - Global harmonic refinement across locked tracks and break markers while preserving their positions and valid jumps; red transitions are prioritized
 - Explicit **Export to Winamp** when the set is ready, skipping missing local files
 - Track numbers exclude planner-only markers

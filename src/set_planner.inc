@@ -74,22 +74,6 @@ liveplan::Snapshot SpReadLiveSnapshot() {
     snap.current=index;return snap;
 }
 
-bool SpSmoothCheck(HWND hwnd,bool exporting) {
-    int previous=0,track=0;
-    for(const auto& row:spRows){
-        if(row.type==2)break;
-        if(row.type)continue;
-        ++track;
-        if(wavecue::planner::smooth_step(previous,row.level,spTargets[track-1])){
-            auto message=std::wstring(exporting?L"Export stopped. ":L"Original order kept. ")+
-                L"Smooth needs a Medium before track "+std::to_wstring(track)+
-                L". Check locks, selection and available Medium tracks, or turn off Smooth.";
-            MessageBoxW(hwnd,message.c_str(),L"WaveCue - Smooth",MB_OK|MB_ICONINFORMATION);
-            return false;
-        }
-    }
-    return true;
-}
 HFONT spBoldFont=nullptr;
 bool spRendering=false;
 int spDragFrom=-1;
@@ -608,20 +592,10 @@ void SpFinishSort(){
         MessageBoxW(spWindow,L"Sorting could not finish. The original order was kept.",L"WaveCue",MB_OK|MB_ICONWARNING);
         return;
     }
-    // Keep the existing undo transaction and validate Smooth on the UI thread.
-    const bool hadUndo=spHasUndo;
-    auto oldUndo=std::move(spUndo);
-    auto oldTargets=std::move(spPriorTargets);
+    // Smooth is an optimization preference, not a validity condition.
+    // Keep the best complete order even when some energy jumps remain.
     SpSnapshot();
     spRows=std::move(job->result);
-    if(spSmooth){
-        SpLevels();
-        if(!SpSmoothCheck(spWindow,false)){
-            spRows=std::move(spUndo);spUndo=std::move(oldUndo);
-            spPriorTargets=std::move(oldTargets);spHasUndo=hadUndo;
-            return;
-        }
-    }
     SpRender();
 }
 void SpSort(bool selectionOnly){
@@ -711,7 +685,6 @@ void SpExportLive(HWND hwnd) {
     if(!spLiveBase.same(SpReadLiveSnapshot())){
         SpLiveMessage(L"Playback or Winamp playlist changed. Refresh Live before exporting. Nothing changed.");return;
     }
-    if(spSmooth && !SpSmoothCheck(hwnd,true))return;
     std::vector<std::wstring> tail;
     for(size_t i=1;i<spRows.size();++i) {
         const auto& row=spRows[i];
@@ -775,7 +748,6 @@ void SpExportLive(HWND hwnd) {
 void SpExportToWinamp(HWND hwnd) {
     if(!g_winamp || !IsWindow(g_winamp) || spRows.empty()) return;
     if(spLive){SpExportLive(hwnd);return;}
-    if(spSmooth && !SpSmoothCheck(hwnd,true))return;
     std::vector<std::wstring> paths;
     size_t skipped=0;
     for(const auto& row:spRows) {
@@ -811,11 +783,6 @@ void SpExportToWinamp(HWND hwnd) {
     if(paths.empty()) {
         MessageBoxW(hwnd,L"No available tracks to export. The current Winamp playlist is unchanged.",
                     L"WaveCue - Export",MB_OK|MB_ICONINFORMATION);
-        return;
-    }
-    if(spSmooth && (skipped || newlyMissing)){
-        MessageBoxW(hwnd,L"Smooth export stopped. Missing tracks could change the energy sequence. Remove them and sort again.",
-                    L"WaveCue - Smooth",MB_OK|MB_ICONINFORMATION);
         return;
     }
     // These are Winamp's native playlist operations, not synthesized input.
