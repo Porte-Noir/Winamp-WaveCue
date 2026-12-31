@@ -59,6 +59,15 @@ int main() {
     CHECK(!navigationForeground(42,42,true,false));  // Planner, Catalogue, dialogs
     CHECK(!navigationForeground(42,42,false,true));  // menu or move/resize
     CHECK(!navigationForeground(42,42,true,true));
+    // Exhaustive scope matrix: OFF is WaveCue-focused and hovered only;
+    // ON retains foreground-wide routing, never routing an excluded tool.
+    for (bool foreground : {false,true})
+        for (bool outside : {false,true})
+            for (bool focused : {false,true})
+                for (bool hovered : {false,true}) {
+                    const bool expected=foreground && (outside || (focused && hovered));
+                    CHECK(navigationMouse(foreground,outside,focused,hovered)==expected);
+                }
     const auto silent=cursorState(false,1200,2300,3400,-1);
     CHECK(silent.cue==1200 && silent.pending==-1);
     CHECK(cursorState(false,-1,-1,-1,-1).cue==-1);

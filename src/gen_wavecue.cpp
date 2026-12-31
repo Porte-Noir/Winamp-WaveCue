@@ -458,6 +458,7 @@ int EstimateBpmFromRms(const WaveData& wave, const Task& task) {
 constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=1242, ID_WHEEL_STEP=1243, ID_WHEEL_INVERT=1244;
 constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
 constexpr int ID_BLOCK_ARROW_SEEK=1249;
+constexpr int ID_NAV_OUTSIDE_WAVE=1263;
 constexpr int ID_EARLY_PAGE=1259;
 constexpr int ID_PREF_OPEN_CACHE=1260,ID_PREF_TURBO_INDEX=1261,ID_ENERGY_PROFILE=1262;
 constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
@@ -474,13 +475,14 @@ constexpr TimingField timingFields[]={
     {L"MouseLaunchMs", L"Launch pause", &wavecue::WheelTiming::launch},
     {L"PreviewSeekMs", L"Seek delay", &wavecue::WheelTiming::seek}
 };
-bool blockPlaylistDoubleClick=true;
+bool blockPlaylistDoubleClick=false;
 bool blockArrowSeek=false;
+bool navigateOutsideWaveCue=false;
 HWND playlistWindow=nullptr;
 bool InPlaylist(HWND h) {
     return h && playlistWindow && (h==playlistWindow || IsChild(playlistWindow,h));
 }
-bool protectWheelVolume=true;
+bool protectWheelVolume=false;
 HHOOK wheelHook=nullptr, foregroundMouseHook=nullptr;
 bool routedMiddleDown=false;
 constexpr UINT WM_WAVE_INPUT_UPDATE=WM_APP+87, WM_WAVE_PROBE_END=WM_APP+88;
@@ -551,6 +553,7 @@ void SavePreview() {
     if(!WritePrivateProfileStringW(L"Navigation",L"BlockPlaylistDoubleClick",blockPlaylistDoubleClick?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"BlockArrowSeek",blockArrowSeek?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"ProtectWheelVolume",protectWheelVolume?L"1":L"0",file.c_str()) ||
+       !WritePrivateProfileStringW(L"Navigation",L"NavigateOutsideWaveCue",navigateOutsideWaveCue?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"Acceleration",accelerateWheel?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Navigation",L"ControlAPI",controlEnabled?L"1":L"0",file.c_str()) ||
        !WritePrivateProfileStringW(L"Preview",L"InvertWheel",invertPreviewWheel?L"1":L"0",file.c_str()) ||
@@ -575,9 +578,10 @@ void LoadPreview() {
     cursorTimeout=setting(L"TimeoutMs",5000,1000,60000);
     minStep=setting(L"MinStepMs",250,1,30000);
     maxStep=setting(L"MaxStepMs",15000,minStep,30000);
-    blockPlaylistDoubleClick=setting(L"BlockPlaylistDoubleClick",1,0,1)!=0;
+    blockPlaylistDoubleClick=setting(L"BlockPlaylistDoubleClick",0,0,1)!=0;
     blockArrowSeek=setting(L"BlockArrowSeek",0,0,1)!=0;
-    protectWheelVolume=setting(L"ProtectWheelVolume",1,0,1)!=0;
+    protectWheelVolume=setting(L"ProtectWheelVolume",0,0,1)!=0;
+    navigateOutsideWaveCue=setting(L"NavigateOutsideWaveCue",0,0,1)!=0;
     mouseRapidStep=setting(L"MouseRapidStepMs",5950,1,30000);
     mouseRampMs=setting(L"MouseRampMs",220,100,1000);
     wheelTiming={};
@@ -1863,6 +1867,15 @@ bool NavigationForeground() {
     return wavecue::navigationForeground(pid,winampPid,IsNavigationTool(fg),menu);
 }
 
+bool NavigationMouseAt(POINT screen) {
+    const bool foregroundAllowed=NavigationForeground();
+    if(!foregroundAllowed) return false;
+    if(navigateOutsideWaveCue) return true;
+    const HWND target=WindowFromPoint(screen);
+    return wavecue::navigationMouse(foregroundAllowed,navigateOutsideWaveCue,
+        GetForegroundWindow()==g_hwnd,target && (target==g_hwnd || IsChild(g_hwnd,target)));
+}
+
 bool CanProbe() {
     return g_mode==ModeNone && g_wave && !g_dragging && !g_delayDragging &&
            navigation.active(GetTickCount(),cursorTimeout) && !GetCapture();
@@ -1878,8 +1891,9 @@ LRESULT CALLBACK ForegroundMouseProc(int code, WPARAM event, LPARAM data) {
             PostMessageW(g_hwnd,WM_WAVE_PROBE_END,keep?MK_SHIFT:0,0);
             return 1;
         }
-        if((event==WM_MOUSEWHEEL || event==WM_MBUTTONDOWN) && NavigationForeground()) {
+        if(event==WM_MOUSEWHEEL || event==WM_MBUTTONDOWN) {
             const auto& mouse=*reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
+            if(!NavigationMouseAt(mouse.pt)) return CallNextHookEx(foregroundMouseHook,code,event,data);
             const WPARAM keys=(GetAsyncKeyState(VK_SHIFT)&0x8000)?MK_SHIFT:0;
             if(event==WM_MOUSEWHEEL) {
                 if(PostMessageW(g_hwnd,WM_WAVE_HOVER_WHEEL,
@@ -1939,18 +1953,20 @@ LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
     if(msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE && g_mode==ModePreview &&
        NavigationForeground()) msg.hwnd=g_hwnd;
     if((msg.message==WM_MBUTTONDOWN || msg.message==WM_MBUTTONDBLCLK) &&
-       NavigationForeground() && CanProbe()) {
+       NavigationMouseAt(msg.pt) && CanProbe()) {
         msg.hwnd=g_hwnd;
         msg.message=WM_WAVE_PROBE;
         msg.wParam&=MK_SHIFT;
         msg.lParam=0;
     }
     if(msg.message==WM_MOUSEWHEEL && msg.hwnd) {
-        if(NavigationForeground()) {
+        const POINT screen{GET_X_LPARAM(msg.lParam),GET_Y_LPARAM(msg.lParam)};
+        if(NavigationMouseAt(screen)) {
             msg.hwnd=g_hwnd;
             msg.message=WM_WAVE_HOVER_WHEEL;
             msg.lParam=msg.time;
-        } else if(protectWheelVolume && GetAncestor(msg.hwnd,GA_ROOT)==g_winamp) {
+        } else if(protectWheelVolume && GetAncestor(msg.hwnd,GA_ROOT)==g_winamp &&
+                  !InPlaylist(msg.hwnd) && !InPlaylist(WindowFromPoint(screen))) {
             msg.message=WM_NULL;
         }
     }
@@ -1975,8 +1991,9 @@ LRESULT CALLBACK WinampEventProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
     }
     // Also handle synchronous messages forwarded by Winamp or the skin.
     if(message==WM_MOUSEWHEEL) {
-        if(NavigationForeground()) return SendMessageW(g_hwnd,message,wp,lp);
-        if(protectWheelVolume) return 0;
+        const POINT screen{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        if(NavigationMouseAt(screen)) return SendMessageW(g_hwnd,message,wp,lp);
+        if(protectWheelVolume && !InPlaylist(WindowFromPoint(screen))) return 0;
     }
     // Sample STOP after Winamp handles it, even if Play follows before the next tick.
     const bool playbackEvent = (message == WM_WA_IPC &&
@@ -3374,6 +3391,13 @@ void ShowPropertiesPage(int page) {
         HWND arrowGuard=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
             L"Block seeking with Left / Right arrow keys",219,266,425,25,ID_BLOCK_ARROW_SEEK);
         SendMessageW(arrowGuard,BM_SETCHECK,blockArrowSeek?BST_CHECKED:BST_UNCHECKED,0);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Mouse navigation",218,312,420,24);
+        HWND outsideNav=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+            L"Navigate waveform outside WaveCue",219,344,425,25,ID_NAV_OUTSIDE_WAVE);
+        SendMessageW(outsideNav,BM_SETCHECK,navigateOutsideWaveCue?BST_CHECKED:BST_UNCHECKED,0);
+        AddPrefControl(SS_LEFT,L"STATIC",
+            L"Off: focus WaveCue to navigate; other windows scroll normally.",
+            237,373,410,40);
     } else if (page == 1) {
         AddPrefControl(SS_LEFT, L"STATIC", L"Analysis Preferences",
             218, 20, 420, 24);
@@ -3635,11 +3659,17 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
             navigation.direction=0;
             return 0;
         }
-        if((id==ID_ACCEL || id==ID_CONTROL || id==ID_PROTECT_VOLUME || id==ID_BLOCK_DOUBLE_CLICK || id==ID_BLOCK_ARROW_SEEK) && HIWORD(wparam)==BN_CLICKED) {
+        if((id==ID_ACCEL || id==ID_CONTROL || id==ID_PROTECT_VOLUME || id==ID_BLOCK_DOUBLE_CLICK ||
+            id==ID_BLOCK_ARROW_SEEK || id==ID_NAV_OUTSIDE_WAVE) && HIWORD(wparam)==BN_CLICKED) {
             const bool checked=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
             if(id==ID_BLOCK_DOUBLE_CLICK) blockPlaylistDoubleClick=checked;
             else if(id==ID_BLOCK_ARROW_SEEK) blockArrowSeek=checked;
             else if(id==ID_PROTECT_VOLUME) protectWheelVolume=checked;
+            else if(id==ID_NAV_OUTSIDE_WAVE) {
+                navigateOutsideWaveCue=checked;
+                navigation.direction=0;
+                wheelRemainder=0;
+            }
             else if(id==ID_CONTROL) controlEnabled=checked;
             else { accelerateWheel=checked; navigation.direction=0; EnableWindow(GetDlgItem(hwnd,ID_WHEEL_STEP),!checked); }
             SavePreview();
@@ -3943,6 +3973,11 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_MBUTTONDBLCLK:
     case WM_WAVE_PROBE: {
         if(!NavigationForeground()) return 0;
+        if(message!=WM_WAVE_PROBE) {
+            POINT screen{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};
+            ClientToScreen(hwnd,&screen);
+            if(!NavigationMouseAt(screen)) return 0;
+        }
         const bool keep=(wparam & MK_SHIFT)!=0;
         // A short Shift-click can be fully released before this message runs.
         if(message==WM_WAVE_PROBE && lparam && !routedMiddleDown && !keep) return 0;
@@ -3984,6 +4019,8 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_WAVE_HOVER_WHEEL:
     case WM_MOUSEWHEEL: {
         if(!NavigationForeground() || g_dragging || g_delayDragging || probePreview.active()) return 0;
+        if(message==WM_MOUSEWHEEL &&
+           !NavigationMouseAt(POINT{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)})) return 0;
         const DWORD wheelTime=message==WM_WAVE_HOVER_WHEEL?
             static_cast<DWORD>(lparam):GetTickCount();
         SelectPlaylistItem();

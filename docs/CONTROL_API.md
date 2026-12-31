@@ -15,12 +15,16 @@ Test both commands on a track with a distinctive intro and a different
 saved IN. Check zero, a later position, and normal Play after Stop.
 
 Native navigation works with the API off.
-When Winamp (including its skin windows) or WaveCue is in front and WaveCue is visible,
-the wheel navigates Selected Track regardless of pointer location, including
-over another window. The foreground process determines routing, regardless
-of pointer coordinates. Preferences, Set Planner, Wave Catalogue, their
-popups, standard dialogs and menus keep their own scrolling when active. Switching applications ends a middle-button
-audition. Continuous preview still uses its usual stop controls.
+In General Preferences, **Navigate waveform outside WaveCue** defaults to off
+(`NavigateOutsideWaveCue=0` in the Navigation section of preview.ini).
+Click WaveCue to focus it and use the wheel or middle-button audition over
+its window. Winamp and Playlist Editor keep their normal wheel behavior.
+Enable the option to restore foreground-wide navigation: when Winamp
+(including its skin windows) or WaveCue is in front and WaveCue is visible,
+the wheel navigates Selected Track regardless of pointer location.
+Preferences, Set Planner, Wave Catalogue, their popups, standard dialogs
+and menus keep their own scrolling when active. Switching applications ends
+a middle-button audition. Continuous preview still uses its usual stop controls.
 
 A temporary WH_MOUSE_LL hook routes wheel and middle-button input while
 a navigation window is active. It posts commands with the original wheel timestamps.
@@ -43,7 +47,7 @@ one marker deletion. Click IN, OUT or a cue to remove it. A miss keeps
 deletion armed. Press DELETE again to cancel. Neither action interrupts
 headphones or changes a queued jump. Esc still stops preview.
 
-With the green cursor visible, hold the middle mouse button anywhere to listen from green. Orange advances while green
+With the green cursor visible, hold the middle mouse button within the active navigation scope to listen from green. Orange advances while green
 stays fixed. Release anywhere to stop and restart the green cursor timeout.
 To keep listening, tap Shift while holding the middle button, or hold Shift before
 middle-clicking. Release both in either order. The same headphone stream continues
@@ -57,13 +61,13 @@ the resulting cursor position. Release Shift to continue seeking with the wheel.
 For an uncached track the first gesture starts at zero and requests the waveform.
 Esc or a different selected track stops preview.
 
-BlockPlaylistDoubleClick defaults to 1. The Technical checkbox converts
+BlockPlaylistDoubleClick defaults to 0. The General Preferences checkbox converts
 standard left double-clicks inside Playlist Editor to ordinary clicks while
 WaveCue is loaded. This also affects other double-click actions in that editor.
 Keyboard playback and custom skin gestures are outside this guard.
 Off air, play A, select B, double-click B and drag it. Check A keeps playing,
-then audition B with Shift + wheel. Verify Esc, switching tracks, both guard
-settings and persistence after restart with the actual Winamp skin.
+then audition B with Shift + wheel over focused WaveCue. Verify Esc, switching tracks,
+all guard settings and persistence after restart with the actual Winamp skin.
 
 Audio Preview preferences keep the original fixed step and inversion.
 Mouse acceleration defaults to on. Existing Acceleration settings take
@@ -109,10 +113,11 @@ MouseRapidStepMs
 pending destination. Times display elapsed tenths. Cue placement and the API
 retain millisecond precision. Fixed mode keeps the saved step.
 
-ProtectWheelVolume defaults to 1. The Technical checkbox blocks standard
+ProtectWheelVolume defaults to 0. The General Preferences checkbox blocks standard
 mouse wheel messages to the main player while WaveCue is loaded. Other
 applications, independent skin handlers and multimedia keys are outside
-this protection. Test off air at low volume with the intended skin.
+this protection. BlockArrowSeek also defaults to 0. Previously saved preferences
+are retained. Test off air at low volume with the intended skin.
 For jog commands only, faster events increase the step exponentially
 up to the maximum at 40 ms intervals. First pulse, reversal, or source change
 uses the minimum. Send one signed tick per detent after MIDI normalization.
@@ -204,10 +209,16 @@ gaps or overshoot. Allow room before EOF and test off air.
   enabled, disabled and with the circular switch off. Verify the headphone
   preview ignores both directions and playlist time reflects the active link.
 
-- With Winamp, Playlist Editor and WaveCue in front in turn, test wheel,
-  Shift + wheel and middle hold over the title, toolbar and desktop.
+- With Navigate waveform outside WaveCue off, scroll a long Playlist Editor
+  list while it is focused; confirm the waveform cursor and playback stay put.
+  Focus WaveCue explicitly and test wheel, Shift + wheel and middle hold over
+  WaveCue, then hover another window; verify no tracker movement there.
+  Enable the option and repeat with Winamp, Playlist Editor and WaveCue in
+  front in turn, over the title, toolbar and desktop. Confirm the older routing.
   Switch to Explorer during a hold. Verify headphones stop and Explorer scrolls.
   Verify ordinary scrolling in Preferences and the catalogue.
+  Restart and verify the saved scope; with a clean preview.ini, verify all
+  three playback protection checkboxes and external navigation start unchecked.
 - Open a long Set Planner list with no selected rows. Scroll before clicking
   a row, after clicking the background, after dragging the scrollbar and
   after using Import. Verify the selection, WaveCue cursor and volume stay

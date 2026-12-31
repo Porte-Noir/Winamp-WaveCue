@@ -9,6 +9,13 @@ inline bool navigationForeground(uint32_t foregroundProcess, uint32_t winampProc
     return foregroundProcess!=0 && foregroundProcess==winampProcess && !toolOrDialog && !menuOrMove;
 }
 
+// Mouse input may be scoped to the active WaveCue window without changing
+// the independent API, keyboard controls or release of a captured audition.
+inline bool navigationMouse(bool foregroundAllowed, bool outsideWaveCue,
+                            bool waveCueFocused, bool pointerOverWaveCue) {
+    return foregroundAllowed && (outsideWaveCue || (waveCueFocused && pointerOverWaveCue));
+}
+
 enum class StartAction { Ready, AwaitDecoder, Seek };
 inline StartAction manualStartAction(int64_t target, bool sameDecoderFile,
                                      int confirmed, bool pending, uint64_t elapsedMs) {
