@@ -5,15 +5,18 @@
 // preserve the attribution above in the corresponding source.
 //
 // WaveCue Energy V3: Poe (OpenAI ChatGPT) assisted with data analysis, simulations and implementation.
-// WaveCue experimental V3, GPL-3.0-or-later.
-// Input for Spectrum: normalized stereo PCM, 20 kHz, hop 400, window 1024.
-// One instance per track, call Init before Frame. Caller supplies a full frame.
+// One Spectrum per track. Input: normalized stereo PCM at 20 kHz.
 #pragma once
 #include "energy_probe.hpp"
 #include <optional>
+#include <tuple>
 namespace wavecue::v3 {
 class Spectrum {
-    static constexpr int N=1024, Rate=20000,B=410,Top=12;
+public:
+    static constexpr int Rate=20000, N=1024, Hop=400;
+    using Features=std::array<double,10>;
+private:
+    static constexpr int B=410,Top=12;
     std::array<double,N> win{},cs{},sn{},re{},im{};
     std::array<int,N> rev{};
     std::array<int,Top> peaks{};
@@ -21,10 +24,8 @@ class Spectrum {
     std::vector<double> db,flux,entropy,rough,bass,upper;
     int used=0;
 public:
-    void Init(int frames) {
-        if(frames<1 || used!=0) throw std::invalid_argument("new instance per track");
-        db.resize(frames);flux.resize(frames);entropy.resize(frames);
-        rough.resize(frames);bass.resize(frames);upper.resize(frames);
+    Spectrum() {
+        for(auto v:{&db,&flux,&entropy,&rough,&bass,&upper})v->resize(256);
         for(int i=0;i<N;i++){
             win[i]=0.5-0.5*std::cos(2*3.14159265358979323846*i/(N-1));
             cs[i]=std::cos(2*3.14159265358979323846*i/N);sn[i]=-std::sin(2*3.14159265358979323846*i/N);
@@ -33,11 +34,12 @@ public:
             rev[i]=r;
         }
     }
-    void FFT(const double* x,const double* y,int offset) {
+private:
+    void FFT(const double* x,const double* y) {
         // Encode left and right as real and imaginary components.
         auto &rr=re,&ii=im,&c=cs,&s=sn;
 
-        for(int i=0;i<N;i++){int q=rev[i];double weight=win[i];rr[q]=weight*x[offset+i];ii[q]=weight*y[offset+i];}
+        for(int i=0;i<N;i++){int q=rev[i];double weight=win[i];rr[q]=weight*x[i];ii[q]=weight*y[i];}
         for(int a=0;a<N;a+=2){
             double u=rr[a],v=ii[a],w=rr[a+1],z=ii[a+1];
             rr[a]=u+w;ii[a]=v+z;rr[a+1]=u-w;ii[a+1]=v-z;
@@ -59,15 +61,16 @@ public:
             power[i]=0.5*(rr[i]*rr[i]+ii[i]*ii[i]+rr[j]*rr[j]+ii[j]*ii[j]);
         }
     }
-    void Frame(const double* l,const double* r,int offset) {
+public:
+    void Frame(const double* l,const double* r) {
         if(used>=int(db.size())){
-            if(!used || used>=540000)throw std::length_error("energy frame limit");
+            if(used>=540000)throw std::length_error("energy frame limit");
             int count=std::min(540000,used*2);
             for(auto v:{&db,&flux,&entropy,&rough,&bass,&upper})v->resize(count);
         }
         int t=used++;
         power[0]=power[1]=0;
-        FFT(l,r,offset);
+        FFT(l,r);
         double sum=0,lo=0,hi=0;
         for(int i=2;i<B;i++){sum+=power[i];if(i<=8)lo+=power[i];if(i>=52)hi+=power[i];}
         db[t]=10*std::log10(1e-15+sum/(N*N));
@@ -101,7 +104,7 @@ public:
         }
         rough[t]=dis;
     }
-    std::optional<std::array<double,12>> Finish() {
+    std::optional<Features> Finish() const {
         int hist[161]={};
         for(int i=0;i<used;i++){int h=(int)std::floor(std::max(0.0,std::min(160.0,db[i]+150)));hist[h]++;}
         int n=0,refDb=-150;
@@ -130,17 +133,15 @@ public:
         if(active<150)return std::nullopt;
         double pf=0,pe=0,pr=0,ph=0;
         for(int i=start;i<start+width;i++){pf+=flux[i];pe+=entropy[i];pr+=rough[i];ph+=upper[i];}
-        std::array<double,12> result{};
-        result[0]=sf/active;result[1]=se/active;result[2]=sr/active;
-        result[3]=impact/active/std::sqrt(totalPower/active);result[4]=hits*50.0/used;
-        result[5]=10*std::log10(best/width/(whole/used));
-        result[6]=start/50.0;result[7]=pf/width;result[8]=pe/width;result[9]=pr/width;
-        result[10]=ph/width;result[11]=active/50.0;
-        return result;
+        // Same order as the ten spectral coefficients in weights.
+        return Features{sf/active,se/active,sr/active,
+                        impact/active/std::sqrt(totalPower/active),hits*50.0/used,
+                        10*std::log10(best/width/(whole/used)),
+                        pf/width,pe/width,pr/width,ph/width};
     }
 
 };
-using Input=std::array<double,15>;
+using Input=std::array<double, std::tuple_size_v<energy::Features> + std::tuple_size_v<Spectrum::Features>>;
 // attack_rate, attack_strength, bass_share, upper_share, density, spectral_flux, spectral_entropy, roughness_proxy, bass_impact, transients_per_second, peak15_contrast_db, peak15_flux, peak15_entropy, peak15_roughness, peak15_upper_share
 inline constexpr Input weights={0.7903239049737077,-2.5344060523349743,2.8415722260399683,5.848548150189123,5.9318398649532345,8.592114151126637,3.7129450362194794,-23.47407109531026,-2.001674014068175,-0.07796611645567765,0.18947420965037196,0.5372398549190631,-0.4730611221954323,-40.50700258267139,-0.5717463756571094};
 inline double score(const Input& input){
@@ -152,14 +153,12 @@ inline double score(const Input& input){
     return sum;
 }
 // Raw ordinal score, no clipping. Use percentile ranks over the active playlist.
-inline std::optional<double> combine(const energy::Result& basic, Spectrum& spec, Input* measured=nullptr){
+inline std::optional<double> combine(const energy::Result& basic, const Spectrum& spec, Input& measured){
     if(!basic.valid)return std::nullopt;
     auto v=spec.Finish();if(!v)return std::nullopt;
-    Input input{};
-    std::copy(basic.features.begin(),basic.features.end(),input.begin());
-    for(int j=0;j<10;j++)input[j+5]=(*v)[j+(j>=6)];
-    if(measured)*measured=input;
-    return score(input);
+    auto next=std::copy(basic.features.begin(),basic.features.end(),measured.begin());
+    std::copy(v->begin(),v->end(),next);
+    return score(measured);
 }
 }
 

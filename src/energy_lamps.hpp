@@ -4,20 +4,20 @@
 #include <atomic>
 #include <optional>
 namespace wavecue::lamps {
-inline constexpr double HighLimit=11.070, FullLimit=11.750;
+inline constexpr double MediumLimit=10.044, HighLimit=11.070, FullLimit=11.750;
 inline constexpr double ChillLimit=9.727, ChillK1Min=9.250;
 inline constexpr double PreviousChillK1Min=9.400;
 inline bool newChillBand(double score){return score>=ChillK1Min && score<PreviousChillK1Min;}
 inline bool chillCandidate(double score){return score>=ChillK1Min && score<ChillLimit;}
 inline bool highCandidate(double score){return score>=HighLimit && score<FullLimit;}
 inline bool candidate(double score){return chillCandidate(score) || highCandidate(score);}
-// Promotions are separate from the V3 score used by the relative planner.
+// Store promotions separately. The planner blends them into its relative score.
 inline constexpr unsigned char DirectHigh=2;
 inline int level(std::optional<double> score,unsigned char promoted=0){
     if(!score || !std::isfinite(*score))return 0;
     if(*score<HighLimit && promoted==DirectHigh)return 4;
     if(*score<ChillLimit)return promoted && chillCandidate(*score)?2:1;
-    if(*score<10.044)return 2;
+    if(*score<MediumLimit)return 2;
     if(*score<HighLimit)return 3;
     if(*score<FullLimit && !promoted)return 4;
     return 5;
@@ -57,7 +57,7 @@ inline Variant bounded(double raw,unsigned char k1,double adjusted,unsigned char
     if(after<=before+1 && after>=before-1)return {adjusted,next};
     // Limit the FINAL category against the original K1 decision, including
     // discontinuities where crossing High also starts/stops Full On promotion.
-    constexpr double floor[]={0.,0.,ChillLimit,10.044,HighLimit,FullLimit};
+    constexpr double floor[]={0.,0.,ChillLimit,MediumLimit,HighLimit,FullLimit};
     const int target=before+(after>before?1:-1);
     if(level(adjusted)==target)return {adjusted,0};
     if(target==4 && adjusted<HighLimit)return {adjusted,DirectHigh};

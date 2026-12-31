@@ -1,10 +1,25 @@
-# Energy analysis — V3
+# Energy analysis — V3, K1 and V4
 
 ## Purpose and workflow
 
 Energy is a subjective DJ preparation aid. WaveCue calculates a continuous ordinal score locally from decoded audio. The waveform and catalogue lights use fixed thresholds; the planner ranks known scores among its active tracks, so a quiet set can still contain its own Low, Medium and High tracks. Unknown scores remain unclassified. A manual planner target belongs to a numbered position and does not rewrite the audio score. BPM and harmonic key remain separate transition criteria.
 
-## Implementation
+## Current profiles and storage
+
+Technical selects V3 (raw), K1 (default, rhythmic promotions) or V4
+(density/impact correction and bounded promotions). All three use the same
+five catalogue tiers. The lower boundaries of Low, Medium, High and Full On
+are 9.727, 10.044, 11.070 and 11.750. Unknown is unlit. See energy_lamps.hpp.
+The planner uses relative thirds (33/34/33), blending a promotion 90% of
+the way to its threshold before ranking. Manual BPM changes affect tempo
+transitions. The impact detector works directly from audio.
+
+All decoders finalize energy in FinishDecodedWave. Keep the V3 descriptor
+order aligned with hybrid.hpp. SQLite stores the base score and K1 status in
+tracks and joins the optional variant from energy4_v1. Keep compatibility
+with legacy file records and version the cache when score semantics change.
+
+## V3 implementation and historical RC3 thresholds
 
 - `src/energy_probe.hpp`: five descriptors (attack rate, attack strength, bass share, upper-band share, density), stereo analysis at 22,050 Hz.
 - `src/hybrid.hpp`: ten additional descriptors from stereo PCM at 20 kHz, FFT windows of 1,024 samples with a 400-sample hop. The retained V3 score is a fixed weighted sum of 15 inputs, obtained from a 40/60 blend of the V1 and V2 pairwise models. Coefficients and input ordering are defined in this header. No direct BPM multiplier.
@@ -42,7 +57,7 @@ A second questionnaire paired 162 selected tracks with each other and with older
 | Reserved, against reference tracks | 13 | 15 |
 | Total | 213 | 291 |
 
-Across the 291 decisions, V3 agreed on 49 of 51 pairs spanning Low and High, 107 of 116 across adjacent tiers and 57 of 99 within one tier. These groups use the fixed thresholds above. Several comparisons share tracks and all reflect one DJ's preferences.
+Across the 291 decisions, V3 agreed on 49 of 51 pairs spanning Low and High, 107 of 141 across adjacent tiers and 57 of 99 within one tier. These groups use the fixed thresholds above. Several comparisons share tracks and all reflect one DJ's preferences.
 
 A separate research scanner measured seven additional features in each of four frequency bands across 826 files. On the 58 decisive reserved comparisons, the rhythm/timbre model that favored the stronger dimension matched 45 choices, the lighter blend matched 48 and V3 matched 47. A one-choice lead for the lighter blend gives little evidence of a reliable improvement. RC3 keeps V3. The extra 28 measurements remain outside the plug-in.
 

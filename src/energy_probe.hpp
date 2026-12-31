@@ -5,9 +5,7 @@
 // preserve the attribution above in the corresponding source.
 //
 // WaveCue Energy V3: Poe (OpenAI ChatGPT) assisted with data analysis, simulations and implementation.
-// WaveCue research prototype. GPL-3.0-or-later, see repository LICENSE.
-// Offline-only; no playback hooks. The coefficients are engineering guesses,
-// not trained on a reference corpus. All amplitudes are finite normalized PCM.
+// Five normalized time-domain and spectral features for the V3 model.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -21,23 +19,11 @@
 
 namespace wavecue::energy {
 constexpr double pi = 3.14159265358979323846;
-constexpr std::size_t feature_count = 5;
-using Features = std::array<double, feature_count>;
-inline constexpr Features provisional_weights{.30, .25, .15, .15, .15};
-inline constexpr std::array<const char*, feature_count> feature_names{
-    "attack_rate", "attack_strength", "bass_share", "upper_share", "density"};
+using Features = std::array<double,5>;
 inline double unit(double x) { return std::clamp(x, 0.0, 1.0); }
-inline double score(const Features& f, const Features& w = provisional_weights) {
-    double result = 0;
-    for (std::size_t i=0; i<f.size(); ++i) result += w[i]*f[i];
-    return unit(result);
-}
 struct Result {
     bool valid = false;
     Features features{};
-    double energy = 0;
-    double active_seconds = 0;
-    std::uint64_t frames = 0;
 };
 
 class Probe {
@@ -62,7 +48,6 @@ class Probe {
     std::array<double, 6> previous_{};
     bool previous_valid_ = false;
     double prev_db_ = 0, cooldown_ = 0;
-    std::uint64_t frames_ = 0;
     static double clean(float v) {
         return std::isfinite(v) ? std::clamp(static_cast<double>(v), -1.0, 1.0) : 0.0;
     }
@@ -80,7 +65,6 @@ class Probe {
         for(std::size_t k=1;k<powers_.size();++k) powers_[k] += std::norm(fft_[k]);
     }
     void frame() {
-        ++frames_;
         double sum_sq=0;
         for(std::size_t i=0;i<n_;++i) {
             sum_sq += double(l_[i])*l_[i];
@@ -156,13 +140,8 @@ public:
             if(filled_==n_) {frame();since_=0;}
         } else if(++since_==hop_) {frame();since_=0;}
     }
-    void add_interleaved(const float* samples, std::size_t frames) {
-        for(std::size_t i=0;i<frames;++i)
-            add(samples[i*channels_],channels_==2?samples[i*channels_+1]:0);
-    }
     Result result() const {
         Result out;
-        out.frames=frames_;
         std::uint64_t total=0;
         for(const auto& b:histogram_) total+=b.frames;
         if(!total) return out;
@@ -184,53 +163,14 @@ public:
             strength+=b.attack_strength; bass+=b.bass; upper+=b.upper;
             if(b.frames) density+=b.frames*unit(1+(b.db/b.frames-p90)/30.0);
         }
-        out.active_seconds=double(active)*hop_/rate_;
-        if(out.active_seconds<3 || !eligible) return out;
-        // All five features are dimensionless 0..1. The rate divisor and
-        // model weights are deliberately provisional and must be calibrated.
+        const double active_seconds=double(active)*hop_/rate_;
+        if(active_seconds<3 || !eligible) return out;
         const double eligible_seconds=double(eligible)*hop_/rate_;
         out.features={unit(attacks/eligible_seconds/6.0),
                       unit(strength/eligible),unit(bass/active),unit(upper/active),
                       unit(density/active)};
         out.valid=true;
-        out.energy=score(out.features);
         return out;
     }
-    std::size_t working_bytes() const {
-        return sizeof(*this)+l_.capacity()*sizeof(float)+r_.capacity()*sizeof(float)
-            +window_.capacity()*sizeof(double)+fft_.capacity()*sizeof(C)
-            +roots_.capacity()*sizeof(C)+reverse_.capacity()*sizeof(std::size_t)
-            +powers_.capacity()*sizeof(double);
-    }
 };
-
-// Track-relative ranks: average ties, no forced arbitrary "High" for an
-// equally intense set; invalid values carry no rank and are never "Low".
-inline std::vector<double> percentiles(const std::vector<double>& scores) {
-    std::vector<double> result(scores.size(),-1);
-    std::vector<std::size_t> order;
-    for(std::size_t i=0;i<scores.size();++i)
-        if(std::isfinite(scores[i]) && scores[i]>=0 && scores[i]<=1) order.push_back(i);
-    std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return scores[a]<scores[b];});
-    const auto n=order.size();
-    for(std::size_t a=0;a<n;) {
-        std::size_t b=a+1;
-        while(b<n && scores[order[b]]==scores[order[a]]) ++b;
-        const double rank=n==1?.5:(double(a)+double(b-1))/(2*double(n-1));
-        for(std::size_t j=a;j<b;++j) result[order[j]]=rank;
-        a=b;
-    }
-    return result;
-}
-enum class Target { Default, Low, Medium, High };
-// Soft cost increasing away from the requested relative intensity.
-// Missing ranks use a neutral fixed cost rather than an invented intensity
-// or an automatic zero-cost bypass. Default always contributes zero.
-inline double slot_cost(Target target, double rank) {
-    if(target==Target::Default) return 0;
-    if(rank<0 || rank>1 || !std::isfinite(rank)) return .5;
-    if(target==Target::Low) return rank;
-    if(target==Target::High) return 1-rank;
-    return 2*std::abs(rank-.5);
-}
 } // namespace wavecue::energy

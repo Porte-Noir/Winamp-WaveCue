@@ -39,9 +39,9 @@ struct Stream {
     Converter base,high;
     energy::Probe probe{22050,2};
     Spectrum fft;
-    double l[64]{},r[64]{},a[1024]{},b[1024]{};
+    double l[64]{},r[64]{},a[Spectrum::N]{},b[Spectrum::N]{};
     int pos=0,n=0;
-    explicit Stream(unsigned rate):base(rate,22050),high(rate,20000){fft.Init(256);}
+    explicit Stream(unsigned rate):base(rate,22050),high(rate,Spectrum::Rate){}
     void feed(double x,double y){
         l[pos]=l[pos+32]=x;r[pos]=r[pos+32]=y;
         pos=(pos+1)%32;
@@ -49,8 +49,8 @@ struct Stream {
         high.feed(l+pos,r+pos,[&](double u,double v){
             kicks.add(u,v);
             a[n]=u;b[n]=v;
-            if(++n==1024){
-                fft.Frame(a,b,0);
+            if(++n==Spectrum::N){
+                fft.Frame(a,b);
                 for(int i=0;i<624;++i){a[i]=a[i+400];b[i]=b[i+400];}
                 n=624;
             }
@@ -81,7 +81,7 @@ public:
         return lamps::bounded(*raw,k1,adjusted,promote(adjusted));
     }
     std::optional<double> finish() noexcept {
-        if(stream)try{return combine(stream->probe.result(),stream->fft,&measured);}catch(...){}
+        if(stream)try{return combine(stream->probe.result(),stream->fft,measured);}catch(...){}
         return {};
     }
 };

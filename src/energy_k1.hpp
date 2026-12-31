@@ -42,7 +42,7 @@ struct SustainedImpacts {
         return completeWindows>0 && 2*activeWindows>=completeWindows;
     }
 };
-// Experimental direct High route. Count finalized onsets in one pass.
+// Direct High route. Count finalized onsets in one pass.
 // The floor-indexed 90th percentile reaches 24 dB iff the number of
 // weaker hits does not exceed floor(0.9*(N-1)).
 struct HighImpacts {
