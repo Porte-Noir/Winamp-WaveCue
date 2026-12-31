@@ -1,4 +1,5 @@
 #include <windows.h>
+#include "wavecue_version.h"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 1,0,0,4
@@ -15,11 +16,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Porte-Noir\0"
             VALUE "FileDescription", "WaveCue - Winamp waveform and cue editor\0"
-            VALUE "FileVersion", "1.0.0-rc3\0"
+            VALUE "FileVersion", WAVECUE_VERSION_TEXT
             VALUE "InternalName", "gen_wavecue\0"
             VALUE "OriginalFilename", "gen_wavecue.dll\0"
             VALUE "ProductName", "Winamp WaveCue\0"
-            VALUE "ProductVersion", "1.0.0-rc3\0"
+            VALUE "ProductVersion", WAVECUE_VERSION_TEXT
             VALUE "LegalCopyright", "Copyright 2026 Porte-Noir; see LICENSE\0"
         END
     END

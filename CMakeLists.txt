@@ -38,6 +38,12 @@ target_compile_definitions(wavecue_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMI
 enable_language(RC)
 add_library(gen_wavecue SHARED src/gen_wavecue.cpp src/wavecue_version.rc)
 target_compile_features(gen_wavecue PRIVATE cxx_std_17)
+# Match the public Actions build number; a non-CI build is labelled local.
+set(WAVECUE_BUILD_NUMBER 0)
+if("$ENV{GITHUB_RUN_NUMBER}" MATCHES "^[1-9][0-9]*$")
+  set(WAVECUE_BUILD_NUMBER "$ENV{GITHUB_RUN_NUMBER}")
+endif()
+target_compile_definitions(gen_wavecue PRIVATE WAVECUE_BUILD_NUMBER=${WAVECUE_BUILD_NUMBER})
 target_compile_definitions(gen_wavecue PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX WINVER=0x0601 _WIN32_WINNT=0x0601)
 target_link_libraries(gen_wavecue PRIVATE mfplat mfreadwrite mfuuid ole32 shell32 gdi32 user32 comctl32 keyfinder wavecue_btrack wavecue_sqlite)
 if(MSVC)

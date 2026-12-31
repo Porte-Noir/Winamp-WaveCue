@@ -133,6 +133,7 @@ jobs:
           $signature = Get-AuthenticodeSignature $dll.FullName
           @(
             "Commit: $env:GITHUB_SHA"
+            "Build: #$env:GITHUB_RUN_NUMBER"
             "File: gen_wavecue.dll"
             "SHA256: $hash"
             "Authenticode: $($signature.Status)"

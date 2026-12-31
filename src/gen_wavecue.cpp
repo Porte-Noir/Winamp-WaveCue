@@ -40,6 +40,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 #undef INITGUID
 #include <wrl/client.h>
+#include "wavecue_version.h"
 #include "navigation.hpp"
 #include "early_diagnostics.hpp"
 #include "control_v1.hpp"
@@ -460,6 +461,9 @@ constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=12
 constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
 constexpr int ID_BLOCK_ARROW_SEEK=1249;
 constexpr int ID_NAV_OUTSIDE_WAVE=1263;
+constexpr int ID_ABOUT_SOURCE=1270,ID_ABOUT_SUBTITLE=1271,ID_ABOUT_BUILD=1272,
+    ID_ABOUT_MOTTO=1273,ID_ABOUT_CONCEPT=1274,ID_ABOUT_DEVELOPMENT=1275,
+    ID_ABOUT_ENERGY=1276,ID_ABOUT_LICENSE=1277,ID_ABOUT_COPYRIGHT=1278;
 constexpr int ID_EARLY_PAGE=1259;
 constexpr int ID_PREF_OPEN_CACHE=1260,ID_PREF_TURBO_INDEX=1261,ID_ENERGY_PROFILE=1262;
 constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
@@ -3573,21 +3577,32 @@ void ShowPropertiesPage(int page) {
         }
         UpdateEarlyInDiagnostic(true);
     } else {
-        AddPrefControl(SS_LEFT, L"STATIC", L"WaveCue - About",
-            218, 20, 420, 24);
-        AddPrefControl(SS_LEFT, L"STATIC",
-            L"WaveCue est ne du besoin de Porte-Noir :\r\n"
-            L"faire evoluer Winamp pour preparer ses sets,\r\n"
-            L"visualiser les formes d'onde et ses cues.\r\n\r\n"
-            L"Conception et essais : Porte-Noir.\r\n"
-            L"Developpement assiste par IA :\r\n"
-            L"ChatGPT (OpenAI).\r\n\r\n"
-            L"Composants : libKeyFinder, FFTW, BTrack,\r\n"
-            L"libsamplerate, dr_flac, stb_vorbis.\r\n\r\n"
-            L"Plugin compile : licence GNU GPLv3.\r\n"
-            L"Code WaveCue original : licence MIT.\r\n"
-            L"Details : LICENSE et THIRD_PARTY_NOTICES.md.",
-            219, 68, 425, 350);
+        const std::wstring title=L"WaveCue " WAVECUE_VERSION_WTEXT;
+        HWND titleControl=AddPrefControl(SS_LEFT,L"STATIC",title.c_str(),219,20,290,30);
+        if(titleControl && g_bigFont)
+            SendMessageW(titleControl,WM_SETFONT,reinterpret_cast<WPARAM>(g_bigFont),TRUE);
+        const std::wstring build=WAVECUE_BUILD_NUMBER>0
+            ? L"Build #"+std::to_wstring(WAVECUE_BUILD_NUMBER) : L"Local build";
+        AddPrefControl(SS_RIGHT,L"STATIC",build.c_str(),512,26,140,21,ID_ABOUT_BUILD);
+        AddPrefControl(SS_LEFT,L"STATIC",L"DJ tools for classic Winamp",
+            219,59,425,22,ID_ABOUT_SUBTITLE);
+        AddPrefControl(SS_LEFT,L"STATIC",
+            L"Extending Winamp while preserving its original\r\n"
+            L"simplicity and character.",219,87,425,43,ID_ABOUT_MOTTO);
+        AddPrefControl(SS_LEFT|SS_NOPREFIX,L"STATIC",L"Concept, design & testing",219,143,425,21);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Porte-Noir",219,165,425,22,ID_ABOUT_CONCEPT);
+        AddPrefControl(SS_LEFT,L"STATIC",L"AI-assisted development",219,195,425,21);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Poe — ChatGPT (OpenAI)",
+            219,217,425,22,ID_ABOUT_DEVELOPMENT);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Energy analysis research",219,247,425,21);
+        AddPrefControl(SS_LEFT,L"STATIC",L"WaveCue V3 · K1 · V4 — Porte-Noir, with Poe",
+            219,269,425,22,ID_ABOUT_ENERGY);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Free and open-source software — GNU GPLv3",
+            219,316,425,22,ID_ABOUT_LICENSE);
+        AddPrefControl(SS_LEFT,L"STATIC",L"© 2026 Porte-Noir",
+            219,340,425,22,ID_ABOUT_COPYRIGHT);
+        AddPrefControl(BS_OWNERDRAW|WS_TABSTOP,L"BUTTON",L"GitHub — Source & Documentation",
+            219,375,425,31,ID_ABOUT_SOURCE);
     }
     InvalidateRect(g_propertiesHwnd, nullptr, TRUE);
 }
@@ -3597,6 +3612,12 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         if (id == ID_PROPERTIES_CLOSE) { SendMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
+        if(id==ID_ABOUT_SOURCE && HIWORD(wparam)==BN_CLICKED) {
+            constexpr const wchar_t* url=L"https://github.com/Porte-Noir/Winamp-WaveCue";
+            if(reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd,L"open",url,nullptr,nullptr,SW_SHOWNORMAL))<=32)
+                MessageBoxW(hwnd,url,L"WaveCue — GitHub",MB_OK|MB_ICONINFORMATION);
+            return 0;
+        }
         if(id==ID_EARLY_PAGE) {ShowPropertiesPage(7);return 0;}
         if(id==ID_TECH_PAGE) {ShowPropertiesPage(6);return 0;}
         if(id==ID_PREF_TURBO_INDEX && HIWORD(wparam)==BN_CLICKED){TurboOpen();return 0;}
@@ -3805,7 +3826,15 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
         HDC dc = reinterpret_cast<HDC>(wparam);
-        SetTextColor(dc, RGB(0, 255, 0));
+        COLORREF color=RGB(0,255,0);
+        if(message==WM_CTLCOLORSTATIC && g_propertiesPage==3) {
+            const int id=GetDlgCtrlID(reinterpret_cast<HWND>(lparam));
+            if(id==ID_ABOUT_SUBTITLE) color=SECTION_YELLOW;
+            else if(id==ID_ABOUT_BUILD || id==ID_ABOUT_LICENSE || id==ID_ABOUT_COPYRIGHT)
+                color=RGB(185,185,202);
+            else if(id>=ID_ABOUT_MOTTO && id<=ID_ABOUT_ENERGY) color=TEXT;
+        }
+        SetTextColor(dc,color);
         SetBkColor(dc, RGB(47, 47, 64));
         return reinterpret_cast<LRESULT>(g_propertiesBrush);
     }
