@@ -7,8 +7,15 @@ Energy is a subjective DJ preparation aid. WaveCue calculates a continuous ordin
 ## Current profiles and storage
 
 Technical selects V3 (raw), K1 (default, rhythmic promotions) or V4
-(density/impact correction and bounded promotions). All three use the same
-five catalogue tiers. The lower boundaries of Low, Medium, High and Full On
+(density/impact correction and bounded promotions). The selected profile
+only controls the displayed score: each enabled energy analysis calculates
+and stores all three profiles from a single audio pass. Index Folder and
+Turbo both require a complete, compatible V3/K1/V4 record even when V3 or K1
+is selected. Switching profiles reuses that record and needs no new scan.
+Older incomplete or stale records are selectively backfilled; complete
+records, valid Key/BPM and cues are preserved. Unusable signals with a
+completed analysis remain unclassified across all profiles. All three use the
+same five catalogue tiers. The lower boundaries of Low, Medium, High and Full On
 are 9.727, 10.044, 11.070 and 11.750. Unknown is unlit. See energy_lamps.hpp.
 The planner uses relative thirds (33/34/33), blending a promotion 90% of
 the way to its threshold before ranking. Manual BPM changes affect tempo

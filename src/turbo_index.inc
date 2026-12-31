@@ -144,7 +144,7 @@ void TurboRun(std::vector<std::wstring> roots,int workers,uint64_t generation){
                                     reason=L"Cache verification failed. Missing or invalid:";
                                     if(key==-2)reason+=L" Key";
                                     if(bpm==-2)reason+=L" BPM";
-                                    if(!energyOK)reason+=L" Energy/K1";
+                                    if(!energyOK)reason+=L" Energy (V3/K1/V4)";
                                 }
                             }
                         }

@@ -18,7 +18,9 @@ constexpr int EnergyV4PolicyBit=4;
 
 // Requesting both outputs keeps the original fields intact in WaveData.
 // View-only consumers (catalogue and planner) receive the selected projection.
-bool ReadEnergy(const Task& t,std::optional<double>& value,unsigned char* promoted=nullptr,bool needK1=false,EnergyVariant* both=nullptr) {
+// A complete analysis always includes current V3, K1 and V4 data, independent
+// of the selected display profile. Old scores remain usable until backfilled.
+bool ReadEnergy(const Task& t,std::optional<double>& value,unsigned char* promoted=nullptr,bool requireComplete=false,EnergyVariant* both=nullptr) {
     if(both)*both={};
     const auto mode=g_energyMode.load();
     EnergyVariant variant{};
@@ -91,9 +93,12 @@ bool ReadEnergy(const Task& t,std::optional<double>& value,unsigned char* promot
     if(both)*both=variant;
     else wavecue::lamps::project(mode,value,k,variant);
     if(promoted)*promoted=k;
-    if(needK1 && rec.valid && mode==EnergyMode::V4 && !variant.score)return false;
-    if(needK1 && rec.valid && mode!=EnergyMode::V3 &&
-       (staleK1 || staleV4 || (!direct && rec.score<wavecue::lamps::HighLimit) ||
+    // Unusable but completed audio is valid for all three profiles. For an
+    // analyzable score, require both the latest applicable K1 decision and a
+    // compatible V4 result, regardless of the profile currently displayed.
+    if(requireComplete && rec.valid &&
+       (!variant.score || staleK1 || staleV4 ||
+        (!direct && rec.score<wavecue::lamps::HighLimit) ||
         (legacy && wavecue::lamps::highCandidate(rec.score))))return false;
     return true;
 }

@@ -98,13 +98,19 @@ int main(){
     const EnergyRecord legacy{stamp.size,stamp.modified,10.85,0x57450403u,3};
     assert(fwrite(&legacy,sizeof legacy,1,f)==1);fclose(f);
     std::optional<double> score;unsigned char k=0;
-    assert(ReadEnergy(task,score,&k,true)&&score==10.85&&k==2);
+    assert(!ReadEnergy(task,score,&k,true)&&score==10.85&&k==2);
+    assert(ReadEnergy(task,score,&k)&&score==10.85&&k==2);
     assert(g_metadataDb.read(wavecue::path_hash(task.path)).valid==3);
-    SaveEnergy(task,9.5,1);assert(ReadEnergy(task,score,&k,true)&&score==9.5&&k==1);
+    SaveEnergy(task,9.5,1);
+    for(auto mode:{EnergyMode::V3,EnergyMode::K1,EnergyMode::V4}){
+        g_energyMode=mode;
+        assert(!ReadEnergy(task,score,&k,true)); // Missing V4, whichever profile is selected.
+        assert(ReadEnergy(task,score,&k) && score==9.5 && k==(mode==EnergyMode::V3?0:1));
+    }
+    g_energyMode=EnergyMode::V3;
+    SaveEnergy(task,9.5,1,{10.2,0}); // A single backfill prepares all profiles.
+    const auto allProfilesRevision=g_energyRevision;
     g_energyMode=EnergyMode::V4;
-    assert(!ReadEnergy(task,score,&k,true)); // Only V4 needs a backfill.
-    assert(ReadEnergy(task,score,&k) && score==9.5 && k==1);
-    SaveEnergy(task,9.5,1,{10.2,0});
     assert(ReadEnergy(task,score,&k,true) && score==10.2 && k==0);
     EnergyVariant both;
     assert(ReadEnergy(task,score,&k,true,&both) && score==9.5 && k==1 && both.score==10.2);
@@ -112,6 +118,24 @@ int main(){
     assert(ReadEnergy(task,score,&k,true) && score==9.5 && k==0);
     g_energyMode=EnergyMode::K1;
     assert(ReadEnergy(task,score,&k,true) && score==9.5 && k==1);
+    assert(g_energyRevision==allProfilesRevision);
+    // Restart the cache connection: the full record is persistent, and
+    // each active profile sees a cache hit without a new write.
+    g_metadataDb.close();
+#ifdef _WIN32
+    assert(g_metadataDb.openUtf16(migrationPath.c_str()));
+#else
+    assert(g_metadataDb.openUtf8(migrationPath.c_str()));
+#endif
+    for(auto mode:{EnergyMode::V3,EnergyMode::K1,EnergyMode::V4}){
+        g_energyMode=mode;
+        assert(ReadEnergy(task,score,&k,true));
+        assert(score==(mode==EnergyMode::V4?10.2:9.5));
+        assert(k==(mode==EnergyMode::K1?1:0));
+        assert(ReadEnergy(task,score,&k,true,&both) && score==9.5 && k==1 && both.score==10.2);
+    }
+    assert(g_energyRevision==allProfilesRevision);
+    g_energyMode=EnergyMode::K1;
     const auto id=wavecue::path_hash(task.path);
     // A previously indexed track in the widened band needs only energy
     // analysis; key, BPM and the user's alternate-tempo choice stay intact.
@@ -135,7 +159,10 @@ int main(){
     // decision even when the V3 score does not lie in that band.
     assert(g_metadataDb.writeEnergy(id,{stamp.size,stamp.modified},9.5,EnergyDirectVersion,1));
     assert(g_metadataDb.writeV4(id,{stamp.size,stamp.modified},9.5,1,9.3,0));
-    assert(!ReadEnergy(task,score,&k,true) && score==9.3);
+    for(auto mode:{EnergyMode::V3,EnergyMode::K1,EnergyMode::V4}){
+        g_energyMode=mode;
+        assert(!ReadEnergy(task,score,&k,true) && score==(mode==EnergyMode::V4?9.3:9.5));
+    }
     SaveEnergy(task,9.5,0,{9.3,0});
     assert(ReadEnergy(task,score,&k,true) && score==9.3 && k==0);
     // Old positive K1 results suffice to correct the old V4 display.

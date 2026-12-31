@@ -34,15 +34,39 @@ int main(){
     assert(!ReadEnergy(task,score));
     SaveEnergy(task,8.5);assert(ReadEnergy(task,score)&&score==8.5);
     assert(g_energyRevision==1);
+    // A V3-only cache is readable, but incomplete in every profile.
+    for(auto mode:{EnergyMode::V3,EnergyMode::K1,EnergyMode::V4}){
+        g_energyMode=mode;
+        assert(ReadEnergy(task,score)&&score==8.5);
+        assert(!ReadEnergy(task,score,nullptr,true)&&score==8.5);
+    }
+    g_energyMode=EnergyMode::K1;
     ++stamp.modified;
     SaveEnergy(task,2.0);assert(ReadEnergy(task,score)&&score==8.5);
     assert(g_energyRevision==1);
     task.stamp=stamp;assert(!ReadEnergy(task,score));
-    SaveEnergy(task,{});assert(ReadEnergy(task,score)&&!score);
+    SaveEnergy(task,{});
+    for(auto mode:{EnergyMode::V3,EnergyMode::K1,EnergyMode::V4}){
+        g_energyMode=mode;
+        assert(ReadEnergy(task,score,nullptr,true)&&!score);
+    }
+    g_energyMode=EnergyMode::K1;
     unsigned char k=0;
-    SaveEnergy(task,11.2,true);
+    // Supply the second result, just as FinishDecodedWave does. The
+    // legacy fixtures below isolate K1 version handling using a valid V4.
+    auto saveAll=[&](double v,unsigned char promotion=0){
+        SaveEnergy(task,v,promotion,{v,0});
+    };
+    auto validV4=[&](double v){
+        FILE* extra=nullptr;
+        assert(!_wfopen_s(&extra,(task.path+L".energy4").c_str(),L"wb") && extra);
+        EnergyRecord record{stamp.size,stamp.modified,v,EnergyV4NewVersion,0};
+        assert(fwrite(&record,sizeof record,1,extra)==1);
+        assert(fclose(extra)==0);
+    };
+    saveAll(11.2,true);
     assert(ReadEnergy(task,score,&k,true) && k && score==11.2);
-    SaveEnergy(task,11.2,false);
+    saveAll(11.2,false);
     assert(ReadEnergy(task,score,&k,true) && !k && score==11.2);
     FILE* legacy=nullptr;
     if(_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") || !legacy)return 3;
@@ -60,10 +84,11 @@ int main(){
         EnergyRecord old{stamp.size,stamp.modified,v,oldTested?0x57450401u:0x57450301u,oldTested?2u:1u};
         fwrite(&old,sizeof old,1,legacy);
         fclose(legacy);
+        validV4(v);
         assert(ReadEnergy(task,score,&k) && score==v && k==oldTested);
         const bool needsNew=v>=11.500 && v<11.750;
         assert(ReadEnergy(task,score,&k,true)==!needsNew && score==v);
-        SaveEnergy(task,v,false);
+        saveAll(v,false);
         assert(ReadEnergy(task,score,&k,true) && score==v && !k);
     }
     // Pre-Chill-K1 records: only the new eligible range needs a scan.
@@ -73,12 +98,13 @@ int main(){
         EnergyRecord old{stamp.size,stamp.modified,v,0x57450301u,1u};
         fwrite(&old,sizeof old,1,legacy);
         fclose(legacy);
+        validV4(v);
         const bool eligible=wavecue::lamps::chillCandidate(v);
         assert(ReadEnergy(task,score,&k) && score==v && !k);
         assert(ReadEnergy(task,score,&k,true)==(v>=11.070) && score==v);
-        SaveEnergy(task,v,eligible);
+        saveAll(v,eligible);
         assert(ReadEnergy(task,score,&k,true) && score==v && k==eligible);
-        SaveEnergy(task,v,false);
+        saveAll(v,false);
         assert(ReadEnergy(task,score,&k,true) && score==v && !k);
     }
     // Older K1 records below High require new descriptors on indexing.
@@ -89,12 +115,13 @@ int main(){
             EnergyRecord old{stamp.size,stamp.modified,v,0x57450401u,valid};
             fwrite(&old,sizeof old,1,legacy);
             fclose(legacy);
+            validV4(v);
             assert(ReadEnergy(task,score,&k) && score==v && k==(valid==2));
             const bool needs=v<11.070;
             assert(ReadEnergy(task,score,&k,true)==!needs && score==v);
-            SaveEnergy(task,v,true);
+            saveAll(v,true);
             assert(ReadEnergy(task,score,&k,true) && score==v && k==wavecue::lamps::candidate(v));
-            SaveEnergy(task,v,false);
+            saveAll(v,false);
             assert(ReadEnergy(task,score,&k,true) && score==v && !k);
         }
     }
@@ -103,13 +130,14 @@ int main(){
             if(_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") || !legacy)return 7;
             EnergyRecord old{stamp.size,stamp.modified,v,version,1u};
             fwrite(&old,sizeof old,1,legacy);fclose(legacy);
+            validV4(v);
             assert(ReadEnergy(task,score,&k) && score==v && !k);
             assert(!ReadEnergy(task,score,&k,true));
         }
-        SaveEnergy(task,v,wavecue::lamps::DirectHigh);
+        saveAll(v,wavecue::lamps::DirectHigh);
         assert(ReadEnergy(task,score,&k,true) && score==v && k==wavecue::lamps::DirectHigh);
         assert(wavecue::lamps::level(score,k)==4);
-        SaveEnergy(task,v);
+        saveAll(v);
         assert(ReadEnergy(task,score,&k,true) && score==v && !k);
     }
     // The old direct-High version tested the former Chill floor only.
@@ -117,13 +145,16 @@ int main(){
         assert(!_wfopen_s(&legacy,(task.path+L".energy").c_str(),L"wb") && legacy);
         EnergyRecord old{stamp.size,stamp.modified,v,EnergyDirectVersion,1u};
         fwrite(&old,sizeof old,1,legacy);fclose(legacy);
+        validV4(v);
         assert(ReadEnergy(task,score,&k) && score==v && k==0);
         const bool stale=wavecue::lamps::newChillBand(v);
         assert(ReadEnergy(task,score,&k,true)==!stale);
-        g_energyMode=EnergyMode::V3;
-        assert(ReadEnergy(task,score,&k,true) && score==v && k==0);
+        for(auto mode:{EnergyMode::V3,EnergyMode::V4}){
+            g_energyMode=mode;
+            assert(ReadEnergy(task,score,&k,true)==!stale && score==v && k==0);
+        }
         g_energyMode=EnergyMode::K1;
-        SaveEnergy(task,v,0);
+        saveAll(v,0);
         assert(ReadEnergy(task,score,&k,true) && score==v && k==0);
     }
     // A cached V4 score in the extended band can require a scan even
@@ -138,8 +169,11 @@ int main(){
         fwrite(&extra,sizeof extra,1,legacy);fclose(legacy);
     };
     oldV4(9.5,0,9.30);
-    g_energyMode=EnergyMode::V4;
-    assert(!ReadEnergy(task,score,&k,true) && score==9.30);
+    for(auto mode:{EnergyMode::V3,EnergyMode::K1,EnergyMode::V4}){
+        g_energyMode=mode;
+        assert(!ReadEnergy(task,score,&k,true));
+        assert(score==(mode==EnergyMode::V4?9.30:9.5));
+    }
     SaveEnergy(task,9.5,0,{9.30,0});
     assert(ReadEnergy(task,score,&k,true) && score==9.30 && !k);
     oldV4(9.5,1,9.10);
@@ -147,10 +181,16 @@ int main(){
     g_energyMode=EnergyMode::K1;
     fs::remove(fs::path(task.path+L".energy4"));
     SaveEnergy(task,9.5,1);
-    g_energyMode=EnergyMode::V4;
-    assert(!ReadEnergy(task,score,&k,true)); // Only V4 needs a backfill.
-    assert(ReadEnergy(task,score,&k) && score==9.5 && k==1);
+    for(auto mode:{EnergyMode::V3,EnergyMode::K1,EnergyMode::V4}){
+        g_energyMode=mode;
+        assert(!ReadEnergy(task,score,&k,true)); // Needs a V4 backfill in every profile.
+        assert(ReadEnergy(task,score,&k) && score==9.5 && k==(mode==EnergyMode::V3?0:1));
+    }
+    // Index while V3 is displayed. All later profile switches are cache hits.
+    g_energyMode=EnergyMode::V3;
     SaveEnergy(task,9.5,1,{10.2,0});
+    const auto revision=g_energyRevision;
+    g_energyMode=EnergyMode::V4;
     assert(ReadEnergy(task,score,&k,true) && score==10.2 && k==0);
     EnergyVariant both;
     assert(ReadEnergy(task,score,&k,true,&both) && score==9.5 && k==1 && both.score==10.2);
@@ -158,6 +198,7 @@ int main(){
     assert(ReadEnergy(task,score,&k,true) && score==9.5 && k==0);
     g_energyMode=EnergyMode::K1;
     assert(ReadEnergy(task,score,&k,true) && score==9.5 && k==1);
+    assert(g_energyRevision==revision);
     fs::resize_file(temp/"cache.energy",4);assert(!ReadEnergy(task,score));
     fs::remove_all(temp);
 }

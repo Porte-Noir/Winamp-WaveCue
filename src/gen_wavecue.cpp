@@ -3328,7 +3328,7 @@ void WlIndexStart() {
         return;
     }
     const std::wstring message=std::wstring(g_energyEnabled.load()?
-        L"Index missing Key, BPM and Energy in ":L"Index missing Key and BPM in ")+
+        L"Index missing Key, BPM and Energy (all profiles) in ":L"Index missing Key and BPM in ")+
         std::to_wstring(wlIndexFolders.size())+
         L" selected folder(s), including subfolders?\r\n\r\n"
         L"Existing caches are reused; decoding may take time.";
@@ -3451,8 +3451,8 @@ void ShowPropertiesPage(int page) {
         AddPrefControl(SS_LEFT, L"STATIC", L"Wave Catalogue", 218, 20, 420, 24);
         AddPrefControl(SS_LEFT, L"STATIC",
             g_energyEnabled.load()?
-            L"Search by Camelot, BPM or Energy.\r\nIndex Folder adds missing Key, BPM and Energy.\r\nExisting analyses are reused.":
-            L"Search by Camelot, BPM or cached Energy.\r\nIndex Folder adds Key and BPM. Enable Energy\r\nin Analysis to include it in folder indexing.",
+            L"Search by Camelot, BPM or Energy.\r\nIndex Folder adds Key, BPM and all energy profiles.\r\nExisting analyses are reused.":
+            L"Search by Camelot, BPM or cached Energy.\r\nEnable Analyze energy to index all three energy\r\nprofiles alongside Key and BPM.",
             219, 55, 427, 70);
         AddPrefControl(BS_OWNERDRAW, L"BUTTON", L"Open Wave Catalogue",
             219, 132, 205, 30, ID_PREF_LIBRARY_OPEN);
@@ -3547,8 +3547,9 @@ void ShowPropertiesPage(int page) {
             SendMessageW(profileBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(text));
         SendMessageW(profileBox,CB_SETCURSEL,static_cast<int>(g_energyMode.load()),0);
         AddPrefControl(SS_LEFT,L"STATIC",
-            L"V4 uses K1 until indexed. Enable Analyze energy,\r\n"
-            L"then run Index Folder or Turbo once for older tracks.",
+            L"One energy index covers V3, K1 and V4.\r\n"
+            L"Enable Analyze energy and run Index Folder or Turbo\r\n"
+            L"to complete older caches. V4 uses K1 until ready.",
             219,315,427,60);
     } else if(page==7) {
         AddPrefControl(SS_LEFT,L"STATIC",L"Early Cue-In",218,20,420,24);

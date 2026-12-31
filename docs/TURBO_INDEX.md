@@ -9,8 +9,12 @@ cancels cooperatively; Closing during indexing also cancels. The usual
 Index Folder action retains its previous serial scheduling. Turbo removes the
 10,000-pending-track-per-run cap and discovers the files off the UI thread.
 
-Turbo uses the same decoder, harmonic probe, V3/K1 energy and BTrack calculation
-as normal indexing. The normal playback/selected waveform worker remains
+Turbo uses the same decoder, harmonic probe, V3/K1/V4 energy and BTrack calculation
+as normal indexing. Both indexers produce all three energy profiles in one
+pass when Analyze energy is enabled, even if the active profile is V3 or K1.
+A complete cache can be projected to any profile without re-decoding.
+Older partial or outdated energy records are backfilled without rerunning
+valid Key/BPM analysis. The normal playback/selected waveform worker remains
 separate. FFTW plan creation and destruction are serialized using the
 libKeyFinder planner mutex, while independent transforms execute concurrently.
 The workers run at below-normal Windows thread priority. CPU or disk saturation
