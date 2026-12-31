@@ -101,6 +101,17 @@ int main(){
     assert(ReadEnergy(task,score,&k,true)&&score==10.85&&k==2);
     assert(g_metadataDb.read(wavecue::path_hash(task.path)).valid==3);
     SaveEnergy(task,9.5,1);assert(ReadEnergy(task,score,&k,true)&&score==9.5&&k==1);
+    g_energyMode=EnergyMode::V4;
+    assert(!ReadEnergy(task,score,&k,true)); // Only V4 needs a backfill.
+    assert(ReadEnergy(task,score,&k) && score==9.5 && k==1);
+    SaveEnergy(task,9.5,1,{10.2,0});
+    assert(ReadEnergy(task,score,&k,true) && score==10.2 && k==0);
+    EnergyVariant both;
+    assert(ReadEnergy(task,score,&k,true,&both) && score==9.5 && k==1 && both.score==10.2);
+    g_energyMode=EnergyMode::V3;
+    assert(ReadEnergy(task,score,&k,true) && score==9.5 && k==0);
+    g_energyMode=EnergyMode::K1;
+    assert(ReadEnergy(task,score,&k,true) && score==9.5 && k==1);
     assert(std::filesystem::exists(std::filesystem::path(old)));
     // Legacy source is untouched, even when new analysis supersedes it.
     assert(!_wfopen_s(&f,old.c_str(),L"rb")&&f);

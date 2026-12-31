@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <atomic>
 #include <optional>
 namespace wavecue::lamps {
 inline constexpr double HighLimit=11.070, FullLimit=11.750;
@@ -17,6 +18,36 @@ inline int level(std::optional<double> score,unsigned char promoted=0){
     if(*score<HighLimit)return 3;
     if(*score<FullLimit && !promoted)return 4;
     return 5;
+}
+enum class Profile : int { V3, K1, V4 };
+struct Variant {
+    std::optional<double> score;
+    unsigned char promotion=0;
+};
+inline void project(Profile profile,std::optional<double>& value,unsigned char& promotion,const Variant& v4){
+    if(profile==Profile::V3)promotion=0;
+    else if(profile==Profile::V4 && value && v4.score){
+        value=v4.score;promotion=v4.promotion;
+    }
+}
+// The comparison fit used standardized density and all-track bass impact.
+// Keep V3's units and apply 75% of the fitted residual.
+inline double corrected(double raw,double density,double drive){
+    const double x=(density-.8997863686805556)/.0447572236898489;
+    const double y=(drive-15.853061805555553)/7.485353716026204;
+    return raw+.75*.9237043851317877*(.07860364925339972*x-.0005770311253429843*y+.08480396845252205*x*y);
+}
+inline Variant bounded(double raw,unsigned char k1,double adjusted,unsigned char next){
+    const int before=level(raw,k1), after=level(adjusted,next);
+    if(!before || !after)return {};
+    if(after<=before+1 && after>=before-1)return {adjusted,next};
+    // Limit the FINAL category against the original K1 decision, including
+    // discontinuities where crossing High also starts/stops Full On promotion.
+    constexpr double floor[]={0.,0.,ChillLimit,10.044,HighLimit,FullLimit};
+    const int target=before+(after>before?1:-1);
+    if(level(adjusted)==target)return {adjusted,0};
+    if(target==4 && adjusted<HighLimit)return {adjusted,DirectHigh};
+    return {floor[target],0};
 }
 // Bottom to top. Preserve RC3 Low, Medium and High. Spatial cues at extremes.
 inline int lens(int value,int i){

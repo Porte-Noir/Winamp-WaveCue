@@ -4,6 +4,22 @@
 #include <iostream>
 using namespace wavecue::planner;
 int main(){
+    {
+        using namespace wavecue::lamps;
+        auto nee=bounded(10.98712,0,corrected(10.98712,.93888,26.7168),1);
+        auto time=bounded(11.13219,1,corrected(11.13219,.87444,23.0662),0);
+        assert(nee.score && std::abs(*nee.score-11.1086)<.001 && level(nee.score,nee.promotion)==4);
+        assert(time.score && std::abs(*time.score-11.0689)<.001 && level(time.score,time.promotion)==4);
+        for(double raw:{8.,9.6,9.9,10.5,11.25,12.})
+            for(double alt:{8.,9.6,9.9,10.5,11.25,12.})
+                for(unsigned char k=0;k<3;++k)for(unsigned char j=0;j<3;++j){
+                    auto v=bounded(raw,k,alt,j);
+                    assert(std::abs(level(v.score,v.promotion)-level(raw,k))<=1);
+                }
+        wavecue::k1::Drive drive;
+        for(int i=0;i<10;++i)drive.add(i*100,12.);
+        assert(std::abs(drive.rate(1000)-24.)<1e-8);
+    }
     using wavecue::k1::highProfile;
     assert(highProfile(.4,4.) && !highProfile(.3999,4.) && !highProfile(.4,4.001));
     for(int strong:{2,3}){

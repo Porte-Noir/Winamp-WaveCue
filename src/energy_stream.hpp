@@ -75,6 +75,11 @@ public:
         if(lamps::chillCandidate(*score))return stream->kicks.qualifiesChill();
         return lamps::highCandidate(*score) && stream->kicks.qualifies();
     }
+    lamps::Variant variant(std::optional<double> raw,unsigned char k1) const noexcept {
+        if(!raw || !stream)return {};
+        const double adjusted=lamps::corrected(*raw,measured[4],stream->kicks.impactRate());
+        return lamps::bounded(*raw,k1,adjusted,promote(adjusted));
+    }
     std::optional<double> finish() noexcept {
         if(stream)try{return combine(stream->probe.result(),stream->fft,&measured);}catch(...){}
         return {};

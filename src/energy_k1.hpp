@@ -58,6 +58,32 @@ struct HighImpacts {
 inline bool highProfile(double bass,double transients){
     return bass>=.40 && transients<=4.;
 }
+// Reproduce the lab scanner's Window(all) with fixed storage. Only gaps
+// near a tempo grid point can vote. The denominator still counts every gap.
+struct Drive {
+    std::array<double,201> votes{};
+    std::array<int,211> gaps{};
+    double sum=0;
+    int last=-1,count=0;
+    void add(int tick,double strength){
+        sum+=strength;++count;
+        int d=tick-last;
+        if(last>=0 && d>0 && d<int(gaps.size())){
+            ++gaps[d];
+            for(int j=std::max(40,d-9);j<=std::min(200,d+9);++j)
+                votes[j]+=std::max(0.,1.-std::abs(j-d)/std::max(4.,j*.05));
+        }
+        last=tick;
+    }
+    double rate(int ticks)const{
+        int best=40,n=0;
+        for(int j=41;j<=200;++j)if(votes[j]>votes[best])best=j;
+        for(int d=1;d<int(gaps.size());++d)
+            if(std::abs(d-best)<=std::max(3.,best*.04))n+=gaps[d];
+        const double support=n>=4?n/double(count-1):0.;
+        return ticks>0?sum*200./ticks*(.5+.5*support):0.;
+    }
+};
 class Detector {
     struct Filter {
         double b0,b1,a1,a2,x=0,y=0;
@@ -103,7 +129,7 @@ public:
         try{db.push_back(float(10*std::log10(1e-12+std::max(0.,total)/240)));}
         catch(...){disabled=true;}
     }
-    template<class R=Run,bool Sustained=false,bool Direct=false> bool qualifies() const noexcept {
+    template<class R=Run,bool Sustained=false,bool Direct=false> bool qualifies(Drive* drive=nullptr) const noexcept {
         if(disabled || db.size()<600)return false;
         try{
             auto data=db;
@@ -118,6 +144,7 @@ public:
             // Feed each accepted impact only when its peak is finalized.
             // This matches the research scanner's 110 ms peak grouping.
             const auto accept=[&]{
+                if(drive){drive->add(prev,strength);return false;}
                 if constexpr(Direct){direct.add(prev,prevRise);return false;}
                 if(run.push(prev))return true;
                 if constexpr(Sustained)return sustained.push(prev,prevRise,prevLevel);
@@ -138,6 +165,11 @@ public:
             if constexpr(Direct)return direct.qualifies();
             return false;
         }catch(...){return false;}
+    }
+    double impactRate() const noexcept {
+        Drive drive;
+        qualifies<>(&drive);
+        return drive.rate(int(db.size()));
     }
     bool qualifiesHigh() const noexcept {return qualifies<Run,false,true>();}
     bool qualifiesChill() const noexcept {return qualifies<SlowRun,true>();}

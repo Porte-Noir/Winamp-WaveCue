@@ -11,7 +11,8 @@ struct Row {
     bool hasMeta=false,hasEnergy=false,hasTempo=false;
     Stamp meta,energy;
     int key=-2,bpm=-2;
-    double score=0;
+    double score=0,v4Score=0;
+    int v4Promo=-1;
     uint32_t version=0,valid=0;
     bool alternate=false;
 };
@@ -21,7 +22,7 @@ class Database {
     std::mutex mutex_;
     sqlite3* db_=nullptr;
     std::atomic<unsigned> errors_{0};
-    sqlite3_stmt *read_=nullptr,*meta_=nullptr,*energy_=nullptr,*tempo_=nullptr;
+    sqlite3_stmt *read_=nullptr,*meta_=nullptr,*energy_=nullptr,*tempo_=nullptr,*v4_=nullptr;
     bool initialize(int rc) {
         if(rc!=SQLITE_OK || !db_){closeUnlocked();return false;}
         sqlite3_busy_timeout(db_,5000);
@@ -29,9 +30,11 @@ class Database {
             "PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;"
             "CREATE TABLE IF NOT EXISTS tracks("
             "id INTEGER PRIMARY KEY,ms INTEGER,mt INTEGER,k INTEGER,b INTEGER,"
-            "es INTEGER,et INTEGER,score REAL,ver INTEGER,valid INTEGER,alt INTEGER);";
+            "es INTEGER,et INTEGER,score REAL,ver INTEGER,valid INTEGER,alt INTEGER);"
+            "CREATE TABLE IF NOT EXISTS energy4_v1(id INTEGER PRIMARY KEY,s INTEGER,t INTEGER,raw REAL,k INTEGER,v REAL,p INTEGER);";
         if(sqlite3_exec(db_,schema,nullptr,nullptr,nullptr)!=SQLITE_OK ||
-           !prepare(read_,"SELECT ms,mt,k,b,es,et,score,ver,valid,alt FROM tracks WHERE id=?1") ||
+           !prepare(read_,"SELECT ms,mt,a.k,b,es,et,score,ver,valid,alt,z.v,z.p FROM tracks a "
+            "LEFT JOIN energy4_v1 z ON z.id=a.id AND z.s=a.es AND z.t=a.et AND z.raw=a.score AND z.k=a.valid WHERE a.id=?1") ||
            !prepare(meta_,"INSERT INTO tracks(id,ms,mt,k,b) VALUES(?1,?2,?3,?4,?5) "
             "ON CONFLICT(id) DO UPDATE SET "
             "k=CASE WHEN excluded.k=-2 AND tracks.ms=excluded.ms AND tracks.mt=excluded.mt THEN tracks.k ELSE excluded.k END,"
@@ -40,6 +43,7 @@ class Database {
            !prepare(energy_,"INSERT INTO tracks(id,es,et,score,ver,valid) VALUES(?1,?2,?3,?4,?5,?6) "
             "ON CONFLICT(id) DO UPDATE SET es=excluded.es,et=excluded.et,score=excluded.score,"
             "ver=excluded.ver,valid=excluded.valid WHERE ?7=0 OR tracks.es IS NULL") ||
+           !prepare(v4_,"INSERT OR REPLACE INTO energy4_v1 VALUES(?1,?2,?3,?4,?5,?6,?7)") ||
            !prepare(tempo_,"INSERT INTO tracks(id,alt) VALUES(?1,?2) "
             "ON CONFLICT(id) DO UPDATE SET alt=excluded.alt WHERE ?3=0 OR tracks.alt IS NULL")){
             closeUnlocked();return false;
@@ -48,7 +52,7 @@ class Database {
     }
     bool prepare(sqlite3_stmt*& s,const char* sql){return sqlite3_prepare_v2(db_,sql,-1,&s,nullptr)==SQLITE_OK;}
     void closeUnlocked(){
-        for(auto** s:{&read_,&meta_,&energy_,&tempo_}){sqlite3_finalize(*s);*s=nullptr;}
+        for(auto** s:{&read_,&meta_,&energy_,&tempo_,&v4_}){sqlite3_finalize(*s);*s=nullptr;}
         if(db_) sqlite3_close(db_);
         db_=nullptr;
     }
@@ -79,6 +83,9 @@ public:
         number(read_,1,id);
         const int rc=sqlite3_step(read_);
         if(rc==SQLITE_ROW){
+            if(sqlite3_column_type(read_,11)!=SQLITE_NULL){
+                row.v4Score=sqlite3_column_double(read_,10);row.v4Promo=sqlite3_column_int(read_,11);
+            }
             row.hasMeta=sqlite3_column_type(read_,0)!=SQLITE_NULL;
             row.hasEnergy=sqlite3_column_type(read_,4)!=SQLITE_NULL;
             row.hasTempo=sqlite3_column_type(read_,9)!=SQLITE_NULL;
@@ -97,6 +104,13 @@ public:
         number(meta_,1,id);number(meta_,2,stamp.size);number(meta_,3,stamp.modified);
         sqlite3_bind_int(meta_,4,key);sqlite3_bind_int(meta_,5,bpm);sqlite3_bind_int(meta_,6,import);
         return commit(meta_);
+    }
+    bool writeV4(uint64_t id,Stamp stamp,double raw,unsigned valid,double score,int promotion){
+        std::lock_guard<std::mutex> lock(mutex_);if(!v4_)return false;
+        number(v4_,1,id);number(v4_,2,stamp.size);number(v4_,3,stamp.modified);
+        sqlite3_bind_double(v4_,4,raw);number(v4_,5,valid);
+        sqlite3_bind_double(v4_,6,score);sqlite3_bind_int(v4_,7,promotion);
+        return commit(v4_);
     }
     bool writeEnergy(uint64_t id,Stamp stamp,double score,uint32_t version,uint32_t valid,bool import=false){
         std::lock_guard<std::mutex> lock(mutex_);if(!energy_)return false;

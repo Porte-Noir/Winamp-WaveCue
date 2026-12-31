@@ -156,6 +156,7 @@ std::wstring g_cacheDir;
 wavecue::cache::Database g_metadataDb;
 bool g_legacyCache=false;
 std::wstring g_selectedPath;
+wavecue::lamps::Variant g_selectedV4,g_playingV4;
 unsigned char g_selectedK1=0,g_playingK1=0;
 std::optional<double> g_selectedEnergy,g_playingEnergy;
 int g_selectedMetaKey=-2,g_selectedMetaBpm=-2;
@@ -201,6 +202,7 @@ std::wstring g_status = L"Selectionnez un morceau dans la playlist de Winamp.";
 
 struct WaveData {
     bool energyDone=false;
+    wavecue::lamps::Variant variant;
     unsigned char k1=0;
     std::optional<double> energyScore;
     uint64_t duration_ms = 0;
@@ -457,7 +459,7 @@ constexpr int ID_PREVIEW_PAGE=1240, ID_PREVIEW_DEVICE=1241, ID_PREVIEW_VOLUME=12
 constexpr int ID_ACCEL=1245, ID_CONTROL=1246, ID_PROTECT_VOLUME=1247, ID_BLOCK_DOUBLE_CLICK=1248;
 constexpr int ID_BLOCK_ARROW_SEEK=1249;
 constexpr int ID_EARLY_PAGE=1259;
-constexpr int ID_PREF_OPEN_CACHE=1260,ID_PREF_TURBO_INDEX=1261;
+constexpr int ID_PREF_OPEN_CACHE=1260,ID_PREF_TURBO_INDEX=1261,ID_ENERGY_PROFILE=1262;
 constexpr int ID_TECH_PAGE=1250, ID_TIMING_FIRST=1251, ID_TIMING_APPLY=1257, ID_TIMING_RESET=1258;
 wavecue::WheelTiming wheelTiming;
 struct TimingField {
@@ -565,6 +567,8 @@ void LoadPreview() {
     auto setting=[&](const wchar_t* name,int fallback,int low,int high) {
         return std::clamp<int>(GetPrivateProfileIntW(L"Navigation",name,fallback,file.c_str()),low,high);
     };
+    const int mode=GetPrivateProfileIntW(L"Energy",L"Profile",1,file.c_str());
+    g_energyMode=mode==0?EnergyMode::V3:mode==2?EnergyMode::V4:EnergyMode::K1;
     loopModule=setting(L"LoopModule",0,0,1)!=0;
     accelerateWheel=setting(L"Acceleration",1,0,1)!=0;
     controlEnabled=setting(L"ControlAPI",0,0,1)!=0;
@@ -656,7 +660,8 @@ std::unique_ptr<Result> ProcessAnalysisTask(Task task,bool mfReady,int slot=-1) 
     task.doEnergy=task.doEnergy && g_energyEnabled.load();
     std::optional<double> previousEnergy;
     unsigned char previousK1=0;
-    bool energyCached=ReadEnergy(task,previousEnergy,&previousK1,task.doEnergy);
+    EnergyVariant previousV4;
+    bool energyCached=ReadEnergy(task,previousEnergy,&previousK1,task.doEnergy,&previousV4);
     if(energyCached)task.doEnergy=false;
     auto cachedWave = LoadCache(task);
     TurboDescribe(slot,task.path,L"Decoding / Key / Energy");
@@ -696,10 +701,11 @@ std::unique_ptr<Result> ProcessAnalysisTask(Task task,bool mfReady,int slot=-1) 
             result->wave->energyDone=true;
             result->wave->energyScore=previousEnergy;
             result->wave->k1=previousK1;
+            result->wave->variant=previousV4;
         }
         TurboDescribe(slot,task.path,L"Saving cache");
         if(task.doEnergy && result->wave->energyDone && TaskCurrent(task) && result->error.empty())
-            SaveEnergy(task,result->wave->energyScore,result->wave->k1);
+            SaveEnergy(task,result->wave->energyScore,result->wave->k1,result->wave->variant);
         result->wave->bpmDouble = ReadBpmChoice(task.path);
         if (TaskCurrent(task)) {
             if(task.index) {
@@ -1473,7 +1479,7 @@ void ChangeSelected(int index, const std::wstring& path) {
             ApplyAnalysisChoices(cacheTask);
             ReadTrackMetadata(cacheTask,g_selectedMetaKey,g_selectedMetaBpm);
             g_wave = LoadCache(cacheTask);
-            if(!g_wave)ReadEnergy(cacheTask,g_selectedEnergy,&g_selectedK1);
+            if(!g_wave)ReadEnergy(cacheTask,g_selectedEnergy,&g_selectedK1,false,&g_selectedV4);
         }
         if (g_wave) {
             Task probe{};
@@ -1722,7 +1728,7 @@ void PollWinamp() {
                     Task cacheTask{playPath, stamp, g_playGeneration.load(), true};
                     ReadTrackMetadata(cacheTask,g_playingMetaKey,g_playingMetaBpm);
                     g_playingWave = LoadCache(cacheTask);
-                    if(!g_playingWave)ReadEnergy(cacheTask,g_playingEnergy,&g_playingK1);
+                    if(!g_playingWave)ReadEnergy(cacheTask,g_playingEnergy,&g_playingK1,false,&g_playingV4);
                 }
             }
         }
@@ -2323,7 +2329,8 @@ void DrawMetadataOnlyBadges(HDC dc) {
     }
 }
 // Small, recessed lenses. Rasterize once and blit from memory on repaint.
-void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score,unsigned char promoted){
+void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score,unsigned char promoted,const EnergyVariant& variant){
+    wavecue::lamps::project(g_energyMode.load(),score,promoted,variant);
     const int value=wavecue::lamps::level(score,promoted);
     constexpr int side=15;
     static const auto lenses=[](){
@@ -2541,7 +2548,7 @@ void Paint(HWND hwnd) {
     Text(dc, g_playingPath.empty() ? L"Aucune lecture" : FileLabel(g_playingPath),
          playingFile, LCD, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER);
     DrawPlayingWave(dc);
-    DrawEnergyLamps(dc,g_playingPlot,g_playingWave?g_playingWave->energyScore:g_playingEnergy,g_playingWave?g_playingWave->k1:g_playingK1);
+    DrawEnergyLamps(dc,g_playingPlot,g_playingWave?g_playingWave->energyScore:g_playingEnergy,g_playingWave?g_playingWave->k1:g_playingK1,g_playingWave?g_playingWave->variant:g_playingV4);
     Line(dc, 22, 242, w - 22, 242, BORDER);
     RECT selectedLabel{22, 249, 174, 278};
     Text(dc, L"SELECTED TRACK", selectedLabel, SECTION_YELLOW, DT_SINGLELINE | DT_VCENTER);
@@ -2563,7 +2570,7 @@ void Paint(HWND hwnd) {
     }
     DrawDelaySlider(dc);
     DrawWave(dc);
-    DrawEnergyLamps(dc,g_plot,g_wave?g_wave->energyScore:g_selectedEnergy,g_wave?g_wave->k1:g_selectedK1);
+    DrawEnergyLamps(dc,g_plot,g_wave?g_wave->energyScore:g_selectedEnergy,g_wave?g_wave->k1:g_selectedK1,g_wave?g_wave->variant:g_selectedV4);
     const auto cursor=CurrentCursor();
     const bool showNav=g_wave && cursor.cue>=0;
     // Starting at NAV is not a seek. Keep this display fallback out of cue placement.
@@ -3505,6 +3512,17 @@ void ShowPropertiesPage(int page) {
             L"Warning: wheel routing or protection unavailable.",219,151,430,24);
         AddPrefControl(BS_OWNERDRAW|WS_TABSTOP,L"BUTTON",L"Open Cache Folder",
             219,197,200,28,ID_PREF_OPEN_CACHE);
+        AddPrefControl(SS_LEFT,L"STATIC",L"Energy profile",219,252,410,22);
+        HWND profileBox=AddPrefControl(CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,
+            L"COMBOBOX",L"",219,279,408,130,ID_ENERGY_PROFILE);
+        for(auto text:{L"V3 - Original score",L"K1 - V3 with promotions (default)",
+                       L"V4 - 75% correction + K1 (experimental)"})
+            SendMessageW(profileBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(text));
+        SendMessageW(profileBox,CB_SETCURSEL,static_cast<int>(g_energyMode.load()),0);
+        AddPrefControl(SS_LEFT,L"STATIC",
+            L"V4 uses K1 until indexed. Enable Analyze energy,\r\n"
+            L"then run Index Folder or Turbo once for older tracks.",
+            219,315,427,60);
     } else if(page==7) {
         AddPrefControl(SS_LEFT,L"STATIC",L"Early Cue-In",218,20,420,24);
         HWND early=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
@@ -3554,6 +3572,33 @@ LRESULT CALLBACK PropertiesWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARA
         if(id==ID_EARLY_PAGE) {ShowPropertiesPage(7);return 0;}
         if(id==ID_TECH_PAGE) {ShowPropertiesPage(6);return 0;}
         if(id==ID_PREF_TURBO_INDEX && HIWORD(wparam)==BN_CLICKED){TurboOpen();return 0;}
+        if(id==ID_ENERGY_PROFILE && HIWORD(wparam)==CBN_SELCHANGE){
+            HWND box=reinterpret_cast<HWND>(lparam);
+            const auto index=SendMessageW(box,CB_GETCURSEL,0,0);
+            if(index<0 || index>2 || index==static_cast<int>(g_energyMode.load()))return 0;
+            const bool busy=g_indexRunning.load() || g_turboActive.load() || wlJob || spSortJob || spDuplicateReview;
+            if(busy || !WritePrivateProfileStringW(L"Energy",L"Profile",std::to_wstring(index).c_str(),
+                                                    (g_dataDir+L"\\preview.ini").c_str())){
+                SendMessageW(box,CB_SETCURSEL,static_cast<int>(g_energyMode.load()),0);
+                MessageBoxW(hwnd,busy?L"Wait for indexing, searching or sorting to finish.":L"Could not save the profile.",
+                            L"WaveCue - Energy",MB_OK|MB_ICONINFORMATION);
+                return 0;
+            }
+            g_energyMode=static_cast<EnergyMode>(index);
+            ++g_energyRevision;
+            for(auto* list:{&spRows,&spUndo})for(auto& row:*list){
+                if(row.type || row.path.empty())continue;
+                FileStamp stamp{};
+                if(ReadFileStamp(row.path,stamp))
+                    ReadEnergy(Task{row.path,stamp},row.rawEnergy,&row.promotion);
+                else {row.rawEnergy.reset();row.promotion=0;}
+            }
+            SpRender();
+            wlCatalogReady=false;
+            if(wlWindow && IsWindow(wlWindow))WlRebuild();
+            if(g_hwnd)InvalidateRect(g_hwnd,nullptr,FALSE);
+            return 0;
+        }
         if(id==ID_PREF_OPEN_CACHE && HIWORD(wparam)==BN_CLICKED) {
             if(g_cacheDir.empty() || reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd,L"open",
                 g_cacheDir.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32) {
