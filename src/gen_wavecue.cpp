@@ -525,15 +525,12 @@ void ResetWheel() {
     wheelRemainder=0;
 }
 audition::Player previewPlayer;
-// Only one preview stream exists. Catalogue ownership stays on the UI thread.
-std::wstring cataloguePreviewPath;
-void WlPreviewChanged();
-void StopCataloguePreview() {
-    if(cataloguePreviewPath.empty())return;
-    cataloguePreviewPath.clear();
-    previewPlayer.stop();
-    WlPreviewChanged();
-}
+// Only one preview stream exists. List ownership stays on the UI thread.
+struct ListPreviewSession {
+    HWND owner=nullptr,list=nullptr;
+    std::wstring path;
+};
+ListPreviewSession listPreview;
 wavecue::CursorState CurrentCursor() {
     return wavecue::cursorState(g_mode==ModePreview,
         navigation.active(GetTickCount(),cursorTimeout)?navigation.position:-1,
@@ -553,11 +550,12 @@ void StopPreview(bool restoreOrigin=false) {
     if(previewDisplayActive && g_hwnd) KillTimer(g_hwnd,previewDisplayTimer);
     previewDisplayActive=false;
     // Playlist selection changes stop waveform audition only.
-    if(cataloguePreviewPath.empty())previewPlayer.stop();
+    if(!listPreview.owner)previewPlayer.stop();
     if(g_mode==ModePreview) g_mode=ModeNone;
     if(restoreOrigin && origin>=0 && g_wave)
         navigation=wavecue::previewStoppedCursor({origin,-1},PlotDuration(),GetTickCount());
 }
+#include "list_preview.inc"
 void SavePreview() {
     const auto file=g_dataDir+L"\\preview.ini";
     if(!WritePrivateProfileStringW(L"Navigation",L"BlockPlaylistDoubleClick",blockPlaylistDoubleClick?L"1":L"0",file.c_str()) ||
@@ -2036,13 +2034,13 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         threadMiddleDown=false;
         holds.leave(g_playingPath);
         loopRun.hold=false;
-        StopCataloguePreview();
+        StopListPreview();
         StopPreview();
         ShowWindow(hwnd, SW_HIDE);
         return 0;
     case WM_DESTROY:
         threadMiddleDown=false;
-        StopCataloguePreview();
+        StopListPreview();
         StopPreview();
         KillTimer(hwnd,loopTimer);
         KillTimer(hwnd, TIMER_POLL);
@@ -2156,7 +2154,7 @@ static void PluginQuit() {
     holds={};
     threadMiddleDown=false;
     if(wheelHook) { UnhookWindowsHookEx(wheelHook); wheelHook=nullptr; }
-    StopCataloguePreview();
+    StopListPreview();
     previewPlayer.shutdown();
     RemoveCueOutputGate();
     if (g_winampSubclassInstalled && g_winamp && IsWindow(g_winamp)) {

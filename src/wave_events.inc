@@ -25,7 +25,7 @@ LRESULT OnWaveTogglePreview(HWND hwnd, UINT message, LPARAM lparam) {
         const auto target=navigation.position;
         ResetWheel();
         ClearMarker();
-        StopCataloguePreview();
+        StopListPreview();
         g_mode=ModePreview;
         previewFromNav=true;
         previewOriginMs=target;
@@ -58,7 +58,7 @@ LRESULT OnWaveMouseWheel(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) 
             return 0;
         }
         ClearMarker();
-        StopCataloguePreview();
+        StopListPreview();
         g_mode=ModePreview;
         if(!g_wave) {
             // Audition immediately while the selected waveform is being built.

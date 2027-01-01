@@ -115,7 +115,7 @@ bool HandleInputPreference(HWND hwnd, int id, WPARAM wparam, LPARAM lparam) {
         if(id==ID_WHEEL_STEP) wheelIndex=std::clamp<int>(int(idx),0,wheelLast);
         else if(id==ID_PREVIEW_VOLUME) previewPlayer.volume=std::clamp<int>(int(idx)*5,0,100);
         else {
-            StopCataloguePreview();
+            StopListPreview();
             StopPreview();
             const auto key=SendMessageW(combo,CB_GETITEMDATA,idx,0);
             previewEndpoint=idx>0 && key>=0 && size_t(key)<previewDevices.size()?

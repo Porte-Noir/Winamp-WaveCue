@@ -6,11 +6,15 @@ constexpr int SP_IMPORT=3101, SP_SORT=3102, SP_SORT_SEL=3103, SP_UP=3104,
  SP_DOWN=3105, SP_REMOVE=3106, SP_PLUS2=3107, SP_MINUS2=3108,
  SP_PLUS7=3109, SP_MINUS7=3110, SP_END=3111, SP_UNDO=3112,
  SP_FIND=3113, SP_EXPORT=3114, SP_GOOFY=3115, SP_SMOOTH=3116, SP_LIVE=3117;
-constexpr int SP_LIST=3190;
+constexpr int SP_LIST=3190, SP_PREVIEW_COL=8;
 using wavecue::sort::PlannerRow;
 using wavecue::sort::SpNumber;
 using wavecue::sort::SpKey;
-HWND spWindow=nullptr, spList=nullptr, spTrackNumber=nullptr;
+HWND spWindow=nullptr, spList=nullptr, spTrackNumber=nullptr,spHint=nullptr;
+HIMAGELIST spPreviewIcons=nullptr;
+bool spPreviewPressed=false;
+constexpr const wchar_t* spHintText=
+    L"Click Target to cycle Low / Medium / High / clear. Targets take priority; locks and manual jumps are preserved.";
 constexpr UINT_PTR SP_NUMBER_TIMER=3192;
 std::vector<PlannerRow> spRows, spUndo;
 std::vector<int> spTargets,spPriorTargets;
@@ -152,6 +156,29 @@ std::wstring SpBreakStatus(int index) {
         ? L"BREAK OK" : L"BREAK !";
 }
 void SpUpdateTrackNumber();
+bool SpPreviewRow(int row) {
+    return row>=0 && row<int(spRows.size()) && !spRows[row].type &&
+        !spRows[row].path.empty() && spRows[row].path.find(L"://")==std::wstring::npos;
+}
+void SpPreviewIcon(HDC dc,int row) {
+    if(!SpPreviewRow(row))return;
+    RECT cell{};
+    if(!ListView_GetSubItemRect(spList,row,SP_PREVIEW_COL,LVIR_BOUNDS,&cell))return;
+    const int saved=SaveDC(dc);
+    if(!saved)return;
+    IntersectClipRect(dc,cell.left,cell.top,cell.right,cell.bottom);
+    const bool playing=ListPreviewPlaying(spWindow,spRows[row].path);
+    int width=0,height=0;
+    if(spPreviewIcons && ImageList_GetIconSize(spPreviewIcons,&width,&height)){
+        const int x=cell.left+(cell.right-cell.left-width)/2;
+        const int y=cell.top+(cell.bottom-cell.top-height)/2;
+        ImageList_Draw(spPreviewIcons,playing?1:0,dc,x,y,ILD_TRANSPARENT);
+    } else {
+        SetTextColor(dc,RGB(0,219,0));SetBkMode(dc,TRANSPARENT);
+        DrawTextW(dc,playing?L"■":L"▶",1,&cell,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    }
+    RestoreDC(dc,saved);
+}
 // Target and Energy share the track color. Keep the level for warning placement.
 struct SpCellColors {
     COLORREF row;
@@ -223,6 +250,12 @@ void SpRender(int focus=-1,bool followMove=false) {
     // ListView_DeleteAllItems resets its scroll position. Remember the
     // visible region before rebuilding so edits do not jump the viewport.
     if(spRendering) return;
+    // Moving, locking or retargeting the same track must not change playback.
+    // If the auditioned path was removed, stop rather than leave hidden audio.
+    if(spWindow && listPreview.owner==spWindow &&
+       std::none_of(spRows.begin(),spRows.end(),[](const PlannerRow& row){
+           return !row.type && _wcsicmp(row.path.c_str(),listPreview.path.c_str())==0;
+       }))StopListPreview(spWindow);
     spRendering=true;
     SpLevels();
     const int previousTop=ListView_GetTopIndex(spList);
@@ -243,6 +276,7 @@ void SpRender(int focus=-1,bool followMove=false) {
         LVITEMW item{};
         item.mask=LVIF_TEXT; item.iItem=i; item.pszText=const_cast<wchar_t*>(title.c_str());
         ListView_InsertItem(spList,&item);
+        ListView_SetItemText(spList,i,SP_PREVIEW_COL,const_cast<wchar_t*>(L""));
         // Count real playlist entries only; planner-only markers have no track number.
         // Keep the ListView index separate for editing, selection and sorting.
         std::wstring n=row.type==0?std::to_wstring(++trackNumber):L"";
@@ -537,6 +571,7 @@ HWND spProgress=nullptr;
 constexpr UINT_PTR SP_SORT_TIMER=3193;
 constexpr int SP_PROGRESS=3194;
 void SpBusy(bool busy) {
+    if(busy && spWindow)StopListPreview(spWindow);
     for(int id:{SP_IMPORT,SP_SORT,SP_SORT_SEL,SP_UNDO,SP_GOOFY,SP_SMOOTH,SP_LIVE,
                 SP_EXPORT,SP_UP,SP_DOWN,SP_REMOVE,SP_PLUS2,SP_MINUS2,SP_PLUS7,SP_MINUS7,SP_END,SP_LIST})
         EnableWindow(GetDlgItem(spWindow,id),!busy);
@@ -635,15 +670,42 @@ void SpSort(bool selectionOnly){
     }
 }
 
+void SpTogglePreview(int row) {
+    if(spSortJob || spDuplicateReview || spRendering || !SpPreviewRow(row))return;
+    const auto action=ToggleListPreview(spWindow,spList,spRows[row].path);
+    const auto* error=ListPreviewStartError(action);
+    if(spHint)SetWindowTextW(spHint,error?error:spHintText);
+}
+void SpPollPreview() {
+    if(const auto state=PollListPreview(spWindow))
+        if(const auto* error=ListPreviewResultError(*state))
+            if(spHint)SetWindowTextW(spHint,error);
+}
 LRESULT CALLBACK SpListKeyboard(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
                                   UINT_PTR id,DWORD_PTR) {
+    if(msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK){
+        spPreviewPressed=false;
+        const int row=ListPreviewHitRow(hwnd,SP_PREVIEW_COL,POINT{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+        if(SpPreviewRow(row)){
+            // The preview button must not start a drag or toggle track locks.
+            spPreviewPressed=true;SpTogglePreview(row);return 0;
+        }
+    }
+    if(msg==WM_LBUTTONUP && spPreviewPressed){spPreviewPressed=false;return 0;}
     if(msg==WM_KEYDOWN && wp=='A' && (GetKeyState(VK_CONTROL)&0x8000)) {
         for(int i=0;i<(int)spRows.size();++i)
             ListView_SetItemState(hwnd,i,LVIS_SELECTED,LVIS_SELECTED);
         return 0;
     }
     if(msg==WM_NCDESTROY) RemoveWindowSubclass(hwnd,SpListKeyboard,id);
-    return DefSubclassProc(hwnd,msg,wp,lp);
+    const LRESULT result=DefSubclassProc(hwnd,msg,wp,lp);
+    // Repaint the custom glyphs after native scrolls without changing the
+    // planner's established double-buffered drawing or selection behavior.
+    if((msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL || msg==WM_VSCROLL ||
+        msg==WM_HSCROLL || msg==LVM_SCROLL || msg==LVM_ENSUREVISIBLE ||
+        msg==WM_KEYDOWN) && IsWindowVisible(hwnd))
+        InvalidateRect(hwnd,nullptr,FALSE);
+    return result;
 }
 bool SpExportPathAvailable(const std::wstring& path) {
     if(path.empty()) return false;
@@ -824,17 +886,18 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         ListView_SetTextBkColor(spList,RGB(0,0,0));
         ListView_SetTextColor(spList,RGB(199,213,200));
         SetWindowSubclass(spList,SpListKeyboard,1,0);
-        const wchar_t* labels[]={L"Track",L"#",L"BPM",L"Camelot",L"Transition",L"Lock",L"Target",L"Energy"};
-        const int widths[]={345,43,65,83,120,90,79,71};
-        for(int j=0;j<8;++j) {
+        spPreviewIcons=CreateListPreviewIcons(spList);
+        const wchar_t* labels[]={L"Track",L"#",L"BPM",L"Camelot",L"Transition",L"Lock",L"Target",L"Energy",L""};
+        const int widths[]={345-listPreviewColumnWidth,43,65,83,120,90,79,71,listPreviewColumnWidth};
+        for(int j=0;j<9;++j) {
             LVCOLUMNW c{}; c.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             c.pszText=const_cast<wchar_t*>(labels[j]);c.cx=widths[j];c.iSubItem=j;
             ListView_InsertColumn(spList,j,&c);
         }
         // Visual order only: preserve the logical subitem IDs for Target,
         // Lock, energy warnings and row editing.
-        int order[]={1,0,6,7,2,3,4,5};
-        ListView_SetColumnOrderArray(spList,8,order);
+        int order[]={1,SP_PREVIEW_COL,0,6,7,2,3,4,5};
+        ListView_SetColumnOrderArray(spList,9,order);
         // Match WaveCue's existing UI typeface and size, changing weight only.
         HFONT baseFont=g_font?g_font:(HFONT)GetStockObject(DEFAULT_GUI_FONT);
         LOGFONTW boldStyle{};
@@ -880,12 +943,20 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         SpAddButton(hwnd,SP_PLUS7,L"+7",389,545,58);
         SpAddButton(hwnd,SP_MINUS7,L"-7",452,545,58);
         SpAddButton(hwnd,SP_END,L"End of Playlist",520,545,137);
-        HWND hint=CreateWindowExW(0,L"STATIC",
-          L"Click Target to cycle Low / Medium / High / clear. Targets take priority; locks and manual jumps are preserved.",
+        spHint=CreateWindowExW(0,L"STATIC",spHintText,
           WS_CHILD|WS_VISIBLE,12,584,905,23,hwnd,nullptr,g_plugin.hDllInstance,nullptr);
-        if(hint&&g_font)SendMessageW(hint,WM_SETFONT,(WPARAM)g_font,TRUE);
+        if(spHint&&g_font)SendMessageW(spHint,WM_SETFONT,(WPARAM)g_font,TRUE);
         return 0;
     }
+    case WM_ACTIVATE:
+        if(LOWORD(wp)==WA_INACTIVE || HIWORD(wp))StopListPreview(hwnd);
+        break;
+    case WM_SHOWWINDOW:
+        if(!wp)StopListPreview(hwnd);
+        break;
+    case WM_SIZE:
+        if(wp==SIZE_MINIMIZED)StopListPreview(hwnd);
+        break;
     case WM_MOUSEWHEEL: {
         // On Windows 7 the wheel follows keyboard focus. A button or the
         // background can own it even after the list scrollbar was dragged.
@@ -902,6 +973,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(wp==SP_PROGRESS){SpPaintProgress(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE;}
         break;
     case WM_TIMER:
+        if(wp==listPreviewTimer){SpPollPreview();return 0;}
         if(wp==SP_SORT_TIMER){
             if(spSortJob){
                 if(spSortJob->done.load())SpFinishSort();
@@ -995,7 +1067,7 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             }
             if(hdr->code==NM_DBLCLK) {
                 auto* hit=reinterpret_cast<NMITEMACTIVATE*>(lp);
-                if(hit->iSubItem!=6 && hit->iItem>=0&&hit->iItem<(int)spRows.size() && !SpLiveAnchor(hit->iItem)) {
+                if(hit->iSubItem!=6 && hit->iSubItem!=SP_PREVIEW_COL && hit->iItem>=0&&hit->iItem<(int)spRows.size() && !SpLiveAnchor(hit->iItem)) {
                     SpSnapshot();spRows[hit->iItem].locked=!spRows[hit->iItem].locked;
                     SpRender(hit->iItem);
                 } return 0;
@@ -1014,8 +1086,10 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 }
                 if(draw->nmcd.dwDrawStage==CDDS_ITEMPOSTPAINT) {
                     const auto i=draw->nmcd.dwItemSpec;
-                    if(i<spCellColors.size() && spCellColors[i].warning)
-                        SpWarningIcon(draw->nmcd.hdc,(int)i);
+                    if(i<spCellColors.size()){
+                        SpPreviewIcon(draw->nmcd.hdc,(int)i);
+                        if(spCellColors[i].warning)SpWarningIcon(draw->nmcd.hdc,(int)i);
+                    }
                     return CDRF_DODEFAULT;
                 }
             }
@@ -1032,8 +1106,11 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 ListView_SetItemState(spList,i,LVIS_SELECTED,LVIS_SELECTED);
             return 0;
         } break;
-    case WM_CLOSE:if(spSortJob)spSortJob->progress.cancel=true;spDragFrom=-1; if(GetCapture()==hwnd)ReleaseCapture();ShowWindow(hwnd,SW_HIDE);return 0;
+    case WM_CLOSE:StopListPreview(hwnd);if(spSortJob)spSortJob->progress.cancel=true;spDragFrom=-1; if(GetCapture()==hwnd)ReleaseCapture();ShowWindow(hwnd,SW_HIDE);return 0;
     case WM_DESTROY:
+        StopListPreview(hwnd);KillTimer(hwnd,listPreviewTimer);
+        if(spPreviewIcons){ImageList_Destroy(spPreviewIcons);spPreviewIcons=nullptr;}
+        spPreviewPressed=false;spHint=nullptr;
         KillTimer(hwnd,SP_SORT_TIMER);SpStopSort();spProgress=nullptr;
         KillTimer(hwnd,SP_NUMBER_TIMER);
         // Detach the owned font before destroying it.
