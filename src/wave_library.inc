@@ -63,28 +63,30 @@ void WlTogglePreview(int row);
 // Native small images are transparent and follow the list's item redraw, so
 // the icon does not depend on a symbol font being installed on Windows 7.
 HIMAGELIST WlCreatePreviewIcons() {
-    constexpr int size=12;
+    // The native report list leaves a small leading inset before its image.
+    // Use a wider transparent canvas to balance the margins in the 24px column.
+    constexpr int iconWidth=16,iconHeight=14;
     const COLORREF mask=RGB(255,0,255);
-    HIMAGELIST images=ImageList_Create(size,size,ILC_COLOR24|ILC_MASK,2,0);
+    HIMAGELIST images=ImageList_Create(iconWidth,iconHeight,ILC_COLOR24|ILC_MASK,2,0);
     HDC screen=GetDC(wlList);
     HDC dc=screen?CreateCompatibleDC(screen):nullptr;
-    HBITMAP bitmap=screen?CreateCompatibleBitmap(screen,size,size):nullptr;
+    HBITMAP bitmap=screen?CreateCompatibleBitmap(screen,iconWidth,iconHeight):nullptr;
     HBRUSH background=CreateSolidBrush(mask),green=CreateSolidBrush(RGB(0,219,0));
     bool ok=images && dc && bitmap && background && green;
     if(ok){
         HGDIOBJ oldBitmap=SelectObject(dc,bitmap);
         HGDIOBJ oldBrush=SelectObject(dc,green);
         HGDIOBJ oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
-        RECT area{0,0,size,size};
+        RECT area{0,0,iconWidth,iconHeight};
         FillRect(dc,&area,background);
-        POINT triangle[]={{3,2},{10,6},{3,10}};
+        POINT triangle[]={{3,2},{13,7},{3,12}};
         Polygon(dc,triangle,3);
         // Deselect before copying the bitmap into the image list.
         SelectObject(dc,oldBitmap);
         ok=ImageList_AddMasked(images,bitmap,mask)==0;
         SelectObject(dc,bitmap);
         FillRect(dc,&area,background);
-        RECT square{3,3,10,10};
+        RECT square{3,2,13,12};
         FillRect(dc,&square,green);
         SelectObject(dc,oldBitmap);
         if(ok)ok=ImageList_AddMasked(images,bitmap,mask)==1;
