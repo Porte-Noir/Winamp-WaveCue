@@ -1,26 +1,28 @@
 # WaveCue — modern DJ tools and waveform plugin for classic Winamp
 
-[![Download RC3](https://img.shields.io/badge/Download-RC3-24834b?style=for-the-badge)](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc3/WaveCue-v1.0.0-rc3-win32.zip)
+[![Download RC4](https://img.shields.io/badge/Download-RC4-24834b?style=for-the-badge)](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc4/WaveCue-v1.0.0-rc4-win32.zip)
 [![Download Beta](https://img.shields.io/badge/Download-Beta-e6aa26?style=for-the-badge)](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/wavecue-beta/WaveCue-v1.0.0-beta-win32.zip)
 
 **Classic Winamp 5.x · Windows · 32-bit plugin**
 
-[RC3 release notes](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc3) · [Matching source](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc3/WaveCue-v1.0.0-rc3-source.zip) · [Checksums](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc3/SHA256SUMS.txt) · [Previous RC2](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc2)
+[RC4 release notes](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc4) · [Matching source](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc4/WaveCue-v1.0.0-rc4-source.zip) · [Checksums](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc4/SHA256SUMS.txt) · [Previous RC3](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc3)
 
 WaveCue is a free, open-source General Purpose plug-in for classic Winamp. Prepare cue points, audition tracks on headphones, search a local collection and arrange a DJ set by key, BPM and energy. The waveform windows, Wave Catalogue and Set Planner share one DLL.
 
-## What's new in RC3
+## What's new in RC4
 
-- **[Energy V3](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/ENERGY_ANALYSIS.md)** measures perceived intensity on your computer. Search the catalogue by energy, set a target for a position in a set or enable Smooth to bridge abrupt changes.
-- **[Live mode](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/SET_PLANNER_LIVE.md)** keeps the current track locked while you arrange the rest of the queue. Export Live replaces the playlist with the current track and your planned sequence after confirmation.
-- **Wave Catalogue** adds a resizable window, cancellable searches and multi-track transfers. Use Ctrl+click or Shift+click, then **Add to Planner**.
-- **[Navigation and links](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/CONTROL_API.md)** add silent wheel navigation, middle-button audition, LOOP, JUMP and HOLD. [Early Cue-In](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/EARLY_CUE_IN.md) has a dedicated diagnostics page.
+- [Energy profiles](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/ENERGY_ANALYSIS.md) share one analysis pass. Choose V3, K1 (default) or experimental V4 under **Technical**.
+- [Turbo Index](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/TURBO_INDEX.md) runs two, four or eight workers while playback is stopped. SQLite stores analysis metadata locally.
+- Set Planner checks duplicate filenames and improves Smooth and Goofy sorting. The catalogue shows five energy levels while the planner retains three relative levels.
+- Middle-click toggles headphone preview. Mouse navigation stays local to Winamp.
 
-RC3 is the recommended release candidate. The separate Beta download follows the beta branch. WaveCue is an independent community project with no affiliation to Winamp.
+See the [RC4 notes](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/RELEASE_NOTES_RC4.md) for installation, changes and limitations.
+
+RC4 is the recommended release candidate. The separate Beta download follows the beta branch. WaveCue is an independent community project with no affiliation to Winamp.
 
 ## How Porte-Noir developed Energy V3
 
-RC3 is the first WaveCue release candidate to include energy analysis. It grew out of a decision Porte-Noir already made by ear when planning a set. **Which of these two tracks feels more intense?** Getting that order right matters most when a quiet passage leads into a peak.
+RC3 was the first WaveCue release candidate to include energy analysis. It grew out of a decision Porte-Noir already made by ear when planning a set. **Which of these two tracks feels more intense?** Getting that order right matters most when a quiet passage leads into a peak.
 
 Porte-Noir started with 200 tracks and made 490 decisive, non-repeated listening choices. The first model measured attacks, the balance of bass and treble, and sound density. The second added ten measurements, including how the spectrum changes over time and what happens during the loudest 15 seconds. V3 blends the two models and keeps BPM separate.
 
@@ -43,7 +45,7 @@ On 58 decisive comparisons held back for evaluation, V3 matched 47 choices. Two 
 
 Performance mattered too. On the same 12 tracks, optimizing the FFT brought average research benchmark time from 8.17 to 1.26 seconds per track. Actual scan time in Winamp depends on the decoder, hardware and cache.
 
-[Read the analysis methods, listening results and limitations](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/ENERGY_ANALYSIS.md)
+[Read the analysis methods, listening results and limitations](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/ENERGY_ANALYSIS.md)
 
 ## Screenshots
 
@@ -63,13 +65,13 @@ These earlier screenshots illustrate the layout. RC3 adds energy indicators and 
 
 ## Download and install
 
-1. Download the **RC3 Win32 ZIP** above.
+1. Download the **RC4 Win32 ZIP** above.
 2. Close Winamp completely.
 3. Extract **gen_wavecue.dll** to the Winamp Plugins folder (commonly C:\Program Files (x86)\Winamp\Plugins\), replacing an older WaveCue DLL if necessary.
 4. Restart Winamp. Find the plugin under **Options > Preferences > Plug-ins > General Purpose**.
 5. Open **Set Planner** from WaveCue's preferences. It is built into the same DLL.
 
-See [INSTALL.md](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/INSTALL.md) for updating, removing and troubleshooting.
+See [INSTALL.md](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/INSTALL.md) for updating, removing and troubleshooting.
 
 ## What does WaveCue add to Winamp?
 
@@ -86,14 +88,14 @@ WaveCue keeps the familiar Winamp interface and playlist workflow while adding p
 - Use the wheel to move the green cue cursor silently. Hold the middle button to audition, or use Shift+wheel for headphone preview.
 - Set LINK IN and LINK OUT to loop backwards or jump forwards. AUTO triggers once. HOLD repeats the action on each crossing.
 - Technical preferences can block wheel volume changes, playlist double-click playback and left/right arrow seeking.
-- The local [Control API](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/CONTROL_API.md) is off by default. Enable it only for trusted desktop tools. Mouse navigation works independently.
+- The local [Control API](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/CONTROL_API.md) is off by default. Enable it only for trusted desktop tools. Mouse navigation works independently.
 - On-demand playlist duration estimate using saved cue points and compatible DirectSound crossfade/buffer settings
-- Optional Early Cue-In for compatible local decoder and DirectSound combinations — [diagnostics and maintenance](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/EARLY_CUE_IN.md)
+- Optional Early Cue-In for compatible local decoder and DirectSound combinations — [diagnostics and maintenance](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/EARLY_CUE_IN.md)
 - Playback waveform loading remains independent of rapid selection changes
 
 ## Set Planner features
 
-[Experimental Live mode](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/SET_PLANNER_LIVE.md) keeps the active Winamp occurrence locked while arranging the rest of the set.
+[Experimental Live mode](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/SET_PLANNER_LIVE.md) keeps the active Winamp occurrence locked while arranging the rest of the set.
 
 - Import Winamp playlists without changing playback
 - Sort all or selected tracks by harmonic transitions
@@ -133,15 +135,15 @@ The project was developed by a French-speaking creator and includes several Fren
 
 ## License and corresponding source
 
-The **combined plugin DLL is distributed under GNU GPL version 3**, because GPL-licensed components are statically linked: see [LICENSE](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/LICENSE). WaveCue-originated code previously carried MIT terms, preserved in [LICENSES/MIT-WaveCue-original.txt](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/LICENSES/MIT-WaveCue-original.txt). Third-party licensing and attribution: [THIRD_PARTY_NOTICES.md](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/THIRD_PARTY_NOTICES.md).
+The **combined plugin DLL is distributed under GNU GPL version 3**, because GPL-licensed components are statically linked: see [LICENSE](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/LICENSE). WaveCue-originated code previously carried MIT terms, preserved in [LICENSES/MIT-WaveCue-original.txt](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/LICENSES/MIT-WaveCue-original.txt). Third-party licensing and attribution: [THIRD_PARTY_NOTICES.md](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/THIRD_PARTY_NOTICES.md).
 
-Every official binary ZIP is accompanied by a **matching corresponding-source ZIP** with libraries, build scripts and source. See [docs/SOURCE_BUILD.md](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/SOURCE_BUILD.md). Source for the generated binary is available for download alongside the executable.
+Every official binary ZIP is accompanied by a **matching corresponding-source ZIP** with libraries, build scripts and source. See [docs/SOURCE_BUILD.md](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/SOURCE_BUILD.md). Source for the generated binary is available for download alongside the executable.
 
 ### WaveCue Energy V3 attribution
 
 > WaveCue Energy V3 — Original concept, research and perceptual calibration by Porte-Noir (2026).
 
-Under section 7(b) of the [GNU GPLv3](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/LICENSE), when distributing copies or modified versions containing Porte-Noir’s contributions to [hybrid.hpp](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/src/hybrid.hpp) or [energy_probe.hpp](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/src/energy_probe.hpp), preserve this credit in the corresponding source. This term applies only to those contributions. It requires no splash screen or in-app credit.
+Under section 7(b) of the [GNU GPLv3](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/LICENSE), when distributing copies or modified versions containing Porte-Noir’s contributions to [hybrid.hpp](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/src/hybrid.hpp) or [energy_probe.hpp](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/src/energy_probe.hpp), preserve this credit in the corresponding source. This term applies only to those contributions. It requires no splash screen or in-app credit.
 
 ## Credits
 
@@ -150,13 +152,14 @@ Under section 7(b) of the [GNU GPLv3](https://github.com/Porte-Noir/Winamp-WaveC
 
 For WaveCue Energy V3, Poe (OpenAI’s ChatGPT) assisted with data analysis, simulations and implementation.
 
-Read [the story behind WaveCue](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/PROJECT_HISTORY.md).
+Read [the story behind WaveCue](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/PROJECT_HISTORY.md).
 
 ## Version history
 
-- [RC3 release notes](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/RELEASE_NOTES_RC3.md) · [Changes since RC2](https://github.com/Porte-Noir/Winamp-WaveCue/compare/v1.0.0-rc2...v1.0.0-rc3)
-- [RC2 release notes](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/RELEASE_NOTES_RC2.md)
-- [RC3 source tree](https://github.com/Porte-Noir/Winamp-WaveCue/tree/v1.0.0-rc3) · [Build instructions](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc3/docs/SOURCE_BUILD.md)
+- [RC4 release notes](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc4) · [Changes since RC3](https://github.com/Porte-Noir/Winamp-WaveCue/compare/v1.0.0-rc3...v1.0.0-rc4)
+- [RC3 release notes](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/RELEASE_NOTES_RC3.md) · [Changes since RC2](https://github.com/Porte-Noir/Winamp-WaveCue/compare/v1.0.0-rc2...v1.0.0-rc3)
+- [RC2 release notes](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/RELEASE_NOTES_RC2.md)
+- [RC4 source tree](https://github.com/Porte-Noir/Winamp-WaveCue/tree/v1.0.0-rc4) · [Build instructions](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/SOURCE_BUILD.md)
 
 ## More information
 
