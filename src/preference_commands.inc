@@ -14,6 +14,11 @@ bool HandleNavigationPreference(HWND hwnd, int id, WPARAM wparam) {
 }
 
 bool HandleTechnicalPreference(HWND hwnd, int id, WPARAM wparam, LPARAM lparam) {
+    if(id==ID_TEST_GLOBAL_MOUSE && HIWORD(wparam)==BN_CLICKED && lparam) {
+        testGlobalMouse=SendMessageW(reinterpret_cast<HWND>(lparam),BM_GETCHECK,0,0)==BST_CHECKED;
+        UpdateMouseRouting(NavigationForeground());
+        return true;
+    }
     if(id==ID_ENERGY_PROFILE && HIWORD(wparam)==CBN_SELCHANGE){
         HWND box=reinterpret_cast<HWND>(lparam);
         const auto index=SendMessageW(box,CB_GETCURSEL,0,0);

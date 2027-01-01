@@ -199,6 +199,9 @@ void BuildTechnicalPage() {
         L"Enable local control API (experimental)",219,67,425,25,ID_CONTROL);
     SendMessageW(apiBox,BM_SETCHECK,controlEnabled?BST_CHECKED:BST_UNCHECKED,0);
     AddPrefControl(SS_LEFT,L"STATIC",L"Enable only on a trusted desktop.",237,98,408,24);
+    HWND mouseBox=AddPrefControl(BS_AUTOCHECKBOX|WS_TABSTOP,L"BUTTON",
+        L"Test global mouse hook (this session)",219,122,425,25,ID_TEST_GLOBAL_MOUSE);
+    SendMessageW(mouseBox,BM_SETCHECK,testGlobalMouse?BST_CHECKED:BST_UNCHECKED,0);
     AddPrefControl(SS_LEFT,L"STATIC",wheelHook && g_winampSubclassInstalled && playlistWindow?
         L"Winamp input routing available.":
         L"Warning: wheel routing or protection unavailable.",219,151,430,24);

@@ -57,15 +57,20 @@ LRESULT CALLBACK ForegroundMouseProc(int code, WPARAM event, LPARAM data) {
     return CallNextHookEx(foregroundMouseHook,code,event,data);
 }
 
+// Session-only diagnostic. Winamp's own message hook remains installed.
+constexpr int ID_TEST_GLOBAL_MOUSE = 1264;
+bool testGlobalMouse = false;
+
 void UpdateMouseRouting(bool enabled) {
-    if(enabled) {
+    if(enabled && testGlobalMouse) {
         if(!foregroundMouseHook)
             foregroundMouseHook=SetWindowsHookExW(WH_MOUSE_LL,ForegroundMouseProc,g_plugin.hDllInstance,0);
     } else {
         if(foregroundMouseHook) UnhookWindowsHookEx(foregroundMouseHook);
         foregroundMouseHook=nullptr;
         routedMiddleDown=false;
-        threadMiddleDown=false;
+        // A timer tick must not lose a locally consumed middle-button press.
+        if(!enabled) threadMiddleDown=false;
     }
 }
 
