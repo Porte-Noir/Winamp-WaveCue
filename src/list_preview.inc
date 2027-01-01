@@ -53,21 +53,21 @@ const wchar_t* ListPreviewResultError(audition::Result state) {
 }
 // Native small images are transparent and follow the list's item redraw, so
 // the icon does not depend on a symbol font being installed on Windows 7.
-HIMAGELIST CreateListPreviewIcons(HWND list) {
+HIMAGELIST CreateListPreviewIcons(HWND list,COLORREF inkColor=RGB(0,219,0)) {
     // The native report list leaves a small leading inset before its image.
     // Centre the same glyph in both 44px cells, allowing for the native inset.
     constexpr int iconWidth=listPreviewColumnWidth-8,iconHeight=14;
     constexpr int center=iconWidth/2;
-    const COLORREF mask=RGB(255,0,255);
+    const COLORREF mask=inkColor==RGB(255,0,255)?RGB(0,255,255):RGB(255,0,255);
     HIMAGELIST images=ImageList_Create(iconWidth,iconHeight,ILC_COLOR24|ILC_MASK,2,0);
     HDC screen=GetDC(list);
     HDC dc=screen?CreateCompatibleDC(screen):nullptr;
     HBITMAP bitmap=screen?CreateCompatibleBitmap(screen,iconWidth,iconHeight):nullptr;
-    HBRUSH background=CreateSolidBrush(mask),green=CreateSolidBrush(RGB(0,219,0));
-    bool ok=images && dc && bitmap && background && green;
+    HBRUSH background=CreateSolidBrush(mask),ink=CreateSolidBrush(inkColor);
+    bool ok=images && dc && bitmap && background && ink;
     if(ok){
         HGDIOBJ oldBitmap=SelectObject(dc,bitmap);
-        HGDIOBJ oldBrush=SelectObject(dc,green);
+        HGDIOBJ oldBrush=SelectObject(dc,ink);
         HGDIOBJ oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
         RECT area{0,0,iconWidth,iconHeight};
         FillRect(dc,&area,background);
@@ -79,13 +79,13 @@ HIMAGELIST CreateListPreviewIcons(HWND list) {
         SelectObject(dc,bitmap);
         FillRect(dc,&area,background);
         RECT square{center-5,2,center+5,12};
-        FillRect(dc,&square,green);
+        FillRect(dc,&square,ink);
         SelectObject(dc,oldBitmap);
         if(ok)ok=ImageList_AddMasked(images,bitmap,mask)==1;
         SelectObject(dc,oldBrush);SelectObject(dc,oldPen);
     }
     if(background)DeleteObject(background);
-    if(green)DeleteObject(green);
+    if(ink)DeleteObject(ink);
     if(bitmap)DeleteObject(bitmap);
     if(dc)DeleteDC(dc);
     if(screen)ReleaseDC(list,screen);

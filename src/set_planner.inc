@@ -12,6 +12,8 @@ using wavecue::sort::SpNumber;
 using wavecue::sort::SpKey;
 HWND spWindow=nullptr, spList=nullptr, spTrackNumber=nullptr,spHint=nullptr;
 bool spPreviewPressed=false;
+// Tiny masked Play/Stop pairs, one for each transition/lock color.
+std::vector<std::pair<COLORREF,HIMAGELIST>> spPreviewPalettes;
 constexpr const wchar_t* spHintText=
     L"Click Target to cycle Low / Medium / High / clear. Targets take priority; locks and manual jumps are preserved.";
 constexpr UINT_PTR SP_NUMBER_TIMER=3192;
@@ -159,6 +161,13 @@ bool SpPreviewRow(int row) {
     return row>=0 && row<int(spRows.size()) && !spRows[row].type &&
         !spRows[row].path.empty() && spRows[row].path.find(L"://")==std::wstring::npos;
 }
+HIMAGELIST SpPreviewPalette(COLORREF color) {
+    for(const auto& entry:spPreviewPalettes)
+        if(entry.first==color)return entry.second;
+    HIMAGELIST icons=CreateListPreviewIcons(spList,color);
+    spPreviewPalettes.emplace_back(color,icons);
+    return icons;
+}
 void SpPreviewIcon(HDC dc,int row,COLORREF color) {
     if(!SpPreviewRow(row))return;
     RECT cell{};
@@ -167,20 +176,17 @@ void SpPreviewIcon(HDC dc,int row,COLORREF color) {
     if(!saved)return;
     IntersectClipRect(dc,cell.left,cell.top,cell.right,cell.bottom);
     const bool playing=ListPreviewPlaying(spWindow,spRows[row].path);
-    // Same 10px triangle/square as the Catalogue, tinted with the
-    // planner's row text color rather than a fixed green image.
-    const int x=cell.left+(cell.right-cell.left)/2;
-    const int y=cell.top+(cell.bottom-cell.top)/2;
-    const HBRUSH brush=(HBRUSH)GetStockObject(DC_BRUSH);
-    SelectObject(dc,brush);
-    SelectObject(dc,GetStockObject(NULL_PEN));
-    SetDCBrushColor(dc,color);
-    if(playing){
-        RECT square{x-5,y-5,x+5,y+5};
-        FillRect(dc,&square,brush);
+    // Use the same masked bitmap path already validated in both tools.
+    // The GDI DC_BRUSH tint could render black on classic buffered ListViews.
+    int width=0,height=0;
+    HIMAGELIST icons=SpPreviewPalette(color);
+    if(icons && ImageList_GetIconSize(icons,&width,&height)){
+        const int x=cell.left+(cell.right-cell.left-width)/2;
+        const int y=cell.top+(cell.bottom-cell.top-height)/2;
+        ImageList_Draw(icons,playing?1:0,dc,x,y,ILD_TRANSPARENT);
     } else {
-        POINT triangle[]={{x-5,y-5},{x+5,y},{x-5,y+5}};
-        Polygon(dc,triangle,3);
+        SetTextColor(dc,color);SetBkMode(dc,TRANSPARENT);
+        DrawTextW(dc,playing?L"■":L"▶",1,&cell,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
     }
     RestoreDC(dc,saved);
 }
@@ -1097,10 +1103,13 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 if(draw->nmcd.dwDrawStage==CDDS_ITEMPOSTPAINT) {
                     const auto i=draw->nmcd.dwItemSpec;
                     if(i<spCellColors.size()){
-                        // The native selected row uses system highlight text,
-                        // which keeps the glyph legible on the selected skin color.
-                        const COLORREF previewColor=(draw->nmcd.uItemState&CDIS_SELECTED)?
-                            GetSysColor(COLOR_HIGHLIGHTTEXT):spCellColors[i].row;
+                        // Use the exact same palette as the row text. Only
+                        // substitute highlight text if the actual selected
+                        // row would otherwise hide the glyph on the highlight.
+                        COLORREF previewColor=spCellColors[i].row;
+                        if((ListView_GetItemState(spList,(int)i,LVIS_SELECTED)&LVIS_SELECTED) &&
+                           previewColor==GetSysColor(COLOR_HIGHLIGHT))
+                            previewColor=GetSysColor(COLOR_HIGHLIGHTTEXT);
                         SpPreviewIcon(draw->nmcd.hdc,(int)i,previewColor);
                         if(spCellColors[i].warning)SpWarningIcon(draw->nmcd.hdc,(int)i);
                     }
@@ -1123,6 +1132,8 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_CLOSE:StopListPreview(hwnd);if(spSortJob)spSortJob->progress.cancel=true;spDragFrom=-1; if(GetCapture()==hwnd)ReleaseCapture();ShowWindow(hwnd,SW_HIDE);return 0;
     case WM_DESTROY:
         StopListPreview(hwnd);KillTimer(hwnd,listPreviewTimer);
+        for(const auto& entry:spPreviewPalettes)if(entry.second)ImageList_Destroy(entry.second);
+        spPreviewPalettes.clear();
         spPreviewPressed=false;spHint=nullptr;
         KillTimer(hwnd,SP_SORT_TIMER);SpStopSort();spProgress=nullptr;
         KillTimer(hwnd,SP_NUMBER_TIMER);
