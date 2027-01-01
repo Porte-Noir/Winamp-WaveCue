@@ -208,5 +208,77 @@ int main(){
         extremes.push_back(bridge);
         smoothSort(extremes,goofy,true,{false,false,true,true,false,false,true,true},3);
     }
+    // Explicit targets are position requests, not a late harmonic tie-break.
+    // RC4 preferred two better harmonic transitions and ignored the High request.
+    auto targetSort=[](const std::vector<PlannerRow>& pool,const std::vector<int>& targets,
+                       const std::vector<bool>& mask,bool selectionOnly,bool goofy,bool smooth){
+        Progress p;
+        auto result=Compute(pool,targets,mask,selectionOnly,goofy,smooth,p);
+        assert(p.percent.load()==100 && result.size()==pool.size());
+        same_tracks(pool,result);
+        bool reserve=false;
+        for(size_t i=0;i<pool.size();++i){
+            reserve=reserve || pool[i].type==2;
+            if(reserve || pool[i].type || pool[i].locked || !mask[i])
+                assert(result[i].type==pool[i].type && result[i].originalIndex==pool[i].originalIndex);
+        }
+        return result;
+    };
+    auto low=row(1,L'A',1);low.level=1;
+    auto high=row(2,L'B',2);high.level=3;
+    auto fixed=row(1,L'A',0,true);fixed.level=1;
+    for(bool goofy:{false,true})for(bool smooth:{false,true}){
+        auto result=targetSort({fixed,low,high},{0,3,0},{true,true,true},false,goofy,smooth);
+        assert(result[1].level==3);
+    }
+    // Do not spend the only High before a later High target.
+    std::vector<PlannerRow> planned;
+    for(int i=0;i<12;++i){
+        auto r=row(1+i%4,L'A',i);r.level=i==0?3:1;planned.push_back(r);
+    }
+    std::vector<int> wishes(12,0);wishes[10]=3;
+    assert(targetSort(planned,wishes,std::vector<bool>(12,true),false,true,true)[10].level==3);
+    // A target may require exchanging songs across a locked position.
+    auto middle=row(6,L'A',3,true);middle.level=2;
+    for(bool goofy:{false,true})for(bool smooth:{false,true}){
+        auto result=targetSort({low,middle,high},{3,0,1},{true,true,true},false,goofy,smooth);
+        assert(result[0].level==3 && result[2].level==1);
+    }
+    // Selection and reserve are never sources of extra movable tracks.
+    auto reserveTrack=row(2,L'A',4);reserveTrack.level=3;
+    auto unselected=row(3,L'A',5);unselected.level=3;
+    auto divider=marker;divider.type=2;
+    auto resultTarget=targetSort({low,unselected,middle,divider,reserveTrack},
+        {3,0,0,0},{true,false,true,true,true},true,true,true);
+    assert(resultTarget[0].level==1);
+    // Protected manual jumps must win when a target conflicts.
+    auto exit=row(3,L'A',6);exit.level=1;
+    resultTarget=targetSort({fixed,marker,exit,high},{0,3,0},
+        {true,true,true,true},false,true,true);
+    auto targetCompact=SpCompactRows(resultTarget,{0,3,0});
+    assert(satisfied_break(targetCompact,identity(targetCompact.size()),1));
+    // If every requested slot is High but only one High is available,
+    // satisfy one exactly rather than using two approximate Mediums.
+    auto med=row(2,L'A',7);med.level=2;
+    auto med2=row(3,L'A',8);med2.level=2;
+    resultTarget=targetSort({med,med2,high},{3,3,0},{true,true,true},false,false,true);
+    assert(resultTarget[0].level==3 || resultTarget[1].level==3);
+    // A larger plan uses all available levels across many fixed anchors.
+    // The target pass must not run out of local-search budget before the tail.
+    std::vector<PlannerRow> abundant;
+    std::vector<int> manyTargets(120,0), freeLevels;
+    for(int i=0;i<120;++i){
+        auto r=row(i%12+1,i%4==0?L'B':L'A',i,i%11==0);
+        r.level=i<40?1:i<80?2:3;
+        if(!r.locked)freeLevels.push_back(r.level);
+        abundant.push_back(r);
+    }
+    size_t pos=0;
+    for(size_t i=0;i<abundant.size();++i)if(!abundant[i].locked)
+        manyTargets[i]=freeLevels[(pos++ + 40)%freeLevels.size()];
+    const auto arranged=targetSort(abundant,manyTargets,std::vector<bool>(120,true),false,true,true);
+    for(size_t i=0;i<arranged.size();++i)if(manyTargets[i])
+        assert(arranged[i].level==manyTargets[i]);
     std::cout<<"Planner sort, duplicate and Goofy checks passed\n";
 }
+

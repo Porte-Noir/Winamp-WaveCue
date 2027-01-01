@@ -152,12 +152,16 @@ struct Score {
     int protectedBroken = 0, broken = 0, red = 0, goofyRuns = 0, yellow = 0;
     int64_t weight = 0;
     int harmonicYellow=0, energyError=0, jumps=0, bRuns=0;
+    int targetBreaks=0, targetMisses=0;
     int64_t modeMix=0;
     int tempoJumps=0,tempoExcess=0;
 };
 inline bool operator<(const Score& a, const Score& b) {
-    return std::tie(a.protectedBroken,a.jumps,a.broken,a.bRuns,a.red,a.goofyRuns,a.harmonicYellow,a.energyError,a.tempoJumps,a.tempoExcess,a.modeMix,a.yellow,a.weight) <
-           std::tie(b.protectedBroken,b.jumps,b.broken,b.bRuns,b.red,b.goofyRuns,b.harmonicYellow,b.energyError,b.tempoJumps,b.tempoExcess,b.modeMix,b.yellow,b.weight);
+    // Manual break directives are protected. Then honour requested positions,
+    // before optimizing the remaining musical preferences. With no targets
+    // these new fields are zero: the established sort is unchanged.
+    return std::tie(a.protectedBroken,a.targetBreaks,a.targetMisses,a.energyError,a.jumps,a.broken,a.bRuns,a.red,a.goofyRuns,a.harmonicYellow,a.tempoJumps,a.tempoExcess,a.modeMix,a.yellow,a.weight) <
+           std::tie(b.protectedBroken,b.targetBreaks,b.targetMisses,b.energyError,b.jumps,b.broken,b.bRuns,b.red,b.goofyRuns,b.harmonicYellow,b.tempoJumps,b.tempoExcess,b.modeMix,b.yellow,b.weight);
 }
 
 inline std::vector<int> identity(size_t n) {
@@ -232,6 +236,7 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
         // Targets stay with positions, levels travel with audio.
         if(!row.type && songs[i].target){
             requested=true;
+            result.targetMisses+=row.level!=songs[i].target;
             result.energyError+=energy_error(row.level,songs[i].target);
         }
         if (row.type==2) break;
@@ -271,6 +276,7 @@ inline Score score_order(const std::vector<Song>& songs,const std::vector<int>& 
     }
     // Preserve the original combined yellow count for unplanned sets.
     if(!requested) result.harmonicYellow=0;
+    else result.targetBreaks=result.broken;
     return result;
 }
 
@@ -318,11 +324,36 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
     // the songs occupying them change.
     struct Break { int before, after, jump; };
     std::vector<Break> breaks;
+    auto targetAvailable=available;
     for (size_t i=0;i<songs.size() && songs[i].type!=2;++i) {
         if (songs[i].type!=1) continue;
         const auto p=break_neighbors(songs,order,i);
+        if(p.first>=0)targetAvailable[p.first]=targetAvailable[p.second]=0;
         if (p.first>=0 && available[p.first] && available[p.second])
             breaks.push_back({p.first,p.second,songs[i].jump});
+    }
+    // Seed all feasible energy assignments across locked/selected runs.
+    // Never displace an already matched target, and leave break endpoints
+    // to the coordinated harmonic search below. This avoids spending the
+    // entire local-search budget on targets scattered through a large set.
+    if(budget && current.targetMisses){
+        auto seeded=order;
+        for(int slot:slots){
+            if(!targetAvailable[slot] || !songs[slot].target ||
+                songs[seeded[slot]].level==songs[slot].target)continue;
+            int best=-1,rank=3;
+            for(int donor:slots){
+                if(!targetAvailable[donor] || donor==slot ||
+                   songs[seeded[donor]].level!=songs[slot].target ||
+                   songs[donor].target==songs[seeded[donor]].level)continue;
+                const int preference=songs[donor].target==songs[seeded[slot]].level?0:
+                    !songs[donor].target?1:2;
+                if(preference<rank){best=donor;rank=preference;if(!rank)break;}
+            }
+            if(best>=0)std::swap(seeded[slot],seeded[best]);
+        }
+        const auto score=score_order(songs,seeded,protect,goofy,smooth);
+        if(score<current){order=std::move(seeded);current=score;}
     }
     for (int pass=0;pass<12 && budget>0;++pass) {
         auto best=order;
@@ -342,7 +373,7 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
         // Testing only one at a time would temporarily break the marker,
         // preventing the optimizer from finding another valid pair.
         // Reserve a bounded share of the work for coordinated exchanges.
-        if (!breaks.empty() && (current.jumps>0 || current.red>0 || current.broken>0 || current.bRuns>0 || current.yellow>0)) {
+        if (!breaks.empty() && (current.targetMisses>0 || current.jumps>0 || current.red>0 || current.broken>0 || current.bRuns>0 || current.yellow>0)) {
             std::vector<int> buckets[24];
             for (int slot:slots) {
                 const int bucket=key_bucket(songs[order[slot]].key);
@@ -400,6 +431,10 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
             }
             std::stable_sort(swapSlots.begin(),swapSlots.end(),[&](int a,int b){return severity[a]>severity[b];});
         }
+        // First visit unmatched target slots, even if near the playlist tail.
+        if(current.targetMisses)std::stable_partition(swapSlots.begin(),swapSlots.end(),[&](int at){
+            return songs[at].target && songs[order[at]].level!=songs[at].target;
+        });
         for (size_t i=0;i<swapSlots.size() && budget;++i) {
             for (size_t j=i+1;j<swapSlots.size() && budget;++j) {
                 std::swap(candidate[swapSlots[i]],candidate[swapSlots[j]]);
@@ -408,7 +443,7 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
             }
         }
         // Multi-slot relocation: only movable positions participate.
-        if ((bestScore.jumps>0 || bestScore.red>0 || bestScore.broken>0 || bestScore.bRuns>0 || bestScore.tempoJumps>0) && budget) {
+        if ((bestScore.targetMisses>0 || bestScore.jumps>0 || bestScore.red>0 || bestScore.broken>0 || bestScore.bRuns>0 || bestScore.tempoJumps>0) && budget) {
             for (size_t i=0;i<slots.size() && budget;++i) {
                 candidate=order;
                 for (size_t j=i+1;j<slots.size() && budget;++j) {
@@ -424,7 +459,7 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
             candidate=order;
         }
         // If trapped at a red/break local minimum, try three-way cycles.
-        if (!(bestScore<current) && (current.jumps>0 || current.red>0 || current.broken>0 || current.bRuns>0 || current.tempoJumps>0) && budget) {
+        if (!(bestScore<current) && (current.targetMisses>0 || current.jumps>0 || current.red>0 || current.broken>0 || current.bRuns>0 || current.tempoJumps>0) && budget) {
             for (size_t i=0;i<slots.size() && budget;++i) {
                 for (size_t j=i+1;j<slots.size() && budget;++j) {
                     for (size_t k=j+1;k<slots.size() && budget;++k) {
@@ -446,4 +481,5 @@ inline RefinedOrder refine_order(const std::vector<Song>& songs,
 }
 
 } // namespace wavecue::planner
+
 

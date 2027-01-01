@@ -145,6 +145,7 @@ struct SpBeamNode {
     int score=0;
     int red=0, yellow=0, harmonicYellow=0, energyError=0;
     int orderScore=0, jumps=0, lastLevel=0;
+    int targetMisses=0, targetEstimate=0;
     int last=-1;
     int lastNumber=-1;
     int repeatCount=0, consecutiveB=0, bRuns=0, bEstimate=0, remainingB=0, remainingA=0;
@@ -180,8 +181,13 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
     std::vector<SpBeamNode> beam(1);
     beam[0].used.assign(n,0);
     beam[0].lastLevel=priorLevel;
-    if(anticipateSmooth)for(const auto& row:pool)if(row.level>=1 && row.level<=3)
-        ++beam[0].remainingLevel[row.level];
+    if(anticipateSmooth || requested)for(const auto& row:pool)
+        if(row.level>=1 && row.level<=3 && (!requested || SpNumber(row.key)>0))
+            ++beam[0].remainingLevel[row.level];
+    // Reserve the required energy levels for future requested positions.
+    // The shortage is a lower bound on still-unavoidable target misses.
+    int futureTargets[4]{};
+    if(requested)for(int t:targets)if(t>=1 && t<=3)++futureTargets[t];
     if(before) beam[0].lastNumber=SpNumber(before->key);
     if(goofy){
         beam[0].repeatCount=initialRepetitions;
@@ -197,6 +203,7 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
     const int totalB=beam[0].remainingB,totalKnown=totalB+beam[0].remainingA;
     for(int depth=0;depth<n;++depth) {
         if(progress.cancel.load())return pool;
+        if(requested && targets[depth]>=1 && targets[depth]<=3)--futureTargets[targets[depth]];
         std::vector<SpBeamNode> next;
         next.reserve(beam.size()*n);
         for(const auto& node:beam) {
@@ -225,7 +232,7 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                 // A fourth matching Camelot number is forbidden whenever
                 // another analysed number remains in this movable section.
                 // A/B are treated as the same number for this rule.
-                if(goofy && !(forced.anchor && node.path.empty()) &&
+                if(goofy && !requested && !(forced.anchor && node.path.empty()) &&
                    node.repeatCount>=3 &&
                    SpNumber(pool[j].key)==node.lastNumber) {
                     bool alternative=false;
@@ -251,6 +258,14 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
                         if(depth!=n-1)candidate.smoothEstimate+=SpSmoothFuture(candidate.lastLevel,
                             candidate.remainingLevel[1],candidate.remainingLevel[2],candidate.remainingLevel[3],nextLevel);
                     }
+                }
+                if(requested){
+                    const int level=pool[j].level;
+                    if(level>=1 && level<=3 && SpNumber(pool[j].key)>0)--candidate.remainingLevel[level];
+                    candidate.targetMisses+=targets[depth] && level!=targets[depth];
+                    candidate.targetEstimate=candidate.targetMisses;
+                    for(int t=1;t<=3;++t)
+                        candidate.targetEstimate+=std::max(0,futureTargets[t]-candidate.remainingLevel[t]);
                 }
                 candidate.energyError+=wavecue::planner::energy_error(pool[j].level,targets[depth]);
                 candidate.path.push_back(j);
@@ -322,12 +337,14 @@ inline std::vector<PlannerRow> SpBeamOrder(const std::vector<PlannerRow>& pool,
         // Prefer visible transition quality, then the musical cost and original position.
         std::stable_sort(next.begin(),next.end(),[](const SpBeamNode& a,
                                                      const SpBeamNode& b) {
+            if(a.targetEstimate!=b.targetEstimate)return a.targetEstimate<b.targetEstimate;
+            if(a.targetMisses!=b.targetMisses)return a.targetMisses<b.targetMisses;
+            if(a.energyError!=b.energyError)return a.energyError<b.energyError;
             if(a.smoothEstimate!=b.smoothEstimate)return a.smoothEstimate<b.smoothEstimate;
             if(a.jumps!=b.jumps)return a.jumps<b.jumps;
             if(a.bEstimate!=b.bEstimate)return a.bEstimate<b.bEstimate;
             if(a.red!=b.red) return a.red<b.red;
             if(a.harmonicYellow!=b.harmonicYellow) return a.harmonicYellow<b.harmonicYellow;
-            if(a.energyError!=b.energyError) return a.energyError<b.energyError;
             if(a.tempoJumps!=b.tempoJumps)return a.tempoJumps<b.tempoJumps;
             if(a.tempoExcess!=b.tempoExcess)return a.tempoExcess<b.tempoExcess;
             if(a.modeMix!=b.modeMix)return a.modeMix<b.modeMix;
@@ -581,3 +598,4 @@ inline std::vector<PlannerRow> Compute(const std::vector<PlannerRow>& original,
     return spRows;
 }
 }
+
