@@ -496,9 +496,8 @@ bool InPlaylist(HWND h) {
     return h && playlistWindow && (h==playlistWindow || IsChild(playlistWindow,h));
 }
 bool protectWheelVolume=false;
-HHOOK wheelHook=nullptr, foregroundMouseHook=nullptr;
-bool routedMiddleDown=false,threadMiddleDown=false; // paired releases only
-constexpr UINT WM_WAVE_INPUT_UPDATE=WM_APP+87;
+HHOOK wheelHook=nullptr;
+bool threadMiddleDown=false; // paired releases only
 constexpr UINT WM_WAVE_HOVER_WHEEL=WM_APP+85;
 int mouseRapidStep=5950, mouseRampMs=220;
 bool accelerateWheel=true, controlEnabled=false, lastJog=false;
@@ -1699,8 +1698,6 @@ void RequestPlayingLoad() {
 
 LRESULT CALLBACK WinampEventProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
                                   UINT_PTR subclassId, DWORD_PTR refData) {
-    if(message==WM_ACTIVATE && g_hwnd)
-        PostMessageW(g_hwnd,WM_WAVE_INPUT_UPDATE,0,0);
     if(message==WM_WA_IPC && lp==IPC_JUMPTOTIME && !loopSeeking) {
         loopRun.previous=-1;
         loopRun.seekDeadline=0;
@@ -1994,14 +1991,9 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         Layout(LOWORD(lparam), HIWORD(lparam));
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
-    case WM_ACTIVATE:
     case WM_ACTIVATEAPP:
-        if(message==WM_ACTIVATEAPP && !wparam) UpdateMouseRouting(false);
-        PostMessageW(hwnd,WM_WAVE_INPUT_UPDATE,0,0);
+        if(!wparam) threadMiddleDown=false;
         break;
-    case WM_WAVE_INPUT_UPDATE:
-        UpdateMouseRouting(NavigationForeground());
-        return 0;
     case WM_MBUTTONDOWN:
     case WM_MBUTTONDBLCLK:
     case WM_WAVE_TOGGLE_PREVIEW:
@@ -2031,14 +2023,14 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_ERASEBKGND:
         return 1;
     case WM_CLOSE:
-        UpdateMouseRouting(false);
+        threadMiddleDown=false;
         holds.leave(g_playingPath);
         loopRun.hold=false;
         StopPreview();
         ShowWindow(hwnd, SW_HIDE);
         return 0;
     case WM_DESTROY:
-        UpdateMouseRouting(false);
+        threadMiddleDown=false;
         StopPreview();
         KillTimer(hwnd,loopTimer);
         KillTimer(hwnd, TIMER_POLL);
@@ -2150,7 +2142,7 @@ static void PluginConfig() {
 
 static void PluginQuit() {
     holds={};
-    UpdateMouseRouting(false);
+    threadMiddleDown=false;
     if(wheelHook) { UnhookWindowsHookEx(wheelHook); wheelHook=nullptr; }
     previewPlayer.shutdown();
     RemoveCueOutputGate();

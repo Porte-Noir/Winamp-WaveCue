@@ -33,47 +33,6 @@ bool CanTogglePreview() {
     return MiddlePreviewAction()!=wavecue::PreviewToggleAction::Ignore;
 }
 
-// Windows can deliver wheel and middle clicks to the window under the pointer,
-// even in another process. Only post to the UI thread here, never open audio.
-LRESULT CALLBACK ForegroundMouseProc(int code, WPARAM event, LPARAM data) {
-    if(code==HC_ACTION && data && g_hwnd) {
-        if(event==WM_MBUTTONUP && routedMiddleDown) {
-            routedMiddleDown=false;
-            return 1; // no action on release
-        }
-        if(event==WM_MOUSEWHEEL || event==WM_MBUTTONDOWN) {
-            const auto& mouse=*reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
-            if(!NavigationMouseAt(mouse.pt)) return CallNextHookEx(foregroundMouseHook,code,event,data);
-            const WPARAM keys=(GetAsyncKeyState(VK_SHIFT)&0x8000)?MK_SHIFT:0;
-            if(event==WM_MOUSEWHEEL) {
-                if(PostMessageW(g_hwnd,WM_WAVE_HOVER_WHEEL,
-                                MAKEWPARAM(keys,HIWORD(mouse.mouseData)),mouse.time)) return 1;
-            } else if(CanTogglePreview() && PostMessageW(g_hwnd,WM_WAVE_TOGGLE_PREVIEW,0,0)) {
-                routedMiddleDown=true;
-                return 1;
-            }
-        }
-    }
-    return CallNextHookEx(foregroundMouseHook,code,event,data);
-}
-
-// Session-only diagnostic. Winamp's own message hook remains installed.
-constexpr int ID_TEST_GLOBAL_MOUSE = 1264;
-bool testGlobalMouse = false;
-
-void UpdateMouseRouting(bool enabled) {
-    if(enabled && testGlobalMouse) {
-        if(!foregroundMouseHook)
-            foregroundMouseHook=SetWindowsHookExW(WH_MOUSE_LL,ForegroundMouseProc,g_plugin.hDllInstance,0);
-    } else {
-        if(foregroundMouseHook) UnhookWindowsHookEx(foregroundMouseHook);
-        foregroundMouseHook=nullptr;
-        routedMiddleDown=false;
-        // A timer tick must not lose a locally consumed middle-button press.
-        if(!enabled) threadMiddleDown=false;
-    }
-}
-
 // Consume plain seek keys before Winamp translates accelerators. Leave
 // child controls (edits, sliders), menus and other tools in charge of arrows.
 bool BlockSeekKey(const MSG& msg) {
@@ -89,7 +48,8 @@ bool BlockSeekKey(const MSG& msg) {
         !(info.flags & (GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE|GUI_INMOVESIZE));
 }
 
-// Keep the thread-local fallback for Winamp messages and playlist protection.
+// Only route Winamp UI messages. A system-wide low-level hook would make
+// unrelated pointer motion wait for this thread during playback and paint.
 LRESULT CALLBACK WaveWheelProc(int code, WPARAM action, LPARAM data) {
     const auto result=CallNextHookEx(wheelHook,code,action,data);
     if(code!=HC_ACTION || action!=PM_REMOVE || !data || !g_hwnd) return result;

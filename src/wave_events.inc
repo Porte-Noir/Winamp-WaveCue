@@ -100,7 +100,7 @@ LRESULT OnWaveTimer(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     if (wparam == TIMER_POLL) {
-        UpdateMouseRouting(NavigationForeground());
+        if(threadMiddleDown && !NavigationForeground()) threadMiddleDown=false;
         const std::wstring selectedBefore = g_selectedPath;
         const auto oldPlayhead = g_playheadMs;
         if(!IsWindow(playlistWindow))
