@@ -45,6 +45,7 @@ bool wlSearchSubmitted=false;
 int wlSortColumn=0; // 0=folder/path, 1=Camelot, 2=BPM, 3=Energy
 bool wlSortAscending=true;
 int wlWheelRemainder=0;
+bool wlKeyDispatch=false;
 bool WlPreviewRow(int row) {
     return row>=0 && row<int(wlVisible.size()) &&
         wlVisible[row]>=0 && wlVisible[row]<int(wlTracks.size());
@@ -53,6 +54,13 @@ bool WlPreviewPlaying(int row) {
     return WlPreviewRow(row) && ListPreviewPlaying(wlWindow,wlTracks[wlVisible[row]].path);
 }
 void WlTogglePreview(int row);
+void WlSelectAll();
+bool WlHandleSelectKey(WPARAM wp,LPARAM lp) {
+    if(wp!='A' || !(GetKeyState(VK_CONTROL)&0x8000) || (GetKeyState(VK_MENU)&0x8000))return false;
+    // Holding A must not repeatedly rebuild the selected range.
+    if(!(lp & (1LL<<30)))WlSelectAll();
+    return true;
+}
 // Keep scrolling the results even when an edit field or button has focus.
 // Windows 7 often routes mouse-wheel messages to the focused child.
 bool WlHandleViewKey(WPARAM wp, LPARAM lp) {
@@ -74,15 +82,33 @@ void WlScrollResults(WPARAM wp) {
 }
 LRESULT CALLBACK WlWheelChildProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
                                   UINT_PTR,DWORD_PTR wheelPassthrough) {
-    if(msg==WM_KEYDOWN && WlHandleViewKey(wp,lp)) return 0;
+    if(msg==WM_KEYDOWN){
+        if(WlHandleViewKey(wp,lp))return 0;
+        // Keep ordinary editing shortcuts in the filter fields.
+        if(hwnd!=wlPath && hwnd!=wlKey && hwnd!=wlBpm && hwnd!=wlEnergy &&
+           WlHandleSelectKey(wp,lp))return 0;
+    }
     if(msg==WM_MOUSEWHEEL && !wheelPassthrough) {WlScrollResults(wp);return 0;}
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
 // Owner-data lists can retain a cached partial blit during native scrolling
 // on classic Windows. Invalidate the entire viewport (including the header)
-// after all scroll paths, even if the first row index did not change.
+// after explicit scroll paths. A key press alone is not a scroll event.
 LRESULT CALLBACK WlListProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR) {
-    if(msg==WM_KEYDOWN && WlHandleViewKey(wp,lp)) return 0;
+    if(msg==WM_KEYDOWN){
+        if(WlHandleViewKey(wp,lp) || WlHandleSelectKey(wp,lp))return 0;
+        const int top=ListView_GetTopIndex(hwnd),left=GetScrollPos(hwnd,SB_HORZ);
+        const bool previousDispatch=wlKeyDispatch;
+        wlKeyDispatch=true;
+        const LRESULT result=DefSubclassProc(hwnd,msg,wp,lp);
+        wlKeyDispatch=previousDispatch;
+        // Native selection already invalidates changed rows. Only repair
+        // the full owner-data viewport if keyboard navigation moved it.
+        if(!previousDispatch && IsWindowVisible(hwnd) &&
+           (top!=ListView_GetTopIndex(hwnd) || left!=GetScrollPos(hwnd,SB_HORZ)))
+            RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+        return result;
+    }
     if(msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK){
         wlPreviewPressed=false;
         const int row=ListPreviewHitRow(hwnd,WlPlay,POINT{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
@@ -95,11 +121,11 @@ LRESULT CALLBACK WlListProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWOR
     }
     if(msg==WM_LBUTTONUP && wlPreviewPressed){wlPreviewPressed=false;return 0;}
     if(msg!=WM_MOUSEWHEEL && msg!=WM_MOUSEHWHEEL && msg!=WM_VSCROLL &&
-       msg!=WM_HSCROLL && msg!=WM_KEYDOWN && msg!=WM_SIZE &&
+       msg!=WM_HSCROLL && msg!=WM_SIZE &&
        msg!=LVM_SCROLL && msg!=LVM_ENSUREVISIBLE && msg!=LVM_SETCOLUMNWIDTH)
         return DefSubclassProc(hwnd,msg,wp,lp);
     const LRESULT result=DefSubclassProc(hwnd,msg,wp,lp);
-    if(IsWindowVisible(hwnd))
+    if(!wlKeyDispatch && IsWindowVisible(hwnd))
         RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
     return result;
 }
@@ -179,6 +205,25 @@ std::unique_ptr<WlJob> wlJob;
 std::thread wlWorker;
 HWND wlProgress=nullptr;
 constexpr UINT_PTR wlTimer=3408;
+void WlSelectAll() {
+    if(wlJob || !wlList || !IsWindowVisible(wlList) || wlVisible.empty())return;
+    // Owner-data selection supports the complete range in one native call.
+    // Folder headings are navigation rows, not songs; keep them unselected.
+    int tracks=0;bool headerSelected=false;
+    for(int row=0;row<int(wlVisible.size());++row){
+        if(WlPreviewRow(row))++tracks;
+        else if(ListView_GetItemState(wlList,row,LVIS_SELECTED)&LVIS_SELECTED)
+            headerSelected=true;
+    }
+    if(!headerSelected && ListView_GetSelectedCount(wlList)==UINT(tracks))return;
+    SendMessageW(wlList,WM_SETREDRAW,FALSE,0);
+    ListView_SetItemState(wlList,-1,LVIS_SELECTED,LVIS_SELECTED);
+    for(int row=0;row<int(wlVisible.size());++row)
+        if(!WlPreviewRow(row))ListView_SetItemState(wlList,row,0,LVIS_SELECTED);
+    SendMessageW(wlList,WM_SETREDRAW,TRUE,0);
+    // One repaint; never redraw for each selected row.
+    InvalidateRect(wlList,nullptr,FALSE);
+}
 void WlTogglePreview(int row) {
     if(wlJob || !WlPreviewRow(row))return;
     const auto action=ToggleListPreview(wlWindow,wlList,wlTracks[wlVisible[row]].path);
@@ -851,7 +896,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         else StopListPreview(hwnd);
         return 0;
     case WM_KEYDOWN:
-        if(WlHandleViewKey(wp,lp)) return 0;
+        if(WlHandleViewKey(wp,lp) || WlHandleSelectKey(wp,lp)) return 0;
         break;
     case WM_TIMER:
         if(wp==wlTimer){ WlTick();return 0; }
@@ -988,7 +1033,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         const auto* hdr=reinterpret_cast<NMHDR*>(lp);
         if(hdr && hdr->hwndFrom==wlList) {
             if(hdr->code==LVN_ENDSCROLL){
-                RedrawWindow(wlList,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+                if(!wlKeyDispatch)RedrawWindow(wlList,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
                 return 0;
             }
             if(hdr->code==LVN_GETDISPINFOW) {
