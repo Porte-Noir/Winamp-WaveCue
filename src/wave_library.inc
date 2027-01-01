@@ -126,6 +126,25 @@ LRESULT CALLBACK WlWheelChildProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
     if(msg==WM_MOUSEWHEEL && !wheelPassthrough) {WlScrollResults(wp);return 0;}
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
+// The entire preview cell is a button, including the transparent padding.
+// Native subitem hit testing may report only the small image/label as an item.
+int WlPreviewHitRow(HWND list,POINT point) {
+    HWND header=ListView_GetHeader(list);
+    RECT column{},client{};
+    if(!header || !Header_GetItemRect(header,WlPlay,&column) ||
+       !GetClientRect(list,&client))return -1;
+    MapWindowPoints(header,list,reinterpret_cast<POINT*>(&column),2);
+    if(!PtInRect(&client,point) || point.x<column.left || point.x>=column.right ||
+       point.y<column.bottom)return -1;
+    const int top=ListView_GetTopIndex(list);
+    RECT first{};
+    if(top<0 || !ListView_GetItemRect(list,top,&first,LVIR_BOUNDS) ||
+       point.y<first.top || first.bottom<=first.top)return -1;
+    const int row=top+(point.y-first.top)/(first.bottom-first.top);
+    RECT item{};
+    return WlPreviewRow(row) && ListView_GetItemRect(list,row,&item,LVIR_BOUNDS) &&
+        point.y>=item.top && point.y<item.bottom?row:-1;
+}
 // Owner-data lists can retain a cached partial blit during native scrolling
 // on classic Windows. Invalidate the entire viewport (including the header)
 // after all scroll paths, even if the first row index did not change.
@@ -133,9 +152,8 @@ LRESULT CALLBACK WlListProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWOR
     if(msg==WM_KEYDOWN && WlHandleViewKey(wp,lp)) return 0;
     if(msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK){
         wlPreviewPressed=false;
-        LVHITTESTINFO hit{};hit.pt={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
-        const int row=ListView_SubItemHitTest(hwnd,&hit);
-        if(hit.iSubItem==WlPlay && WlPreviewRow(row)){
+        const int row=WlPreviewHitRow(hwnd,POINT{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+        if(row>=0){
             // Treat the icon as a button, without disturbing Ctrl/Shift
             // multiselection or invoking the title's double-click action.
             wlPreviewPressed=true;
