@@ -893,9 +893,8 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         SetWindowSubclass(spList,SpListKeyboard,1,0);
         spPreviewIcons=CreateListPreviewIcons(spList);
         const wchar_t* labels[]={L"Track",L"#",L"BPM",L"Camelot",L"Transition",L"Lock",L"Target",L"Energy",L""};
-        // A slightly wider preview cell than in the compact catalogue.
-        constexpr int plannerPreviewWidth=44;
-        const int widths[]={345-plannerPreviewWidth,43,65,83,120,90,79,71,plannerPreviewWidth};
+        // Both lists share one preview width and the same icon geometry.
+        const int widths[]={345-listPreviewColumnWidth,43,65,83,120,90,79,71,listPreviewColumnWidth};
         for(int j=0;j<9;++j) {
             LVCOLUMNW c{}; c.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             c.pszText=const_cast<wchar_t*>(labels[j]);c.cx=widths[j];c.iSubItem=j;

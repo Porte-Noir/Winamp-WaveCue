@@ -1,7 +1,7 @@
 // Shared UI-thread headphone audition for the Wave Catalogue and Set Planner.
 // Both tools use the existing waveform Player and explicit headphone endpoint.
 constexpr UINT_PTR listPreviewTimer=3413;
-constexpr int listPreviewColumnWidth=30;
+constexpr int listPreviewColumnWidth=44;
 bool ListPreviewPlaying(HWND owner,const std::wstring& path) {
     return owner && listPreview.owner==owner &&
         previewPlayer.status.load()==audition::Result::Playing &&
@@ -55,8 +55,9 @@ const wchar_t* ListPreviewResultError(audition::Result state) {
 // the icon does not depend on a symbol font being installed on Windows 7.
 HIMAGELIST CreateListPreviewIcons(HWND list) {
     // The native report list leaves a small leading inset before its image.
-    // Use a wider transparent canvas to balance the margins in the 30px column.
-    constexpr int iconWidth=22,iconHeight=14;
+    // Centre the same glyph in both 44px cells, allowing for the native inset.
+    constexpr int iconWidth=listPreviewColumnWidth-8,iconHeight=14;
+    constexpr int center=iconWidth/2;
     const COLORREF mask=RGB(255,0,255);
     HIMAGELIST images=ImageList_Create(iconWidth,iconHeight,ILC_COLOR24|ILC_MASK,2,0);
     HDC screen=GetDC(list);
@@ -70,14 +71,14 @@ HIMAGELIST CreateListPreviewIcons(HWND list) {
         HGDIOBJ oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
         RECT area{0,0,iconWidth,iconHeight};
         FillRect(dc,&area,background);
-        POINT triangle[]={{6,2},{16,7},{6,12}};
+        POINT triangle[]={{center-5,2},{center+5,7},{center-5,12}};
         Polygon(dc,triangle,3);
         // Deselect before copying the bitmap into the image list.
         SelectObject(dc,oldBitmap);
         ok=ImageList_AddMasked(images,bitmap,mask)==0;
         SelectObject(dc,bitmap);
         FillRect(dc,&area,background);
-        RECT square{6,2,16,12};
+        RECT square{center-5,2,center+5,12};
         FillRect(dc,&square,green);
         SelectObject(dc,oldBitmap);
         if(ok)ok=ImageList_AddMasked(images,bitmap,mask)==1;

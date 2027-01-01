@@ -934,7 +934,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         wlPreviewIcons=CreateListPreviewIcons(wlList);
         if(wlPreviewIcons)ListView_SetImageList(wlList,wlPreviewIcons,LVSIL_SMALL);
         const wchar_t* columns[]={L"",L"Track / Folder",L"Key",L"BPM",L"Energy"};
-        const int sizes[]={listPreviewColumnWidth,195,48,52,72};
+        const int sizes[]={listPreviewColumnWidth,225-listPreviewColumnWidth,48,52,72};
         for(int i=0;i<WlColumnCount;++i){
             LVCOLUMNW column{};column.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             column.pszText=const_cast<wchar_t*>(columns[i]);
