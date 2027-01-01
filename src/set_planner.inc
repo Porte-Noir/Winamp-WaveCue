@@ -11,7 +11,6 @@ using wavecue::sort::PlannerRow;
 using wavecue::sort::SpNumber;
 using wavecue::sort::SpKey;
 HWND spWindow=nullptr, spList=nullptr, spTrackNumber=nullptr,spHint=nullptr;
-HIMAGELIST spPreviewIcons=nullptr;
 bool spPreviewPressed=false;
 constexpr const wchar_t* spHintText=
     L"Click Target to cycle Low / Medium / High / clear. Targets take priority; locks and manual jumps are preserved.";
@@ -160,7 +159,7 @@ bool SpPreviewRow(int row) {
     return row>=0 && row<int(spRows.size()) && !spRows[row].type &&
         !spRows[row].path.empty() && spRows[row].path.find(L"://")==std::wstring::npos;
 }
-void SpPreviewIcon(HDC dc,int row) {
+void SpPreviewIcon(HDC dc,int row,COLORREF color) {
     if(!SpPreviewRow(row))return;
     RECT cell{};
     if(!ListView_GetSubItemRect(spList,row,SP_PREVIEW_COL,LVIR_BOUNDS,&cell))return;
@@ -168,14 +167,20 @@ void SpPreviewIcon(HDC dc,int row) {
     if(!saved)return;
     IntersectClipRect(dc,cell.left,cell.top,cell.right,cell.bottom);
     const bool playing=ListPreviewPlaying(spWindow,spRows[row].path);
-    int width=0,height=0;
-    if(spPreviewIcons && ImageList_GetIconSize(spPreviewIcons,&width,&height)){
-        const int x=cell.left+(cell.right-cell.left-width)/2;
-        const int y=cell.top+(cell.bottom-cell.top-height)/2;
-        ImageList_Draw(spPreviewIcons,playing?1:0,dc,x,y,ILD_TRANSPARENT);
+    // Same 10px triangle/square as the Catalogue, tinted with the
+    // planner's row text color rather than a fixed green image.
+    const int x=cell.left+(cell.right-cell.left)/2;
+    const int y=cell.top+(cell.bottom-cell.top)/2;
+    const HBRUSH brush=(HBRUSH)GetStockObject(DC_BRUSH);
+    SelectObject(dc,brush);
+    SelectObject(dc,GetStockObject(NULL_PEN));
+    SetDCBrushColor(dc,color);
+    if(playing){
+        RECT square{x-5,y-5,x+5,y+5};
+        FillRect(dc,&square,brush);
     } else {
-        SetTextColor(dc,RGB(0,219,0));SetBkMode(dc,TRANSPARENT);
-        DrawTextW(dc,playing?L"■":L"▶",1,&cell,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        POINT triangle[]={{x-5,y-5},{x+5,y},{x-5,y+5}};
+        Polygon(dc,triangle,3);
     }
     RestoreDC(dc,saved);
 }
@@ -891,7 +896,6 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         ListView_SetTextBkColor(spList,RGB(0,0,0));
         ListView_SetTextColor(spList,RGB(199,213,200));
         SetWindowSubclass(spList,SpListKeyboard,1,0);
-        spPreviewIcons=CreateListPreviewIcons(spList);
         const wchar_t* labels[]={L"Track",L"#",L"BPM",L"Camelot",L"Transition",L"Lock",L"Target",L"Energy",L""};
         // Both lists share one preview width and the same icon geometry.
         const int widths[]={345-listPreviewColumnWidth,43,65,83,120,90,79,71,listPreviewColumnWidth};
@@ -1093,7 +1097,11 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 if(draw->nmcd.dwDrawStage==CDDS_ITEMPOSTPAINT) {
                     const auto i=draw->nmcd.dwItemSpec;
                     if(i<spCellColors.size()){
-                        SpPreviewIcon(draw->nmcd.hdc,(int)i);
+                        // The native selected row uses system highlight text,
+                        // which keeps the glyph legible on the selected skin color.
+                        const COLORREF previewColor=(draw->nmcd.uItemState&CDIS_SELECTED)?
+                            GetSysColor(COLOR_HIGHLIGHTTEXT):spCellColors[i].row;
+                        SpPreviewIcon(draw->nmcd.hdc,(int)i,previewColor);
                         if(spCellColors[i].warning)SpWarningIcon(draw->nmcd.hdc,(int)i);
                     }
                     return CDRF_DODEFAULT;
@@ -1115,7 +1123,6 @@ LRESULT CALLBACK SpWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_CLOSE:StopListPreview(hwnd);if(spSortJob)spSortJob->progress.cancel=true;spDragFrom=-1; if(GetCapture()==hwnd)ReleaseCapture();ShowWindow(hwnd,SW_HIDE);return 0;
     case WM_DESTROY:
         StopListPreview(hwnd);KillTimer(hwnd,listPreviewTimer);
-        if(spPreviewIcons){ImageList_Destroy(spPreviewIcons);spPreviewIcons=nullptr;}
         spPreviewPressed=false;spHint=nullptr;
         KillTimer(hwnd,SP_SORT_TIMER);SpStopSort();spProgress=nullptr;
         KillTimer(hwnd,SP_NUMBER_TIMER);
