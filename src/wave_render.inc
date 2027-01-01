@@ -363,6 +363,53 @@ void DrawEnergyLamps(HDC dc,const RECT& plot,std::optional<double> score,unsigne
     }
 }
 
+// Cache geometry only. The UI publishes completed RMS data by replacing
+// the WaveData pointer. Never retain the track or cache changing overlays.
+struct WaveColumns {
+    std::weak_ptr<WaveData> source;
+    RECT bounds{};
+    double gainUsed = 0;
+    std::vector<POINT> points;
+    std::vector<DWORD> counts;
+
+    void update(const RECT& inner) {
+        const double gain = g_normalizeRms ? g_wave->rmsDisplayGain : 1.0;
+        if (source.lock() == g_wave && EqualRect(&bounds, &inner) && gainUsed == gain)
+            return;
+        const int cy = (inner.top + inner.bottom) / 2;
+        const int innerW = std::max<int>(1, inner.right - inner.left);
+        const int half = std::max<int>(1, (inner.bottom - inner.top) / 2 - 7);
+        const size_t n = g_wave->rms.size();
+        points.resize(2 * innerW);
+        counts.assign(innerW, 2);
+        for (int x = 0; x < innerW; ++x) {
+            size_t a = static_cast<size_t>((static_cast<uint64_t>(x) * n) / innerW);
+            size_t b = std::min(n, static_cast<size_t>(
+                (static_cast<uint64_t>(x + 1) * n) / innerW));
+            b = std::max(b, a + 1);
+            uint16_t rmsValue = 0;
+            for (size_t i = a; i < b; ++i) rmsValue = std::max(rmsValue, g_wave->rms[i]);
+            const int amp = std::max(1, std::min(half, static_cast<int>(
+                (static_cast<double>(rmsValue) * half * gain) / 32768.0)));
+            points[2*x] = {inner.left + x, cy - amp};
+            points[2*x+1] = {inner.left + x, cy + amp + 1};
+        }
+        source = g_wave;
+        bounds = inner;
+        gainUsed = gain;
+    }
+
+    void draw(HDC dc) const {
+        if (PolyPolyline(dc, points.data(), counts.data(), static_cast<DWORD>(counts.size())))
+            return;
+        // Preserve the original renderer on drivers rejecting the batch.
+        for (size_t i = 0; i < points.size(); i += 2) {
+            MoveToEx(dc, points[i].x, points[i].y, nullptr);
+            LineTo(dc, points[i+1].x, points[i+1].y);
+        }
+    }
+};
+
 void DrawWave(HDC dc) {
     // Cached neutral LCD dots over pure black, with original cyan RMS envelope.
     RectFill(dc, g_plot, LCD_BG);
@@ -410,24 +457,12 @@ void DrawWave(HDC dc) {
         DrawMetadataOnlyBadges(dc);
         return;
     }
-    const int innerW = std::max<int>(1, inner.right - inner.left);
-    const int half = std::max<int>(1, (inner.bottom - inner.top) / 2 - 7);
-    const size_t n = g_wave->rms.size();
-    // RMS-only envelope; no extra audio work during the repaint.
+    static WaveColumns playingColumns, selectedColumns;
+    auto& columns = g_plot.top == g_playingPlot.top ? playingColumns : selectedColumns;
+    columns.update(inner);
     HPEN pen = CreatePen(PS_SOLID, 1, LCD_WAVE);
     HGDIOBJ previous = SelectObject(dc, pen);
-    for (int x = 0; x < innerW; ++x) {
-        size_t a = static_cast<size_t>((static_cast<uint64_t>(x) * n) / innerW);
-        size_t b = std::min(n, static_cast<size_t>(
-            (static_cast<uint64_t>(x + 1) * n) / innerW));
-        b = std::max(b, a + 1);
-        uint16_t rmsValue = 0;
-        for (size_t i = a; i < b; ++i) rmsValue = std::max(rmsValue, g_wave->rms[i]);
-        const int amp = std::max(1, std::min(half, static_cast<int>(
-            (static_cast<double>(rmsValue) * half * (g_normalizeRms ? g_wave->rmsDisplayGain : 1.0)) / 32768.0)));
-        MoveToEx(dc, inner.left + x, cy - amp, nullptr);
-        LineTo(dc, inner.left + x, cy + amp + 1);
-    }
+    columns.draw(dc);
     SelectObject(dc, previous);
     DeleteObject(pen);
 
