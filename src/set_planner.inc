@@ -276,7 +276,12 @@ void SpRender(int focus=-1,bool followMove=false) {
         LVITEMW item{};
         item.mask=LVIF_TEXT; item.iItem=i; item.pszText=const_cast<wchar_t*>(title.c_str());
         ListView_InsertItem(spList,&item);
-        ListView_SetItemText(spList,i,SP_PREVIEW_COL,const_cast<wchar_t*>(L""));
+        // Set the empty icon cell with the Unicode message directly.
+        // This avoids the MSVC common-control macro's handling of a string literal.
+        wchar_t previewText[1]={};
+        LVITEMW previewItem{};
+        previewItem.iSubItem=SP_PREVIEW_COL;previewItem.pszText=previewText;
+        SendMessageW(spList,LVM_SETITEMTEXTW,static_cast<WPARAM>(i),reinterpret_cast<LPARAM>(&previewItem));
         // Count real playlist entries only; planner-only markers have no track number.
         // Keep the ListView index separate for editing, selection and sorting.
         std::wstring n=row.type==0?std::to_wstring(++trackNumber):L"";
