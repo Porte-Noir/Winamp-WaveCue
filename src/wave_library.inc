@@ -64,8 +64,8 @@ void WlTogglePreview(int row);
 // the icon does not depend on a symbol font being installed on Windows 7.
 HIMAGELIST WlCreatePreviewIcons() {
     // The native report list leaves a small leading inset before its image.
-    // Use a wider transparent canvas to balance the margins in the 24px column.
-    constexpr int iconWidth=16,iconHeight=14;
+    // Use a wider transparent canvas to balance the margins in the 30px column.
+    constexpr int iconWidth=22,iconHeight=14;
     const COLORREF mask=RGB(255,0,255);
     HIMAGELIST images=ImageList_Create(iconWidth,iconHeight,ILC_COLOR24|ILC_MASK,2,0);
     HDC screen=GetDC(wlList);
@@ -79,14 +79,14 @@ HIMAGELIST WlCreatePreviewIcons() {
         HGDIOBJ oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
         RECT area{0,0,iconWidth,iconHeight};
         FillRect(dc,&area,background);
-        POINT triangle[]={{3,2},{13,7},{3,12}};
+        POINT triangle[]={{6,2},{16,7},{6,12}};
         Polygon(dc,triangle,3);
         // Deselect before copying the bitmap into the image list.
         SelectObject(dc,oldBitmap);
         ok=ImageList_AddMasked(images,bitmap,mask)==0;
         SelectObject(dc,bitmap);
         FillRect(dc,&area,background);
-        RECT square{3,2,13,12};
+        RECT square{6,2,16,12};
         FillRect(dc,&square,green);
         SelectObject(dc,oldBitmap);
         if(ok)ok=ImageList_AddMasked(images,bitmap,mask)==1;
@@ -1023,7 +1023,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         wlPreviewIcons=WlCreatePreviewIcons();
         if(wlPreviewIcons)ListView_SetImageList(wlList,wlPreviewIcons,LVSIL_SMALL);
         const wchar_t* columns[]={L"",L"Track / Folder",L"Key",L"BPM",L"Energy"};
-        const int sizes[]={24,201,48,52,72};
+        const int sizes[]={30,195,48,52,72};
         for(int i=0;i<WlColumnCount;++i){
             LVCOLUMNW column{};column.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             column.pszText=const_cast<wchar_t*>(columns[i]);
