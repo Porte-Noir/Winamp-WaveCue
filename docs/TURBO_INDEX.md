@@ -18,7 +18,8 @@ valid Key/BPM analysis. The normal playback/selected waveform worker remains
 separate. FFTW plan creation and destruction are serialized using the
 libKeyFinder planner mutex, while independent transforms execute concurrently.
 The workers run at below-normal Windows thread priority. CPU or disk saturation
-may still affect playback; benchmark while stopped before using Turbo live.
+may slow other applications. Stop playback before starting Turbo. Starting
+playback requests cancellation of the scan.
 
 ## Database and upgrades
 

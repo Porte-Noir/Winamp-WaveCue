@@ -37,6 +37,11 @@ if ($Version -eq 'v1.0.0-rc3') {
     Copy-Item (Join-Path 'docs' $doc) $binaryRoot
   }
 }
+if ($Version -eq 'v1.0.0-rc4') {
+  foreach ($doc in @('RELEASE_NOTES_RC4.md','ENERGY_ANALYSIS.md','CONTROL_API.md','EARLY_CUE_IN.md','SET_PLANNER_LIVE.md','SOURCE_BUILD.md','TURBO_INDEX.md')) {
+    Copy-Item (Join-Path 'docs' $doc) $binaryRoot
+  }
+}
 if ($Version -eq 'v1.0.0-beta') {
   foreach ($doc in @('RELEASE_NOTES_BETA.md','ENERGY_ANALYSIS.md','CONTROL_API.md','EARLY_CUE_IN.md')) {
     Copy-Item (Join-Path 'docs' $doc) $binaryRoot

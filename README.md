@@ -1,22 +1,24 @@
 # WaveCue — modern DJ tools and waveform plugin for classic Winamp
 
-[![Download RC3](https://img.shields.io/badge/Download-RC3-24834b?style=for-the-badge)](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc3/WaveCue-v1.0.0-rc3-win32.zip)
+[![Download RC4](https://img.shields.io/badge/Download-RC4-24834b?style=for-the-badge)](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc4/WaveCue-v1.0.0-rc4-win32.zip)
 [![Download Beta](https://img.shields.io/badge/Download-Beta-e6aa26?style=for-the-badge)](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/wavecue-beta/WaveCue-v1.0.0-beta-win32.zip)
 
 **Classic Winamp 5.x · Windows · 32-bit plugin**
 
-[RC3 release notes](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc3) · [Matching source](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc3/WaveCue-v1.0.0-rc3-source.zip) · [Checksums](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc3/SHA256SUMS.txt) · [Previous RC2](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc2)
+[RC4 release notes](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc4) · [Matching source](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc4/WaveCue-v1.0.0-rc4-source.zip) · [Checksums](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc4/SHA256SUMS.txt) · [Previous RC3](https://github.com/Porte-Noir/Winamp-WaveCue/releases/tag/v1.0.0-rc3)
 
 WaveCue is a free, open-source General Purpose plug-in for classic Winamp. Prepare cue points, audition tracks on headphones, search a local collection and arrange a DJ set by key, BPM and energy. The waveform windows, Wave Catalogue and Set Planner share one DLL.
 
-## What's new in RC3
+## What's new in RC4
 
-- **[Energy V3](docs/ENERGY_ANALYSIS.md)** measures perceived intensity on your computer. Search the catalogue by energy, set a target for a position in a set or enable Smooth to bridge abrupt changes.
-- **[Live mode](docs/SET_PLANNER_LIVE.md)** keeps the current track locked while you arrange the rest of the queue. Export Live replaces the playlist with the current track and your planned sequence after confirmation.
-- **Wave Catalogue** adds a resizable window, cancellable searches and multi-track transfers. Use Ctrl+click or Shift+click, then **Add to Planner**.
-- **[Navigation and links](docs/CONTROL_API.md)** add silent wheel navigation, middle-button audition, LOOP, JUMP and HOLD. [Early Cue-In](docs/EARLY_CUE_IN.md) has a dedicated diagnostics page.
+- [Energy profiles](docs/ENERGY_ANALYSIS.md) share one analysis pass. Choose V3, K1 (default) or experimental V4 under **Technical**.
+- [Turbo Index](docs/TURBO_INDEX.md) runs two, four or eight workers while playback is stopped. SQLite stores analysis metadata locally.
+- Set Planner checks duplicate filenames and improves Smooth and Goofy sorting. The catalogue shows five energy levels while the planner retains three relative levels.
+- Middle-click toggles headphone preview. Mouse navigation stays local to Winamp.
 
-RC3 is the recommended release candidate. The separate Beta download follows the beta branch. WaveCue is an independent community project with no affiliation to Winamp.
+See the [RC4 notes](docs/RELEASE_NOTES_RC4.md) for installation, changes and limitations.
+
+RC4 is the recommended release candidate. The separate Beta download follows the beta branch. WaveCue is an independent community project with no affiliation to Winamp.
 
 ## Screenshots
 
@@ -34,7 +36,7 @@ RC3 is the recommended release candidate. The separate Beta download follows the
 
 ## Download and install
 
-1. Download the **RC3 Win32 ZIP** above.
+1. Download the **RC4 Win32 ZIP** above.
 2. Close Winamp completely.
 3. Extract **gen_wavecue.dll** to the Winamp Plugins folder (commonly C:\Program Files (x86)\Winamp\Plugins\), replacing an older WaveCue DLL if necessary.
 4. Restart Winamp. Find the plugin under **Options > Preferences > Plug-ins > General Purpose**.
