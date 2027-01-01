@@ -44,7 +44,7 @@ jobs:
           with zipfile.ZipFile(src) as a:
               patch={}
               for p in files:
-                  [n]=[n for n in a.namelist() if n.replace(chr(92),'/').endswith('/'+p)]
+                  [n]=[n for n in a.namelist() if n.replace(chr(92),'/').endswith('/'+p) and clean(a.read(n))==clean(old(p))]
                   assert clean(a.read(n))==clean(old(p)),p
                   patch[n]=P(p).read_bytes()
               with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED) as b:
