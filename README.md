@@ -119,6 +119,8 @@ Under section 7(b) of the [GNU GPLv3](LICENSE), when distributing copies or modi
 
 For WaveCue Energy V3, Poe (OpenAI’s ChatGPT) assisted with data analysis, simulations and implementation.
 
+WaveCue Energy V4 — Porte-Noir led the design, listening tests and perceptual calibration. Poe (OpenAI’s ChatGPT) assisted with analysis, simulations and implementation.
+
 Read [the story behind WaveCue](docs/PROJECT_HISTORY.md).
 
 ## More information

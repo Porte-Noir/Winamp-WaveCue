@@ -40,4 +40,8 @@ The Windows build runs automated tests before packaging. Manual checks included 
 
 WaveCue Energy V3 — Original concept, research and perceptual calibration by Porte-Noir (2026). Poe (OpenAI’s ChatGPT) assisted with analysis, simulations and implementation.
 
+WaveCue Energy V4 — Porte-Noir led the design, listening tests and perceptual calibration. Poe (OpenAI’s ChatGPT) assisted with analysis, simulations and implementation.
+
+[RC4 source with V4 credits](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc4/WaveCue-v1.0.0-rc4-source-credits.zip) adds attribution to source comments and documentation only. The original packages and DLL are unchanged.
+
 Distributed under GPLv3. Use the complete source ZIP linked above for the matching dependency sources and build instructions. See BUILD-INFO.txt for the DLL signing status.

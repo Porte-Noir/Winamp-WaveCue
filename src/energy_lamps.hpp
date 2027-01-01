@@ -1,4 +1,6 @@
 #pragma once
+// WaveCue Energy V4 — Design, listening tests and perceptual calibration by Porte-Noir.
+// Poe (OpenAI ChatGPT) assisted with analysis, simulations and implementation.
 #include <cmath>
 #include <algorithm>
 #include <atomic>

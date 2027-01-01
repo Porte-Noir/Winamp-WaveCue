@@ -1,5 +1,7 @@
 # Energy analysis — V3, K1 and V4
 
+WaveCue Energy V4 — Porte-Noir led the design, listening tests and perceptual calibration. Poe (OpenAI’s ChatGPT) assisted with analysis, simulations and implementation.
+
 ## Purpose and workflow
 
 Energy is a subjective DJ preparation aid. WaveCue calculates a continuous ordinal score locally from decoded audio. The waveform and catalogue lights use fixed thresholds; the planner ranks known scores among its active tracks, so a quiet set can still contain its own Low, Medium and High tracks. Unknown scores remain unclassified. A manual planner target belongs to a numbered position and does not rewrite the audio score. BPM and harmonic key remain separate transition criteria.
