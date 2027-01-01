@@ -94,7 +94,7 @@ LRESULT ControlRequest(WPARAM op, LPARAM value) {
     if(op>=api::Previous && op<=api::Next)
         return PostMessageW(g_winamp,WM_COMMAND,40044+(op-api::Previous),0)!=FALSE;
     if(op==api::PreviewStop || op==api::CancelCursor) {
-        if(op==api::PreviewStop) StopPreview(true); else ResetWheel();
+        if(op==api::PreviewStop) {StopCataloguePreview();StopPreview(true);} else ResetWheel();
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return 1;
     }
@@ -122,6 +122,7 @@ LRESULT ControlRequest(WPARAM op, LPARAM value) {
         previewOriginMs=-1; // Explicit API start takes over the session.
         ResetWheel();
         ClearMarker();
+        StopCataloguePreview();
         g_mode=ModePreview;
         previewPlayer.start(g_selectedPath,previewEndpoint,target);
         InvalidateRect(g_hwnd,nullptr,FALSE);

@@ -135,6 +135,7 @@ void ActivateButton(int id, bool shifted=false) {
             ShowPropertiesWindow();
         } else {
             ClearMarker();
+            StopCataloguePreview();
             g_mode=ModePreview;
             if(CursorVisible()) {
                 previewFromNav=true;

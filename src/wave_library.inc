@@ -5,6 +5,8 @@ constexpr int WL_LIST=3400, WL_PATH=3401, WL_BROWSE=3402, WL_REFRESH=3403,
               WL_INFO=3408, WL_FOLDERS=3409, WL_CLEAR=3410, WL_ENERGY=3411,
               WL_PROGRESS=3412;
 constexpr UINT WM_WL_READY=WM_APP+84;
+constexpr UINT_PTR wlPreviewTimer=3413;
+enum WlColumn { WlPlay=0,WlTitle,WlKey,WlBpm,WlEnergy,WlColumnCount };
 constexpr DWORD wlWindowStyle=WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN;
 constexpr int wlMinWidth=440, wlMinHeight=280, wlInitialHeight=576;
 bool wlFullScreen=false;
@@ -20,6 +22,8 @@ struct LibraryTrack {
 HWND wlWindow=nullptr, wlList=nullptr, wlPath=nullptr, wlKey=nullptr, wlBpm=nullptr,
      wlEnergy=nullptr,wlInfo=nullptr;
 HFONT wlBoldFont=nullptr;
+HIMAGELIST wlPreviewIcons=nullptr;
+bool wlPreviewPressed=false;
 std::vector<std::wstring> wlFolders, wlIndexFolders;
 bool wlFoldersLoaded=false;
 bool wlIndexFoldersLoaded=false;
@@ -39,9 +43,61 @@ int wlAppliedBpm=0,wlAppliedEnergy=0;
 uint64_t wlEnergyRevision=0;
 constexpr const wchar_t* wlLevels[]={L"Any",L"Chill",L"Low",L"Medium",L"High",L"Full-On"};
 bool wlSearchSubmitted=false;
-int wlSortColumn=0; // 0=folder/path, 1=Camelot, 2=BPM
+int wlSortColumn=0; // 0=folder/path, 1=Camelot, 2=BPM, 3=Energy
 bool wlSortAscending=true;
 int wlWheelRemainder=0;
+void WlPreviewChanged() {
+    if(cataloguePreviewPath.empty() && wlWindow)KillTimer(wlWindow,wlPreviewTimer);
+    if(wlList && IsWindow(wlList))InvalidateRect(wlList,nullptr,TRUE);
+}
+bool WlPreviewRow(int row) {
+    return row>=0 && row<int(wlVisible.size()) &&
+        wlVisible[row]>=0 && wlVisible[row]<int(wlTracks.size());
+}
+bool WlPreviewPlaying(int row) {
+    return WlPreviewRow(row) && !cataloguePreviewPath.empty() &&
+        previewPlayer.status.load()==audition::Result::Playing &&
+        EqualPaths(wlTracks[wlVisible[row]].path,cataloguePreviewPath);
+}
+void WlTogglePreview(int row);
+// Native small images are transparent and follow the list's item redraw, so
+// the icon does not depend on a symbol font being installed on Windows 7.
+HIMAGELIST WlCreatePreviewIcons() {
+    constexpr int size=12;
+    const COLORREF mask=RGB(255,0,255);
+    HIMAGELIST images=ImageList_Create(size,size,ILC_COLOR24|ILC_MASK,2,0);
+    HDC screen=GetDC(wlList);
+    HDC dc=screen?CreateCompatibleDC(screen):nullptr;
+    HBITMAP bitmap=screen?CreateCompatibleBitmap(screen,size,size):nullptr;
+    HBRUSH background=CreateSolidBrush(mask),green=CreateSolidBrush(RGB(0,219,0));
+    bool ok=images && dc && bitmap && background && green;
+    if(ok){
+        HGDIOBJ oldBitmap=SelectObject(dc,bitmap);
+        HGDIOBJ oldBrush=SelectObject(dc,green);
+        HGDIOBJ oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
+        RECT area{0,0,size,size};
+        FillRect(dc,&area,background);
+        POINT triangle[]={{3,2},{10,6},{3,10}};
+        Polygon(dc,triangle,3);
+        // Deselect before copying the bitmap into the image list.
+        SelectObject(dc,oldBitmap);
+        ok=ImageList_AddMasked(images,bitmap,mask)==0;
+        SelectObject(dc,bitmap);
+        FillRect(dc,&area,background);
+        RECT square{3,3,10,10};
+        FillRect(dc,&square,green);
+        SelectObject(dc,oldBitmap);
+        if(ok)ok=ImageList_AddMasked(images,bitmap,mask)==1;
+        SelectObject(dc,oldBrush);SelectObject(dc,oldPen);
+    }
+    if(background)DeleteObject(background);
+    if(green)DeleteObject(green);
+    if(bitmap)DeleteObject(bitmap);
+    if(dc)DeleteDC(dc);
+    if(screen)ReleaseDC(wlList,screen);
+    if(!ok && images){ImageList_Destroy(images);images=nullptr;}
+    return images;
+}
 
 // Keep scrolling the results even when an edit field or button has focus.
 // Windows 7 often routes mouse-wheel messages to the focused child.
@@ -68,17 +124,30 @@ LRESULT CALLBACK WlWheelChildProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,
     if(msg==WM_MOUSEWHEEL && !wheelPassthrough) {WlScrollResults(wp);return 0;}
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
-// Repaint the viewport after native scrolling. With owner data, a partial
-// blit can leave stale subitems along either edge on classic Windows.
+// Owner-data lists can retain a cached partial blit during native scrolling
+// on classic Windows. Invalidate the entire viewport (including the header)
+// after all scroll paths, even if the first row index did not change.
 LRESULT CALLBACK WlListProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR) {
     if(msg==WM_KEYDOWN && WlHandleViewKey(wp,lp)) return 0;
-    if(msg!=WM_MOUSEWHEEL && msg!=WM_VSCROLL && msg!=WM_KEYDOWN &&
-       msg!=LVM_SCROLL && msg!=LVM_ENSUREVISIBLE)
+    if(msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK){
+        wlPreviewPressed=false;
+        LVHITTESTINFO hit{};hit.pt={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        const int row=ListView_SubItemHitTest(hwnd,&hit);
+        if(hit.iSubItem==WlPlay && WlPreviewRow(row)){
+            // Treat the icon as a button, without disturbing Ctrl/Shift
+            // multiselection or invoking the title's double-click action.
+            wlPreviewPressed=true;
+            WlTogglePreview(row);return 0;
+        }
+    }
+    if(msg==WM_LBUTTONUP && wlPreviewPressed){wlPreviewPressed=false;return 0;}
+    if(msg!=WM_MOUSEWHEEL && msg!=WM_MOUSEHWHEEL && msg!=WM_VSCROLL &&
+       msg!=WM_HSCROLL && msg!=WM_KEYDOWN && msg!=WM_SIZE &&
+       msg!=LVM_SCROLL && msg!=LVM_ENSUREVISIBLE && msg!=LVM_SETCOLUMNWIDTH)
         return DefSubclassProc(hwnd,msg,wp,lp);
-    const int top=ListView_GetTopIndex(hwnd);
     const LRESULT result=DefSubclassProc(hwnd,msg,wp,lp);
-    if(IsWindowVisible(hwnd) && top!=ListView_GetTopIndex(hwnd))
-        RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_NOCHILDREN);
+    if(IsWindowVisible(hwnd))
+        RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
     return result;
 }
 void WlAttachWheel(HWND child) {
@@ -157,6 +226,37 @@ std::unique_ptr<WlJob> wlJob;
 std::thread wlWorker;
 HWND wlProgress=nullptr;
 constexpr UINT_PTR wlTimer=3408;
+void WlTogglePreview(int row) {
+    if(wlJob || !WlPreviewRow(row))return;
+    if(WlPreviewPlaying(row)){StopCataloguePreview();return;}
+    const auto& path=wlTracks[wlVisible[row]].path;
+    if(!wavecue::preview::can_open(path,previewEndpoint)){
+        SetWindowTextW(wlInfo,L"Preview: choose a headphone output in Audio Preview.");
+        return;
+    }
+    if(g_mode==ModePreview){
+        StopPreview(true);
+        g_status=L"PREVIEW : arrete.";
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+    }
+    StopCataloguePreview();
+    if(!SetTimer(wlWindow,wlPreviewTimer,100,nullptr)){
+        SetWindowTextW(wlInfo,L"Preview timer unavailable.");return;
+    }
+    cataloguePreviewPath=path;
+    previewPlayer.start(path,previewEndpoint,0,true);
+    WlPreviewChanged();
+}
+void WlPollPreview() {
+    if(cataloguePreviewPath.empty()){WlPreviewChanged();return;}
+    const auto state=previewPlayer.status.load();
+    if(state==audition::Result::Playing)return;
+    StopCataloguePreview();
+    if(state==audition::Result::OutputError)
+        SetWindowTextW(wlInfo,L"Preview: headphone output unavailable.");
+    else if(state==audition::Result::FileError)
+        SetWindowTextW(wlInfo,L"Preview: unable to open, read duration or seek in the file.");
+}
 void WlScanFolder(WlJob& job,std::vector<std::wstring>& paths,const std::wstring& folder,int depth) {
     if(depth>35 || job.cancel.load()) return;
     WIN32_FIND_DATAW data{};
@@ -405,6 +505,7 @@ void WlUpdateFolderField() {
 }
 void WlRebuild();
 void WlFoldersChanged() {
+    StopCataloguePreview();
     WlSaveRoot();
     WlUpdateFolderField();
     ListView_SetItemCountEx(wlList,0,0);
@@ -595,6 +696,7 @@ void WlTick() {
 }
 void WlRebuild() {
     if(!wlList || wlJob) return;
+    StopCataloguePreview(); // Do not leave an invisible audition after changing results.
     if(!wlSearchSubmitted) {
         ListView_SetItemCountEx(wlList,0,0);
         wlVisible.clear();wlHeaders.clear();
@@ -758,12 +860,13 @@ void WlLayout(HWND hwnd) {
     else for(const auto& m:moves)
         MoveWindow(m.control,m.x,m.y,m.w,m.h,TRUE);
     if(widthChanged) {
-        const int other=ListView_GetColumnWidth(wlList,1)+
-            ListView_GetColumnWidth(wlList,2)+ListView_GetColumnWidth(wlList,3);
+        const int other=ListView_GetColumnWidth(wlList,WlPlay)+
+            ListView_GetColumnWidth(wlList,WlKey)+ListView_GetColumnWidth(wlList,WlBpm)+
+            ListView_GetColumnWidth(wlList,WlEnergy);
         // Keep room for a vertical scroll bar even when loading an empty list.
         const int first=std::max(140,listWidth-other-2*GetSystemMetrics(SM_CXEDGE)
             -GetSystemMetrics(SM_CXVSCROLL)-2);
-        ListView_SetColumnWidth(wlList,0,first);
+        ListView_SetColumnWidth(wlList,WlTitle,first);
     }
     InvalidateRect(wlProgress,nullptr,FALSE);
 }
@@ -812,6 +915,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         break;
     case WM_TIMER:
         if(wp==wlTimer){ WlTick();return 0; }
+        if(wp==wlPreviewTimer){ WlPollPreview();return 0; }
         break;
     case WM_DRAWITEM:
         if(wp==WL_PROGRESS){ WlPaintProgress(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE; }
@@ -875,17 +979,23 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             SendMessageW(wlEnergy,CB_SETCURSEL,0,0);
         }
         wlList=CreateWindowExW(WS_EX_CLIENTEDGE,L"SysListView32",L"",
-            WS_CHILD|WS_VISIBLE|LVS_REPORT|LVS_OWNERDATA|LVS_SHOWSELALWAYS|WS_TABSTOP,
+            WS_CHILD|WS_VISIBLE|LVS_REPORT|LVS_OWNERDATA|LVS_SHAREIMAGELISTS|LVS_SHOWSELALWAYS|WS_TABSTOP,
             8,74,424,434,hwnd,(HMENU)(INT_PTR)WL_LIST,g_plugin.hDllInstance,nullptr);
         wlProgress=CreateWindowExW(WS_EX_CLIENTEDGE,L"STATIC",L"",WS_CHILD|SS_OWNERDRAW,
             8,74,424,434,hwnd,(HMENU)(INT_PTR)WL_PROGRESS,g_plugin.hDllInstance,nullptr);
         SetWindowSubclass(wlList,WlListProc,2,0);
-        ListView_SetExtendedListViewStyle(wlList,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
+        // Win7 owner-data subitems can disappear when the common control
+        // reuses its internal double buffer while scrolling.
+        ListView_SetExtendedListViewStyle(wlList,LVS_EX_FULLROWSELECT);
+        ListView_SetUnicodeFormat(wlList,TRUE);
         ListView_SetBkColor(wlList,RGB(0,0,0));
         ListView_SetTextBkColor(wlList,RGB(0,0,0));
-        const wchar_t* columns[]={L"Track / Folder",L"Key",L"BPM",L"Energy"};
-        const int sizes[]={225,48,52,72};
-        for(int i=0;i<4;++i){
+        ListView_SetTextColor(wlList,RGB(0,219,0));
+        wlPreviewIcons=WlCreatePreviewIcons();
+        if(wlPreviewIcons)ListView_SetImageList(wlList,wlPreviewIcons,LVSIL_SMALL);
+        const wchar_t* columns[]={L"",L"Track / Folder",L"Key",L"BPM",L"Energy"};
+        const int sizes[]={24,201,48,52,72};
+        for(int i=0;i<WlColumnCount;++i){
             LVCOLUMNW column{};column.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;
             column.pszText=const_cast<wchar_t*>(columns[i]);
             column.cx=sizes[i];column.iSubItem=i;
@@ -937,22 +1047,32 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_NOTIFY: {
         const auto* hdr=reinterpret_cast<NMHDR*>(lp);
         if(hdr && hdr->hwndFrom==wlList) {
+            if(hdr->code==LVN_ENDSCROLL){
+                RedrawWindow(wlList,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+                return 0;
+            }
             if(hdr->code==LVN_GETDISPINFOW) {
                 auto& item=reinterpret_cast<NMLVDISPINFOW*>(lp)->item;
+                if(item.mask&LVIF_IMAGE)
+                    item.iImage=item.iSubItem==WlPlay && wlPreviewIcons && WlPreviewRow(item.iItem)?
+                        (WlPreviewPlaying(item.iItem)?1:0):I_IMAGENONE;
                 if(!(item.mask&LVIF_TEXT) || !item.pszText || item.cchTextMax<=0) return 0;
                 std::wstring value;
                 if(item.iItem>=0 && item.iItem<int(wlVisible.size())) {
                     const int index=wlVisible[item.iItem];
-                    if(index<0 && !item.iSubItem && -index<=int(wlHeaders.size())) {
+                    if(index<0 && item.iSubItem==WlTitle && -index<=int(wlHeaders.size())) {
                         const auto& group=wlHeaders[-index-1];
                         value=(WlCollapsed(group)?L"[+] ":L"[-] ")+group;
                     } else if(index>=0 && index<int(wlTracks.size())) {
                         const auto& t=wlTracks[index];
                         switch(item.iSubItem) {
-                        case 0:value=L"   "+t.name;break;
-                        case 1:value=t.key;break;
-                        case 2:value=t.bpm>0?std::to_wstring(t.bpm):L"--";break;
-                        case 3:value=t.energy?wlLevels[t.energy]:L"--";break;
+                        case WlPlay:
+                            if(!wlPreviewIcons)value=WlPreviewPlaying(item.iItem)?L"■":L"▶";
+                            break;
+                        case WlTitle:value=L"  "+t.name;break;
+                        case WlKey:value=t.key;break;
+                        case WlBpm:value=t.bpm>0?std::to_wstring(t.bpm):L"--";break;
+                        case WlEnergy:value=t.energy?wlLevels[t.energy]:L"--";break;
                         }
                     }
                 }
@@ -962,7 +1082,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if(wlJob && (hdr->code==NM_DBLCLK || hdr->code==LVN_COLUMNCLICK)) return 0;
             if(hdr->code==LVN_COLUMNCLICK) {
                 const auto* click=reinterpret_cast<const NMLISTVIEW*>(lp);
-                const int column=click->iSubItem;
+                const int column=click->iSubItem-WlTitle;
                 if(column>=0 && column<=3) {
                     if(column==0) {wlSortColumn=0;wlSortAscending=true;}
                     else if(wlSortColumn==column) wlSortAscending=!wlSortAscending;
@@ -981,7 +1101,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                         if(found==wlCollapsed.end()) wlCollapsed.push_back(group);
                         else wlCollapsed.erase(found);
                         WlRebuild();
-                    } else if(val>=0) WlOpenFolder();
+                    } else if(val>=0 && hit->iSubItem!=WlPlay) WlOpenFolder();
                 }
                 return 0;
             }
@@ -996,7 +1116,7 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                     const int trackIndex=valid?wlVisible[i]:-1;
                     const bool header=trackIndex<0;
                     const bool alternate=trackIndex>=0 &&
-                        draw->iSubItem==2 && wlAppliedBpm>0 &&
+                        draw->iSubItem==WlBpm && wlAppliedBpm>0 &&
                         WlTempoMatch(wlTracks[trackIndex].bpm,wlAppliedBpm)==2;
                     draw->clrTextBk=RGB(0,0,0);
                     draw->clrText=header?RGB(165,210,151):
@@ -1008,10 +1128,18 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         break;
     }
     case WM_CLOSE:
+        StopCataloguePreview();
         if(wlFullScreen) WlToggleFullScreen();
         ShowWindow(hwnd,SW_HIDE);return 0;
     case WM_DESTROY:
+        StopCataloguePreview();
+        KillTimer(hwnd,wlPreviewTimer);
         KillTimer(hwnd,wlTimer);
+        wlPreviewPressed=false;
+        if(wlPreviewIcons){
+            if(wlList && IsWindow(wlList))ListView_SetImageList(wlList,nullptr,LVSIL_SMALL);
+            ImageList_Destroy(wlPreviewIcons);wlPreviewIcons=nullptr;
+        }
         if(wlJob) wlJob->cancel=true;
         if(wlWorker.joinable()) wlWorker.join();
         wlJob.reset();wlProgress=nullptr;

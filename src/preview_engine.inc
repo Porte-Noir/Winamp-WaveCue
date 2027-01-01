@@ -38,22 +38,32 @@ struct Decoder {
     stb_vorbis* ogg=nullptr;
     ComPtr<IMFSourceReader> reader;
     UINT32 rate=0,channels=0;
-    int64_t target=0;
+    int64_t target=0,startMs=0;
     bool seeking=false,ended=false;
     ~Decoder(){
         if(flac) drflac_close(flac);
         if(ogg) stb_vorbis_close(ogg);
     }
     bool valid() const {return rate>=8000 && rate<=192000 && (channels==1 || channels==2);}
-    bool open(const std::wstring& path,int64_t ms) {
+    bool open(const std::wstring& path,int64_t ms,bool catalogue=false) {
         if(ms<0) return false;
+        startMs=ms;
+        const auto fromFrames=[&](uint64_t frames){
+            if(!catalogue)return true;
+            if(!frames || !rate)return false;
+            const uint64_t duration=(frames/rate)*1000+(frames%rate)*1000/rate;
+            if(!duration)return false;
+            startMs=ms=static_cast<int64_t>(wavecue::preview::catalogue_offset(duration));
+            return true;
+        };
         const auto dot=path.find_last_of(L'.');
         const wchar_t* ext=dot==std::wstring::npos?L"":path.c_str()+dot;
         if(!_wcsicmp(ext,L".flac")) {
             flac=drflac_open_file_w(path.c_str(),nullptr);
             if(!flac) return false;
             rate=flac->sampleRate;channels=flac->channels;
-            return valid() && (!ms || drflac_seek_to_pcm_frame(flac,uint64_t(ms)*rate/1000));
+            return valid() && fromFrames(flac->totalPCMFrameCount) &&
+                (!ms || drflac_seek_to_pcm_frame(flac,uint64_t(ms)*rate/1000));
         }
         if(!_wcsicmp(ext,L".ogg") || !_wcsicmp(ext,L".oga")) {
             FILE* file=nullptr;
@@ -63,8 +73,9 @@ struct Decoder {
             if(!ogg) return false;
             const auto info=stb_vorbis_get_info(ogg);
             rate=info.sample_rate;channels=info.channels;
+            if(!valid() || (catalogue && !fromFrames(stb_vorbis_stream_length_in_samples(ogg))))return false;
             const uint64_t frame=uint64_t(ms)*rate/1000;
-            return valid() && frame<=UINT32_MAX && (!ms || stb_vorbis_seek(ogg,static_cast<unsigned>(frame)));
+            return frame<=UINT32_MAX && (!ms || stb_vorbis_seek(ogg,static_cast<unsigned>(frame)));
         }
         ComPtr<IMFMediaType> desired,actual;
         const DWORD stream=MF_SOURCE_READER_FIRST_AUDIO_STREAM;
@@ -81,6 +92,17 @@ struct Decoder {
            FAILED(actual->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND,&rate)) ||
            FAILED(actual->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS,&channels)) ||
            FAILED(actual->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE,&bits)) || bits!=16 || !valid()) return false;
+        if(catalogue) {
+            PROPVARIANT length{};
+            uint64_t duration=0;
+            if(SUCCEEDED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE,MF_PD_DURATION,&length))){
+                if(length.vt==VT_UI8)duration=length.uhVal.QuadPart/10000;
+                else if(length.vt==VT_I8 && length.hVal.QuadPart>0)duration=uint64_t(length.hVal.QuadPart)/10000;
+            }
+            PropVariantClear(&length);
+            if(!duration)return false;
+            startMs=ms=static_cast<int64_t>(wavecue::preview::catalogue_offset(duration));
+        }
         if(ms) {
             PROPVARIANT at{}; at.vt=VT_I8;at.hVal.QuadPart=ms*10000;
             if(FAILED(reader->SetCurrentPosition(GUID_NULL,at))) return false;
@@ -151,7 +173,7 @@ struct Output {
     }
 };
 enum class Result { Idle, Playing, Finished, FileError, OutputError };
-struct Request {std::wstring path,endpoint;int64_t ms=0;uint64_t serial=0;};
+struct Request {std::wstring path,endpoint;int64_t ms=0;uint64_t serial=0;bool catalogue=false;};
 class Player {
     std::mutex lock;
     std::condition_variable changed;
@@ -161,7 +183,7 @@ class Player {
     bool closing=false;
     Result play(const Request& job) {
         Decoder decoder;
-        if(!decoder.open(job.path,job.ms)) return Result::FileError;
+        if(!decoder.open(job.path,job.ms,job.catalogue)) return Result::FileError;
         if(job.serial!=serial.load()) return Result::Idle;
         Output out;
         if(!out.open(job.endpoint,decoder.rate,decoder.channels)) return Result::OutputError;
@@ -179,7 +201,7 @@ class Player {
             if(out.started) {
                 std::lock_guard<std::mutex> guard(lock);
                 if(job.serial!=serial.load()) break;
-                positionMs.store(wavecue::preview::position(job.ms,written,queued,decoder.rate));
+                positionMs.store(wavecue::preview::position(decoder.startMs,written,queued,decoder.rate));
             }
             if(cursor==pcm.size() && !decoder.ended) {
                 if(!decoder.read(pcm)) return Result::FileError;
@@ -235,7 +257,7 @@ public:
         std::lock_guard<std::mutex> guard(lock);
         ++serial;pending={};requestedMs=-1;positionMs=-1;status=Result::Idle;changed.notify_one();
     }
-    void start(const std::wstring& path,const std::wstring& endpoint,int64_t ms) {
+    void start(const std::wstring& path,const std::wstring& endpoint,int64_t ms,bool catalogue=false) {
         stop();
         if(!wavecue::preview::can_open(path,endpoint)) {status=Result::FileError;return;}
         std::lock_guard<std::mutex> guard(lock);
@@ -243,7 +265,7 @@ public:
             closing=false;
             try {worker=std::thread(&Player::run,this);} catch(...) {status=Result::FileError;return;}
         }
-        pending={path,endpoint,ms,serial.load()};requestedMs=ms;status=Result::Playing;
+        pending={path,endpoint,ms,serial.load(),catalogue};requestedMs=catalogue?-1:ms;status=Result::Playing;
         changed.notify_one();
     }
     void shutdown() {

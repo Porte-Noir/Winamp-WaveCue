@@ -7,6 +7,10 @@ namespace wavecue::preview {
 inline bool can_open(const std::wstring& path,const std::wstring& endpoint) {
     return !endpoint.empty() && !path.empty() && path.find(L"://")==std::wstring::npos;
 }
+// Catalogue audition starts three sevenths into the real decoded duration.
+inline uint64_t catalogue_offset(uint64_t durationMs) {
+    return (durationMs/7)*3+(durationMs%7)*3/7;
+}
 inline int16_t scale(int16_t sample,int volume) {
     return static_cast<int16_t>(int(sample)*std::clamp(volume,0,100)/100);
 }

@@ -67,6 +67,35 @@ int main(){
         VERIFY(state==audition::Result::OutputError);
         VERIFY(player.status==audition::Result::Idle && player.positionMs==-1);
     }
+    {
+        // Catalogue opens the same file at 3/7 instead of a waveform cursor.
+        audition::Decoder decoder;
+        VERIFY(decoder.open(path,0,true));
+        VERIFY(decoder.startMs==428);
+        std::vector<int16_t> pcm;
+        size_t frames=0,early=0,late=0;
+        for(int i=0;i<200 && !decoder.ended;++i){
+            VERIFY(decoder.read(pcm));
+            for(auto v:pcm){
+                VERIFY(v==1000 || v==2000);
+                if(v==1000){VERIFY(late==0);++early;}
+                else ++late;
+            }
+            frames+=pcm.size();
+        }
+        VERIFY(decoder.ended && early>0 && late>0 && frames>=25220 && frames<=25230);
+        // Catalogue and waveform requests share one serial and one worker.
+        audition::Player player;
+        player.start(path,L"WaveCue-invalid-endpoint",0,true);
+        VERIFY(player.requestedMs==-1);
+        player.start(path,L"WaveCue-invalid-endpoint",600);
+        VERIFY(player.requestedMs==600);
+        player.start(path,L"WaveCue-invalid-endpoint",0,true);
+        for(int i=0;i<500 && player.status==audition::Result::Playing;++i)Sleep(10);
+        VERIFY(player.status==audition::Result::OutputError);
+        player.stop();player.shutdown();
+        VERIFY(player.status==audition::Result::Idle && player.positionMs==-1);
+    }
     DeleteFileW(path);
     // Synthetic silent MPEG-1 Layer III frames, no copyrighted audio.
     // Exercise the fallback explicitly even on Windows versions which accept

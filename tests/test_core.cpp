@@ -221,6 +221,10 @@ int main() {
     CHECK(!preview::can_open(L"song.flac",L""));
     CHECK(!preview::can_open(L"https://example.com/song",L"headset"));
     CHECK(preview::can_open(L"song.flac",L"headset"));
+    CHECK(preview::catalogue_offset(420000)==180000);
+    CHECK(preview::catalogue_offset(1000)==428);
+    CHECK(preview::catalogue_offset(0)==0);
+    CHECK(preview::catalogue_offset(UINT64_MAX)==(UINT64_MAX/7)*3+(UINT64_MAX%7)*3/7);
     CHECK(preview::scale(-32768,25)==-8192);
     CHECK(preview::scale(32767,120)==32767);
     CHECK(preview::scale(2000,0)==0);

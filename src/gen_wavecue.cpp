@@ -525,6 +525,15 @@ void ResetWheel() {
     wheelRemainder=0;
 }
 audition::Player previewPlayer;
+// Only one preview stream exists. Catalogue ownership stays on the UI thread.
+std::wstring cataloguePreviewPath;
+void WlPreviewChanged();
+void StopCataloguePreview() {
+    if(cataloguePreviewPath.empty())return;
+    cataloguePreviewPath.clear();
+    previewPlayer.stop();
+    WlPreviewChanged();
+}
 wavecue::CursorState CurrentCursor() {
     return wavecue::cursorState(g_mode==ModePreview,
         navigation.active(GetTickCount(),cursorTimeout)?navigation.position:-1,
@@ -543,7 +552,8 @@ void StopPreview(bool restoreOrigin=false) {
     ResetWheel();
     if(previewDisplayActive && g_hwnd) KillTimer(g_hwnd,previewDisplayTimer);
     previewDisplayActive=false;
-    previewPlayer.stop();
+    // Playlist selection changes stop waveform audition only.
+    if(cataloguePreviewPath.empty())previewPlayer.stop();
     if(g_mode==ModePreview) g_mode=ModeNone;
     if(restoreOrigin && origin>=0 && g_wave)
         navigation=wavecue::previewStoppedCursor({origin,-1},PlotDuration(),GetTickCount());
@@ -2026,11 +2036,13 @@ LRESULT CALLBACK WaveWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         threadMiddleDown=false;
         holds.leave(g_playingPath);
         loopRun.hold=false;
+        StopCataloguePreview();
         StopPreview();
         ShowWindow(hwnd, SW_HIDE);
         return 0;
     case WM_DESTROY:
         threadMiddleDown=false;
+        StopCataloguePreview();
         StopPreview();
         KillTimer(hwnd,loopTimer);
         KillTimer(hwnd, TIMER_POLL);
@@ -2144,6 +2156,7 @@ static void PluginQuit() {
     holds={};
     threadMiddleDown=false;
     if(wheelHook) { UnhookWindowsHookEx(wheelHook); wheelHook=nullptr; }
+    StopCataloguePreview();
     previewPlayer.shutdown();
     RemoveCueOutputGate();
     if (g_winampSubclassInstalled && g_winamp && IsWindow(g_winamp)) {
