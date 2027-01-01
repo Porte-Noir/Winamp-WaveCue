@@ -152,6 +152,8 @@ Under section 7(b) of the [GNU GPLv3](https://github.com/Porte-Noir/Winamp-WaveC
 
 For WaveCue Energy V3, Poe (OpenAI’s ChatGPT) assisted with data analysis, simulations and implementation.
 
+WaveCue Energy V4 — Porte-Noir led the design, listening tests and perceptual calibration. Poe (OpenAI’s ChatGPT) assisted with analysis, simulations and implementation. [RC4 source with V4 credits](https://github.com/Porte-Noir/Winamp-WaveCue/releases/download/v1.0.0-rc4/WaveCue-v1.0.0-rc4-source-credits.zip).
+
 Read [the story behind WaveCue](https://github.com/Porte-Noir/Winamp-WaveCue/blob/v1.0.0-rc4/docs/PROJECT_HISTORY.md).
 
 ## Version history
