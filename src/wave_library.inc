@@ -909,8 +909,17 @@ LRESULT CALLBACK WlWndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         return 0;
     }
+    case WM_ACTIVATE:
+        // Child controls share this top-level activation. Moving between
+        // catalogue controls is fine; activating another window ends audition.
+        if(LOWORD(wp)==WA_INACTIVE || HIWORD(wp))StopCataloguePreview();
+        break;
+    case WM_SHOWWINDOW:
+        if(!wp)StopCataloguePreview();
+        break;
     case WM_SIZE:
         if(wp!=SIZE_MINIMIZED) WlLayout(hwnd);
+        else StopCataloguePreview();
         return 0;
     case WM_KEYDOWN:
         if(WlHandleViewKey(wp,lp)) return 0;
